@@ -2053,10 +2053,10 @@ impl Dispatch<wl_shm_pool::WlShmPool, Arc<Mutex<ShmPoolData>>> for CompState {
                 });
                 data_init.init(id, buf_data);
             }
-            wl_shm_pool::Request::Resize { size } => {
-                if pool_arc.lock().unwrap().resize(size).is_err() {
-                    pool_res.post_error(wl_shm::Error::InvalidFd, "invalid shm pool resize");
-                }
+            wl_shm_pool::Request::Resize { size }
+                if pool_arc.lock().unwrap().resize(size).is_err() =>
+            {
+                pool_res.post_error(wl_shm::Error::InvalidFd, "invalid shm pool resize");
             }
             _ => {}
         }

@@ -546,10 +546,16 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
 /// `dst` and `src` must be valid for writes/reads of `n` bytes and must not overlap.
 #[cfg(not(test))]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+pub unsafe extern "C" fn memcpy(
+    dst: *mut core::ffi::c_void,
+    src: *const core::ffi::c_void,
+    n: usize,
+) -> *mut core::ffi::c_void {
+    let dst_u8 = dst as *mut u8;
+    let src_u8 = src as *const u8;
     let mut i = 0usize;
     while i < n {
-        ptr::write_volatile(dst.add(i), ptr::read_volatile(src.add(i)));
+        ptr::write_volatile(dst_u8.add(i), ptr::read_volatile(src_u8.add(i)));
         i += 1;
     }
     dst
@@ -561,18 +567,24 @@ pub unsafe extern "C" fn memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut 
 /// `dst` and `src` must be valid for writes/reads of `n` bytes.
 #[cfg(not(test))]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn memmove(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
-    if (dst as usize) < (src as usize) {
+pub unsafe extern "C" fn memmove(
+    dst: *mut core::ffi::c_void,
+    src: *const core::ffi::c_void,
+    n: usize,
+) -> *mut core::ffi::c_void {
+    let dst_u8 = dst as *mut u8;
+    let src_u8 = src as *const u8;
+    if (dst_u8 as usize) < (src_u8 as usize) {
         let mut i = 0usize;
         while i < n {
-            ptr::write_volatile(dst.add(i), ptr::read_volatile(src.add(i)));
+            ptr::write_volatile(dst_u8.add(i), ptr::read_volatile(src_u8.add(i)));
             i += 1;
         }
-    } else if (dst as usize) > (src as usize) {
+    } else if (dst_u8 as usize) > (src_u8 as usize) {
         let mut i = n;
         while i > 0 {
             i -= 1;
-            ptr::write_volatile(dst.add(i), ptr::read_volatile(src.add(i)));
+            ptr::write_volatile(dst_u8.add(i), ptr::read_volatile(src_u8.add(i)));
         }
     }
     dst
@@ -584,11 +596,16 @@ pub unsafe extern "C" fn memmove(dst: *mut u8, src: *const u8, n: usize) -> *mut
 /// `dst` must be valid for writes of `n` bytes.
 #[cfg(not(test))]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn memset(dst: *mut u8, val: i32, n: usize) -> *mut u8 {
+pub unsafe extern "C" fn memset(
+    dst: *mut core::ffi::c_void,
+    val: i32,
+    n: usize,
+) -> *mut core::ffi::c_void {
+    let dst_u8 = dst as *mut u8;
     let byte = val as u8;
     let mut i = 0usize;
     while i < n {
-        ptr::write_volatile(dst.add(i), byte);
+        ptr::write_volatile(dst_u8.add(i), byte);
         i += 1;
     }
     dst
@@ -600,11 +617,17 @@ pub unsafe extern "C" fn memset(dst: *mut u8, val: i32, n: usize) -> *mut u8 {
 /// `a` and `b` must be valid for reads of `n` bytes.
 #[cfg(not(test))]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
+pub unsafe extern "C" fn memcmp(
+    a: *const core::ffi::c_void,
+    b: *const core::ffi::c_void,
+    n: usize,
+) -> i32 {
+    let a_u8 = a as *const u8;
+    let b_u8 = b as *const u8;
     let mut i = 0usize;
     while i < n {
-        let va = ptr::read_volatile(a.add(i));
-        let vb = ptr::read_volatile(b.add(i));
+        let va = ptr::read_volatile(a_u8.add(i));
+        let vb = ptr::read_volatile(b_u8.add(i));
         if va != vb {
             return (va as i32) - (vb as i32);
         }

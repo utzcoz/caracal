@@ -943,8 +943,8 @@ pub unsafe extern "C" fn semctl(semid: c_int, semnum: c_int, cmd: c_int, arg: us
                     set_errno(EFAULT);
                     -1
                 } else {
-                    for i in 0..st.nsems as usize {
-                        *arr.add(i) = st.vals[i].load(Ordering::Relaxed) as c_ushort;
+                    for (i, val) in st.vals.iter().enumerate().take(st.nsems as usize) {
+                        *arr.add(i) = val.load(Ordering::Relaxed) as c_ushort;
                     }
                     0
                 }
@@ -955,8 +955,8 @@ pub unsafe extern "C" fn semctl(semid: c_int, semnum: c_int, cmd: c_int, arg: us
                     set_errno(EFAULT);
                     -1
                 } else {
-                    for i in 0..st.nsems as usize {
-                        st.vals[i].store(*arr.add(i) as i32, Ordering::Relaxed);
+                    for (i, val) in st.vals.iter().enumerate().take(st.nsems as usize) {
+                        val.store(*arr.add(i) as i32, Ordering::Relaxed);
                     }
                     st.wait_seq.fetch_add(1, Ordering::Release);
                     wake = true;
