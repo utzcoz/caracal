@@ -1,0 +1,13 @@
+[package]
+name = "caracal-host"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[lib]
+name = "caracal_host"
+crate-type = ["cdylib"]
+
+[dependencies]
+caracal-proto.workspace = true
+libc.workspace = true

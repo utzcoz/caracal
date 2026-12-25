@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Reproducible Debian 13 (trixie/slim) rootfs fetch/verify and Caracal overlay assembly.
+# Usage:
+#   ./prebuilts/build-rootfs.sh [amd64|arm64]
+# Optional env:
+#   DEBIAN_IMAGE_REF   Pinned oci image ref (debian:trixie-slim@sha256:...)
+#   COMPOSITOR_DIR     Directory containing caracal-compositor, caracal-audio-fwd, libcaracal_shim.so
+#   MESA_ARCHIVE       Optional tar.xz produced by build-mesa.sh
+#   OUT_DIR            Output directory (default: prebuilts/out/rootfs-<arch>)
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ARCH="${1:-amd64}"
+OUT_DIR="${OUT_DIR:-${SCRIPT_DIR}/out/rootfs-${ARCH}}"
+WORK_DIR="${WORK_DIR:-${SCRIPT_DIR}/work/rootfs-${ARCH}}"
+COMPOSITOR_DIR="${COMPOSITOR_DIR:-${SCRIPT_DIR}/out/compositor}"
+SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1735689600}"
+export SOURCE_DATE_EPOCH
+
+# Replace with verified registry manifest digests when publishing a release.
+DEFAULT_AMD64_DIGEST="sha256:REPLACE_WITH_DEBIAN_13_TRIXIE_SLIM_AMD64_DIGEST"
+DEFAULT_ARM64_DIGEST="sha256:REPLACE_WITH_DEBIAN_13_TRIXIE_SLIM_ARM64_DIGEST"
+
+case "${ARCH}" in
+    amd64)
+        DEFAULT_REF="debian:trixie-slim@${DEFAULT_AMD64_DIGEST}"
+        PLATFORM="linux/amd64"
+        ;;
+    arm64)
+        DEFAULT_REF="debian:trixie-slim@${DEFAULT_ARM64_DIGEST}"
+        PLATFORM="linux/arm64"
+        ;;
+    *)
+        echo "error: unsupported arch '${ARCH}' (expected amd64 or arm64)" >&2
+        exit 1
+        ;;
+esac
+
+DEBIAN_IMAGE_REF="${DEBIAN_IMAGE_REF:-${DEFAULT_REF}}"
+if [[ "${DEBIAN_IMAGE_REF}" == *REPLACE_WITH_* ]]; then
+    echo "error: pin DEBIAN_IMAGE_REF to a verified debian:trixie-slim@sha256:<digest> for ${ARCH}" >&2
+    exit 1
+fi
+
+mkdir -p "${OUT_DIR}" "${WORK_DIR}/overlay/usr/bin" "${WORK_DIR}/overlay/usr/lib/caracal"
+
+echo "Pulling pinned base image (${PLATFORM}): ${DEBIAN_IMAGE_REF}"
+if command -v docker >/dev/null 2>&1; then
+    CONTAINER_TOOL="docker"
+elif command -v podman >/dev/null 2>&1; then
+    CONTAINER_TOOL="podman"
+else
+    echo "error: neither docker nor podman found in PATH" >&2
+    exit 1
+fi
+
+"${CONTAINER_TOOL}" pull --platform "${PLATFORM}" "${DEBIAN_IMAGE_REF}"
+CID="$("${CONTAINER_TOOL}" create --platform "${PLATFORM}" "${DEBIAN_IMAGE_REF}")"
+trap '"${CONTAINER_TOOL}" rm -f "${CID}" >/dev/null 2>&1 || true' EXIT
+
+BASE_TAR="${WORK_DIR}/debian-trixie-slim-${ARCH}.tar"
+"${CONTAINER_TOOL}" export "${CID}" -o "${BASE_TAR}"
+
+ROOTFS_DIR="${WORK_DIR}/rootfs"
+rm -rf "${ROOTFS_DIR}"
+mkdir -p "${ROOTFS_DIR}"
+tar -xf "${BASE_TAR}" -C "${ROOTFS_DIR}"
+
+# Assemble Caracal overlay
+for bin in caracal-compositor caracal-audio-fwd; do
+    if [[ -f "${COMPOSITOR_DIR}/${bin}" ]]; then
+        install -m 0755 "${COMPOSITOR_DIR}/${bin}" "${WORK_DIR}/overlay/usr/bin/${bin}"
+    else
+        echo "warning: missing ${COMPOSITOR_DIR}/${bin}; run build-compositor.sh first" >&2
+    fi
+done
+
+if [[ -f "${COMPOSITOR_DIR}/libcaracal_shim.so" ]]; then
+    install -m 0755 "${COMPOSITOR_DIR}/libcaracal_shim.so" \
+        "${WORK_DIR}/overlay/usr/lib/caracal/libcaracal_shim.so"
+fi
+
+if [[ -n "${MESA_ARCHIVE:-}" ]]; then
+    if [[ ! -f "${MESA_ARCHIVE}" ]]; then
+        echo "error: MESA_ARCHIVE not found: ${MESA_ARCHIVE}" >&2
+        exit 1
+    fi
+    tar -xf "${MESA_ARCHIVE}" -C "${WORK_DIR}/overlay"
+fi
+
+cp -a "${WORK_DIR}/overlay/." "${ROOTFS_DIR}/"
+
+OUT_TAR="${OUT_DIR}/caracal-rootfs-trixie-${ARCH}.tar.zst"
+tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner \
+    -C "${ROOTFS_DIR}" -cf - . | zstd -T0 -19 -o "${OUT_TAR}"
+
+sha256sum "${OUT_TAR}" | tee "${OUT_DIR}/SHA256SUMS"
+echo "Done: ${OUT_TAR}"

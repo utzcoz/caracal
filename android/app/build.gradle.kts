@@ -1,0 +1,89 @@
+plugins {
+    id("com.android.application")
+}
+
+android {
+    namespace = "dev.caracal.app"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "dev.caracal.app"
+        minSdk = 34
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.5.0"
+        ndk {
+            abiFilters += listOf("x86_64", "arm64-v8a")
+        }
+    }
+
+    flavorDimensions += "dist"
+    productFlavors {
+        create("play") {
+            dimension = "dist"
+            applicationIdSuffix = ".play"
+            buildConfigField("boolean", "ALLOW_BRIDGE_APKS", "false")
+            buildConfigField("boolean", "IS_FOSS", "false")
+        }
+        create("foss") {
+            dimension = "dist"
+            applicationIdSuffix = ".foss"
+            buildConfigField("boolean", "ALLOW_BRIDGE_APKS", "true")
+            buildConfigField("boolean", "IS_FOSS", "true")
+        }
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation(project(":core-protocol"))
+    implementation(project(":backend-api"))
+    implementation(project(":backend-tracebox"))
+    implementation(project(":backend-shizuku"))
+    implementation(project(":backend-avf"))
+    implementation(project(":backend-root"))
+    implementation(project(":gpu-host"))
+    add("fossImplementation", project(":bridge-template"))
+}
+
+val guestOverlayOut = layout.buildDirectory.dir("generated/guestOverlayAssets")
+val copyGuestOverlay =
+    tasks.register<Copy>("copyGuestOverlay") {
+        from(rootProject.file("../guest-overlay"))
+        into(guestOverlayOut.map { it.dir("guest-overlay") })
+    }
+
+val catalogAssetsOut = layout.buildDirectory.dir("generated/catalogAssets")
+val copyCatalogAssets =
+    tasks.register<Copy>("copyCatalogAssets") {
+        from(rootProject.file("../catalog")) {
+            include("catalog.json", "catalog.sig", "pubkey.ed25519")
+        }
+        into(catalogAssetsOut.map { it.dir("catalog") })
+    }
+
+android.sourceSets.named("main") {
+    assets.directories.add(guestOverlayOut.get().asFile.absolutePath)
+    assets.directories.add(catalogAssetsOut.get().asFile.absolutePath)
+}
+
+tasks
+    .matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }
+    .configureEach {
+        dependsOn(copyGuestOverlay)
+        dependsOn(copyCatalogAssets)
+    }

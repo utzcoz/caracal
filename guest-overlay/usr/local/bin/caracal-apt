@@ -1,0 +1,28 @@
+#!/bin/sh
+# Wrapper symlinked as /usr/local/bin/{apt,apt-get,dpkg,apt-cache}.
+set -eu
+
+tool="$(basename "$0")"
+if [ "$tool" = "caracal-apt" ]; then
+  if [ "$#" -lt 1 ]; then
+    echo "usage: caracal-apt <apt|apt-get|dpkg|apt-cache> [args...]" >&2
+    exit 2
+  fi
+  tool="$1"
+  shift
+fi
+
+real="/usr/bin/${tool}"
+if [ ! -x "$real" ]; then
+  echo "caracal-apt: missing ${real}" >&2
+  exit 127
+fi
+
+case "$tool" in
+  apt|apt-get)
+    exec "$real" -o DPkg::Lock::Timeout=120 "$@"
+    ;;
+  *)
+    exec "$real" "$@"
+    ;;
+esac

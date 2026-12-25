@@ -1,0 +1,9 @@
+# PulseAudio configuration for Caracal session audio bridge.
+.fail
+load-module module-native-protocol-unix auth-anonymous=1 socket=/run/xdg/pulse/native
+load-module module-pipe-sink sink_name=caracal_sink file=/run/xdg/pulse/audio_out.fifo format=s16le rate=48000 channels=2 use_system_clock_for_timing=yes
+load-module module-pipe-source source_name=caracal_source file=/run/xdg/pulse/audio_in.fifo format=s16le rate=48000 channels=2
+set-default-sink caracal_sink
+set-default-source caracal_source
+load-module module-suspend-on-idle timeout=1
+.nofail

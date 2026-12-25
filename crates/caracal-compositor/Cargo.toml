@@ -1,0 +1,28 @@
+[package]
+name = "caracal-compositor"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "caracal-compositor"
+path = "src/main.rs"
+
+[[bin]]
+name = "caracal-audio-fwd"
+path = "src/bin/caracal-audio-fwd.rs"
+
+[[bin]]
+name = "test_wl_client"
+path = "src/bin/test_wl_client.rs"
+
+[[bin]]
+name = "test_compositor_host"
+path = "src/bin/test_compositor_host.rs"
+
+[dependencies]
+caracal-proto.workspace = true
+libc.workspace = true
+wayland-server = "0.31"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["server", "client", "unstable"] }

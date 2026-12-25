@@ -1,0 +1,24 @@
+[package]
+name = "caracal-shim"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[lib]
+name = "caracal_shim"
+crate-type = ["cdylib"]
+
+[[bin]]
+name = "test_shim"
+path = "src/bin/test_shim.rs"
+
+[[bin]]
+name = "test_compat"
+path = "src/bin/test_compat.rs"
+
+[[bin]]
+name = "test_v4l2_bridge"
+path = "src/bin/test_v4l2_bridge.rs"
+
+[dependencies]
+libc.workspace = true

@@ -1,0 +1,67 @@
+#!/bin/sh
+# Open a URL on the Caracal host via the portal socket.
+set -eu
+
+if [ "$#" -ne 1 ]; then
+  echo "usage: caracal-open-url <url>" >&2
+  exit 2
+fi
+
+sock="${CARACAL_CAPS_DIR:-/run/caracal-host/caps}/portal.sock"
+
+exec python3 - "$sock" "$1" <<'PY'
+import socket
+import struct
+import sys
+
+MAGIC_PORTAL = 0x54505243
+PROTO_VERSION = 1
+PORTAL_OP_OPEN_URL = 5
+HDR_FMT = "<IHHII"
+HDR_SIZE = struct.calcsize(HDR_FMT)
+
+
+def recv_exact(conn: socket.socket, count: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < count:
+        chunk = conn.recv(count - len(buf))
+        if not chunk:
+            break
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def main() -> int:
+    sock_path, url = sys.argv[1], sys.argv[2]
+    payload = url.encode("utf-8")
+    hdr = struct.pack(HDR_FMT, MAGIC_PORTAL, PROTO_VERSION, PORTAL_OP_OPEN_URL, len(payload), 0)
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.connect(sock_path)
+            conn.sendall(hdr)
+            conn.sendall(payload)
+            conn.shutdown(socket.SHUT_WR)
+            resp_hdr = recv_exact(conn, HDR_SIZE)
+            if not resp_hdr:
+                return 0
+            if len(resp_hdr) != HDR_SIZE:
+                sys.stderr.write("caracal-open-url: truncated portal response header\n")
+                return 1
+            magic, version, _op, resp_len, flags = struct.unpack(HDR_FMT, resp_hdr)
+            if magic != MAGIC_PORTAL or version != PROTO_VERSION:
+                sys.stderr.write("caracal-open-url: invalid portal response header\n")
+                return 1
+            resp_body = recv_exact(conn, resp_len) if resp_len > 0 else b""
+            if flags != 0:
+                detail = resp_body.decode("utf-8", errors="replace").strip()
+                msg = detail or f"portal error flags=0x{flags:x}"
+                sys.stderr.write(f"caracal-open-url: {msg}\n")
+                return 1
+    except OSError as exc:
+        sys.stderr.write(f"caracal-open-url: {exc}\n")
+        return 1
+    return 0
+
+
+raise SystemExit(main())
+PY

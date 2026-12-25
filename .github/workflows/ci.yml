@@ -1,0 +1,65 @@
+name: Caracal CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+jobs:
+  rust-host-and-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Check formatting and Clippy
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --exclude caracal-host --exclude caracal-loader --all-targets -- -D warnings
+          cargo clippy --release -p caracal-loader -- -D warnings
+          cargo clippy -p caracal-host --all-targets -- -D warnings
+      - name: Run unit tests
+        run: cargo test -p caracal-proto -p caracal-tracebox -p caracal-shim -p caracal-host -p caracal-gpu -p caracal-compositor
+      - name: Build host binaries
+        run: ./scripts/build-native.sh --host
+      - name: Run protocol fuzz smoke test
+        run: ./build/host/caracal-fuzz-proto --seconds 15
+      - name: Run SysV IPC shim test
+        run: LD_PRELOAD=./build/host/libcaracal_shim.so ./build/host/test_shim
+      - name: Run pure-Rust compositor and audio forwarder host test
+        run: ./build/host/test_compositor_host
+      - name: Run GPU host 14-opcode test and check prebuilts scripts
+        run: |
+          ./build/host/test_gpu_host
+          bash -n prebuilts/*.sh
+
+  android-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android, aarch64-linux-android
+          components: clippy
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.4.1'
+      - name: Install Android NDK 28.2.13676358
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" "platforms;android-36" "build-tools;36.0.0"
+      - name: Cross-compile Android Rust libraries (x86_64 + arm64-v8a)
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
+        run: ./scripts/build-native.sh --android
+      - name: Run V4L2 bridge and catalog signature verification
+        run: |
+          LD_PRELOAD=./build/host/libcaracal_shim.so ./build/host/test_v4l2_bridge
+          ./catalog/verify-catalog.sh
+      - name: Check formatting, static analysis, unit tests, and build Play and FOSS debug APKs
+        working-directory: android
+        run: gradle spotlessCheck detekt :bridge-template:testDebugUnitTest :backend-shizuku:testDebugUnitTest :backend-avf:testDebugUnitTest :backend-root:testDebugUnitTest :app:assemblePlayDebug :app:assembleFossDebug --no-daemon

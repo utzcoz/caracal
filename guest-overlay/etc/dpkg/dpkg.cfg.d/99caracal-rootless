@@ -1,0 +1,5 @@
+# dpkg configuration for Caracal emulated root under caracal-run.
+force-not-root
+force-bad-path
+force-confdef
+force-confold

@@ -1,0 +1,31 @@
+From: utzcoz <utzcoz@outlook.com>
+Subject: [PATCH 0001] zink: clamp/align UBO offsets for Adreno Vulkan drivers
+
+PLACEHOLDER PATCH — DO NOT APPLY AS-IS UNTIL REBASED ON PINNED MESA_VERSION.
+
+Background
+----------
+On Qualcomm Adreno GPUs running Mesa Zink over Virtio-Vulkan / Venus
+(`vulkan-drivers=freedreno,virtio`), certain desktop applications (notably
+Chromium/ANGLE and Blender) issue uniform buffer range updates whose byte
+offsets are only 16-byte or 64-byte aligned, whereas Adreno drivers may
+advertise `minUniformBufferOffsetAlignment` of 256 bytes (or require stricter
+alignment when proxied through Venus).
+
+When Zink passes an under-aligned dynamic/static UBO offset to the Vulkan
+driver, `vkCmdBindDescriptorSets` / descriptor updates can trigger validation
+errors or corrupt shader reads on Adreno hardware.
+
+Intended Fix (to be generated against pinned MESA_VERSION)
+----------------------------------------------------------
+1. In `src/gallium/drivers/zink/zink_context.c` (`zink_set_constant_buffer`):
+   align down the buffer offset to `screen->info.props.limits.minUniformBufferOffsetAlignment`
+   when binding constant buffers and apply the delta in the shader/push-constant
+   offset path, or stage unaligned UBO slices into Zink's aligned upload slab.
+2. Guard the workaround behind the Adreno/Virtio vendor check so non-Adreno
+   hosts keep the zero-copy fast path.
+3. Verify against `vulkaninfo` (`minUniformBufferOffsetAlignment`), Chromium
+   WebGL2 conformance subset, and Blender viewport rendering.
+
+To replace this placeholder:
+  git -C mesa format-patch -1 --stdout > prebuilts/patches/0001-zink-ubo-workaround.patch

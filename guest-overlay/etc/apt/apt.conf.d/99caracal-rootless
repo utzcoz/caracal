@@ -1,0 +1,10 @@
+// APT configuration for Caracal emulated root under caracal-run.
+// Avoid dropping privileges to _apt inside an unprivileged Android app UID.
+APT::Sandbox::User "root";
+Dir::Log::Terminal "";
+Dpkg::Options {
+   "--force-not-root";
+   "--force-bad-path";
+   "--force-confdef";
+   "--force-confold";
+};

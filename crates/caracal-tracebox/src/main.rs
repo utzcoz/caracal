@@ -1,0 +1,1599 @@
+mod arch;
+mod landlock;
+mod late_binds;
+mod mem_io;
+mod path_translate;
+mod seccomp;
+mod sigsys;
+
+use arch::{
+    regs_get, regs_get_arg, regs_get_nr, regs_get_ret, regs_get_sp, regs_rewind_syscall, regs_set,
+    regs_set_arg, regs_set_nr, regs_set_ret, regs_skip_syscall, CaracalRegs,
+};
+use mem_io::{mem_read, mem_read_cstr, mem_write, mem_write_cstr, used_ptrace_fallback};
+use path_translate::{PathCtx, MAX_BINDS, PATH_MAX};
+use sigsys::{handle_sigsys, Pend, ProcState};
+
+use std::collections::HashMap;
+use std::ffi::CString;
+use std::mem::{offset_of, size_of};
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+const MAX_SHEBANG_DEPTH: usize = 4;
+const MAX_EXEC_ARGS: usize = 256;
+
+const ELFMAG: [u8; 4] = [0x7f, b'E', b'L', b'F'];
+const ELFCLASS64: u8 = 2;
+const PT_INTERP: u32 = 3;
+
+const SYS_OPENAT2: libc::c_long = 437;
+const SYS_FACCESSAT2: libc::c_long = 439;
+#[cfg(target_arch = "x86_64")]
+const SYS_RENAMEAT2: libc::c_long = 316;
+#[cfg(target_arch = "aarch64")]
+const SYS_RENAMEAT2: libc::c_long = 276;
+#[cfg(target_arch = "x86_64")]
+const SYS_STATX: libc::c_long = 332;
+#[cfg(target_arch = "aarch64")]
+const SYS_STATX: libc::c_long = 291;
+
+const PTRACE_O_TRACESYSGOOD: libc::c_ulong = 1;
+const PTRACE_O_TRACEFORK: libc::c_ulong = 1 << 1;
+const PTRACE_O_TRACEVFORK: libc::c_ulong = 1 << 2;
+const PTRACE_O_TRACECLONE: libc::c_ulong = 1 << 3;
+const PTRACE_O_TRACEEXEC: libc::c_ulong = 1 << 4;
+const PTRACE_O_TRACESECCOMP: libc::c_ulong = 1 << 7;
+const PTRACE_O_EXITKILL: libc::c_ulong = 1 << 20;
+
+const PTRACE_EVENT_STOP: i32 = 128;
+#[cfg(target_os = "android")]
+const PTRACE_SEIZE: libc::c_int = 0x4206;
+#[cfg(not(target_os = "android"))]
+const PTRACE_SEIZE: libc::c_uint = libc::PTRACE_SEIZE;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Elf64Ehdr {
+    e_ident: [u8; 16],
+    e_type: u16,
+    e_machine: u16,
+    e_version: u32,
+    e_entry: u64,
+    e_phoff: u64,
+    e_shoff: u64,
+    e_flags: u32,
+    e_ehsize: u16,
+    e_phentsize: u16,
+    e_phnum: u16,
+    e_shentsize: u16,
+    e_shnum: u16,
+    e_shstrndx: u16,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Elf64Phdr {
+    p_type: u32,
+    p_flags: u32,
+    p_offset: u64,
+    p_vaddr: u64,
+    p_paddr: u64,
+    p_filesz: u64,
+    p_memsz: u64,
+    p_align: u64,
+}
+
+extern "C" {
+    static environ: *const *const libc::c_char;
+}
+
+struct RunnerCfg {
+    paths: Arc<Mutex<PathCtx>>,
+    loader_path: Vec<u8>,
+    _cwd: Vec<u8>,
+    fake_root: bool,
+    anon_exec: bool,
+    verbose: bool,
+}
+
+impl RunnerCfg {
+    fn lock_paths(&self) -> MutexGuard<'_, PathCtx> {
+        self.paths.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+fn is_write_open_flags(flags: u64) -> bool {
+    if (flags & (libc::O_PATH as u64)) != 0 {
+        return false;
+    }
+    let acc = flags & (libc::O_ACCMODE as u64);
+    acc != (libc::O_RDONLY as u64) || (flags & ((libc::O_CREAT | libc::O_TRUNC) as u64)) != 0
+}
+
+fn align_up_u64(v: u64, pg: u64) -> u64 {
+    (v.wrapping_add(pg - 1)) & !(pg - 1)
+}
+
+fn host_page_size() -> u64 {
+    let ps = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    if ps > 0 {
+        ps as u64
+    } else {
+        4096
+    }
+}
+
+fn access_exists(path: &[u8]) -> Result<(), i32> {
+    let cpath = CString::new(path).map_err(|_| -libc::ENOENT)?;
+    if unsafe { libc::access(cpath.as_ptr(), libc::F_OK) } != 0 {
+        Err(-mem_io::errno())
+    } else {
+        Ok(())
+    }
+}
+
+fn readlink_raw(path: &str) -> Option<Vec<u8>> {
+    let cpath = CString::new(path).ok()?;
+    let mut buf = [0u8; PATH_MAX];
+    let n = unsafe { libc::readlink(cpath.as_ptr(), buf.as_mut_ptr().cast(), buf.len() - 1) };
+    if n > 0 {
+        Some(buf[..n as usize].to_vec())
+    } else {
+        None
+    }
+}
+
+fn realpath_bytes(path: &[u8]) -> Result<Vec<u8>, i32> {
+    let cpath = CString::new(path).map_err(|_| -libc::EINVAL)?;
+    let mut resolved = [0u8; PATH_MAX];
+    let ptr = unsafe { libc::realpath(cpath.as_ptr(), resolved.as_mut_ptr().cast()) };
+    if ptr.is_null() {
+        return Err(-mem_io::errno());
+    }
+    let len = unsafe { libc::strlen(resolved.as_ptr().cast()) };
+    Ok(resolved[..len].to_vec())
+}
+
+fn pread_exact(fd: libc::c_int, buf: &mut [u8], off: u64) -> bool {
+    let mut done = 0usize;
+    while done < buf.len() {
+        let n = unsafe {
+            libc::pread(
+                fd,
+                buf[done..].as_mut_ptr().cast(),
+                buf.len() - done,
+                (off + done as u64) as libc::off_t,
+            )
+        };
+        if n <= 0 {
+            return false;
+        }
+        done += n as usize;
+    }
+    true
+}
+
+fn read_elf_interp(host_path: &[u8]) -> Result<Vec<u8>, i32> {
+    let cpath = CString::new(host_path).map_err(|_| -libc::ENOENT)?;
+    let fd = unsafe { libc::open(cpath.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(-mem_io::errno());
+    }
+
+    let result = (|| {
+        let mut eh_bytes = [0u8; size_of::<Elf64Ehdr>()];
+        if !pread_exact(fd, &mut eh_bytes, 0) {
+            return Err(-libc::ENOEXEC);
+        }
+        // SAFETY: eh_bytes is sized exactly to Elf64Ehdr and read from file header.
+        let eh: Elf64Ehdr = unsafe { std::ptr::read_unaligned(eh_bytes.as_ptr().cast()) };
+        if eh.e_ident[0..4] != ELFMAG || eh.e_ident[4] != ELFCLASS64 {
+            return Err(-libc::ENOEXEC);
+        }
+
+        let mut interp = Vec::new();
+        let limit = eh.e_phnum.min(64);
+        for i in 0..limit {
+            let mut ph_bytes = [0u8; size_of::<Elf64Phdr>()];
+            let ph_off = eh.e_phoff + u64::from(i) * u64::from(eh.e_phentsize);
+            if !pread_exact(fd, &mut ph_bytes, ph_off) {
+                break;
+            }
+            // SAFETY: ph_bytes is sized exactly to Elf64Phdr.
+            let ph: Elf64Phdr = unsafe { std::ptr::read_unaligned(ph_bytes.as_ptr().cast()) };
+            if ph.p_type == PT_INTERP && ph.p_filesz > 0 && (ph.p_filesz as usize) < PATH_MAX {
+                let mut raw = vec![0u8; ph.p_filesz as usize];
+                if pread_exact(fd, &mut raw, ph.p_offset) {
+                    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+                    interp = raw[..end].to_vec();
+                }
+                break;
+            }
+        }
+        Ok(interp)
+    })();
+
+    unsafe {
+        libc::close(fd);
+    }
+    result
+}
+
+fn parse_shebang(host_path: &[u8]) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
+    let cpath = CString::new(host_path).ok()?;
+    let fd = unsafe { libc::open(cpath.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return None;
+    }
+    let mut line = [0u8; 511];
+    let n = unsafe { libc::pread(fd, line.as_mut_ptr().cast(), line.len(), 0) };
+    unsafe {
+        libc::close(fd);
+    }
+    if n < 3 || line[0] != b'#' || line[1] != b'!' {
+        return None;
+    }
+    let mut slice = &line[2..n as usize];
+    if let Some(nl) = slice.iter().position(|&b| b == b'\n') {
+        slice = &slice[..nl];
+    }
+    while let Some(&b) = slice.first() {
+        if b == b' ' || b == b'\t' {
+            slice = &slice[1..];
+        } else {
+            break;
+        }
+    }
+    if slice.is_empty() {
+        return None;
+    }
+    let split = slice
+        .iter()
+        .position(|&b| b == b' ' || b == b'\t')
+        .unwrap_or(slice.len());
+    let interp = slice[..split].to_vec();
+    if interp.len() >= PATH_MAX {
+        return None;
+    }
+    let mut rest = &slice[split..];
+    while let Some(&b) = rest.first() {
+        if b == b' ' || b == b'\t' {
+            rest = &rest[1..];
+        } else {
+            break;
+        }
+    }
+    while let Some(&b) = rest.last() {
+        if b == b' ' || b == b'\t' {
+            rest = &rest[..rest.len() - 1];
+        } else {
+            break;
+        }
+    }
+    let opt = if !rest.is_empty() && rest.len() < PATH_MAX {
+        Some(rest.to_vec())
+    } else {
+        None
+    };
+    Some((interp, opt))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rewrite_path_arg(
+    cfg: &RunnerCfg,
+    pid: libc::pid_t,
+    cr: &mut CaracalRegs,
+    arg_idx: usize,
+    dirfd: libc::c_int,
+    follow_last: bool,
+    scratch_addr: u64,
+    deny_readonly: bool,
+) -> Result<Option<u64>, i32> {
+    let orig_ptr = regs_get_arg(cr, arg_idx);
+    if orig_ptr == 0 {
+        return Ok(None);
+    }
+    let Ok(guest_path) = mem_read_cstr(pid, orig_ptr, PATH_MAX) else {
+        return Ok(None);
+    };
+    let Ok((host_path, is_ro)) =
+        cfg.lock_paths()
+            .guest_to_host_ex(pid, dirfd, &guest_path, follow_last)
+    else {
+        return Ok(None);
+    };
+    if deny_readonly && is_ro {
+        return Err(-libc::EROFS);
+    }
+    if guest_path == host_path {
+        return Ok(None);
+    }
+    if mem_write_cstr(pid, scratch_addr, &host_path).is_err() {
+        return Ok(None);
+    }
+    regs_set_arg(cr, arg_idx, scratch_addr);
+    Ok(Some(orig_ptr))
+}
+
+fn handle_emulate_ret(ps: &mut ProcState, cr: &mut CaracalRegs, ret: i64) {
+    ps.pend = Pend::EmuRet;
+    ps.emu_ret = ret;
+    let _ = regs_skip_syscall(ps.pid, cr);
+}
+
+fn handle_execve(cfg: &RunnerCfg, ps: &mut ProcState, cr: &mut CaracalRegs, is_execveat: bool) {
+    let dirfd = if is_execveat {
+        regs_get_arg(cr, 0) as libc::c_int
+    } else {
+        libc::AT_FDCWD
+    };
+    let path_ptr = regs_get_arg(cr, usize::from(is_execveat));
+    let argv_ptr = regs_get_arg(cr, if is_execveat { 2 } else { 1 });
+    let envp_ptr = regs_get_arg(cr, if is_execveat { 3 } else { 2 });
+    let flags = if is_execveat {
+        regs_get_arg(cr, 4) as libc::c_int
+    } else {
+        0
+    };
+
+    let guest_path = match mem_read_cstr(ps.pid, path_ptr, PATH_MAX) {
+        Ok(p) => p,
+        Err(_) => {
+            handle_emulate_ret(ps, cr, -(libc::EFAULT as i64));
+            return;
+        }
+    };
+
+    // Allow our own direct redirect to the loader.
+    if guest_path == cfg.loader_path {
+        ps.in_exec_redirect = true;
+        return;
+    }
+
+    let follow = (flags & libc::AT_SYMLINK_NOFOLLOW) == 0;
+    let host_exec = match cfg
+        .lock_paths()
+        .guest_to_host(ps.pid, dirfd, &guest_path, follow)
+    {
+        Ok(p) => p,
+        Err(e) => {
+            handle_emulate_ret(ps, cr, e as i64);
+            return;
+        }
+    };
+
+    if let Err(e) = access_exists(&host_exec) {
+        handle_emulate_ret(ps, cr, e as i64);
+        return;
+    }
+
+    // Read original argv pointers/strings.
+    let mut orig_argv: Vec<Vec<u8>> = Vec::new();
+    if argv_ptr != 0 {
+        for i in 0..(MAX_EXEC_ARGS - 8) {
+            let mut ap_bytes = [0u8; 8];
+            if mem_read(ps.pid, argv_ptr + (i as u64) * 8, &mut ap_bytes).is_err() {
+                break;
+            }
+            let ap = u64::from_ne_bytes(ap_bytes);
+            if ap == 0 {
+                break;
+            }
+            match mem_read_cstr(ps.pid, ap, 1024) {
+                Ok(s) => orig_argv.push(s),
+                Err(_) => break,
+            }
+        }
+    }
+
+    // Handle #! scripts up to MAX_SHEBANG_DEPTH levels.
+    let mut cur_guest = guest_path;
+    let mut cur_host = host_exec;
+    let mut extra_args: Vec<Vec<u8>> = Vec::new();
+    let mut depth = 0usize;
+
+    while depth < MAX_SHEBANG_DEPTH {
+        let Some((interp, opt)) = parse_shebang(&cur_host) else {
+            break;
+        };
+        if extra_args.len() + 3 >= MAX_SHEBANG_DEPTH * 2 {
+            break;
+        }
+        let interp_host =
+            match cfg
+                .lock_paths()
+                .guest_to_host(ps.pid, libc::AT_FDCWD, &interp, true)
+            {
+                Ok(p) => p,
+                Err(_) => {
+                    handle_emulate_ret(ps, cr, -(libc::ENOENT as i64));
+                    return;
+                }
+            };
+
+        // Keep script path as the last argument before original argv[1..].
+        extra_args.push(interp.clone());
+        if let Some(o) = opt {
+            extra_args.push(o);
+        }
+        extra_args.push(cur_guest);
+
+        cur_guest = interp;
+        cur_host = interp_host;
+        depth += 1;
+        if parse_shebang(&cur_host).is_none() {
+            break;
+        }
+    }
+
+    // Inspect target ELF and resolve its PT_INTERP inside rootfs.
+    let guest_interp = match read_elf_interp(&cur_host) {
+        Ok(i) => i,
+        Err(_) => {
+            handle_emulate_ret(ps, cr, -(libc::ENOEXEC as i64));
+            return;
+        }
+    };
+    if !guest_interp.is_empty() {
+        let host_interp =
+            cfg.lock_paths()
+                .guest_to_host(ps.pid, libc::AT_FDCWD, &guest_interp, true);
+        let ok = host_interp.as_ref().is_ok_and(|p| access_exists(p).is_ok());
+        if !ok {
+            if cfg.verbose {
+                eprintln!(
+                    "caracal-tracebox: missing PT_INTERP {} -> {}",
+                    String::from_utf8_lossy(&guest_interp),
+                    host_interp
+                        .as_deref()
+                        .map(|p| String::from_utf8_lossy(p).into_owned())
+                        .unwrap_or_default()
+                );
+            }
+            handle_emulate_ret(ps, cr, -(libc::ENOENT as i64));
+            return;
+        }
+    }
+
+    // Construct new argv: [CARACAL_LOAD, abs_guest_exec, guest_interp, ...final_argv...].
+    // Passing guest paths lets libcaracal_loader.so open them cleanly through
+    // our own seccomp path translator without double-prefixing rootfs.
+    let abs_guest_exec = cfg.lock_paths().host_to_guest(&cur_host);
+    let mut final_argv: Vec<&[u8]> = Vec::with_capacity(MAX_EXEC_ARGS);
+    final_argv.push(b"CARACAL_LOAD");
+    final_argv.push(&abs_guest_exec);
+    final_argv.push(&guest_interp);
+    if !extra_args.is_empty() {
+        for a in &extra_args {
+            if final_argv.len() >= MAX_EXEC_ARGS - 1 {
+                break;
+            }
+            final_argv.push(a);
+        }
+        for a in orig_argv.iter().skip(1) {
+            if final_argv.len() >= MAX_EXEC_ARGS - 1 {
+                break;
+            }
+            final_argv.push(a);
+        }
+    } else if !orig_argv.is_empty() {
+        for a in &orig_argv {
+            if final_argv.len() >= MAX_EXEC_ARGS - 1 {
+                break;
+            }
+            final_argv.push(a);
+        }
+    } else {
+        final_argv.push(&cur_guest);
+    }
+
+    // Compute total scratch bytes needed below tracee SP.
+    let ptrs_bytes = (final_argv.len() + 1) * 8;
+    let loader_len = cfg.loader_path.len() + 1;
+    let mut strs_bytes = loader_len;
+    for a in &final_argv {
+        strs_bytes += a.len() + 1;
+    }
+    let total = (ptrs_bytes + strs_bytes + 15) & !15usize;
+    if total > 65536 {
+        handle_emulate_ret(ps, cr, -(libc::E2BIG as i64));
+        return;
+    }
+
+    let scratch = regs_get_sp(cr)
+        .wrapping_sub(total as u64)
+        .wrapping_sub(1024)
+        & !15u64;
+    let mut blob = vec![0u8; total];
+    let mut off = ptrs_bytes;
+    let loader_remote = scratch + off as u64;
+    blob[off..off + cfg.loader_path.len()].copy_from_slice(&cfg.loader_path);
+    off += loader_len;
+
+    for (i, a) in final_argv.iter().enumerate() {
+        let ptr_val = (scratch + off as u64).to_ne_bytes();
+        blob[i * 8..(i + 1) * 8].copy_from_slice(&ptr_val);
+        blob[off..off + a.len()].copy_from_slice(a);
+        off += a.len() + 1;
+    }
+    // Trailing NULL pointer is already zeroed.
+
+    if let Err(e) = mem_write(ps.pid, scratch, &blob) {
+        handle_emulate_ret(ps, cr, e as i64);
+        return;
+    }
+
+    ps.pending_guest_exe = Some(cur_guest);
+    ps.in_exec_redirect = true;
+
+    // Rewrite to execve(loader_path, new_argv, envp).
+    regs_set_nr(cr, libc::SYS_execve as u64);
+    regs_set_arg(cr, 0, loader_remote);
+    regs_set_arg(cr, 1, scratch);
+    regs_set_arg(cr, 2, envp_ptr);
+    let _ = regs_set(ps.pid, cr);
+}
+
+fn handle_readlink_proc_exe(
+    ps: &mut ProcState,
+    cr: &mut CaracalRegs,
+    buf_addr: u64,
+    buf_len: u64,
+) -> bool {
+    if ps.guest_exe.is_empty() {
+        return false;
+    }
+    let copy_len = ps.guest_exe.len().min(buf_len as usize);
+    if mem_write(ps.pid, buf_addr, &ps.guest_exe[..copy_len]).is_err() {
+        handle_emulate_ret(ps, cr, -(libc::EFAULT as i64));
+    } else {
+        handle_emulate_ret(ps, cr, copy_len as i64);
+    }
+    true
+}
+
+fn handle_mmap_anon_exec_enter(ps: &mut ProcState, cr: &mut CaracalRegs) {
+    let len = regs_get_arg(cr, 1);
+    let prot = regs_get_arg(cr, 2);
+    let flags = regs_get_arg(cr, 3);
+    let fd = regs_get_arg(cr, 4) as libc::c_int;
+    let off = regs_get_arg(cr, 5);
+
+    if (prot & (libc::PROT_EXEC as u64)) == 0
+        || (flags & (libc::MAP_ANONYMOUS as u64)) != 0
+        || fd < 0
+    {
+        return;
+    }
+
+    let Ok(procfd) = CString::new(format!("/proc/{}/fd/{fd}", ps.pid)) else {
+        return;
+    };
+    let dup_fd = unsafe { libc::open(procfd.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    if dup_fd < 0 {
+        return;
+    }
+
+    ps.close_mmap_fd();
+    ps.saved_regs = *cr;
+    ps.mmap_fd_copy = dup_fd;
+    ps.mmap_off = off;
+    ps.mmap_len = len;
+    ps.mmap_orig_prot = prot;
+    ps.pend = Pend::MmapExecExit;
+
+    // Map as RW anonymous first so pages are never simultaneously W+X.
+    regs_set_arg(cr, 2, (libc::PROT_READ | libc::PROT_WRITE) as u64);
+    regs_set_arg(cr, 3, flags | (libc::MAP_ANONYMOUS as u64));
+    regs_set_arg(cr, 4, u64::MAX);
+    regs_set_arg(cr, 5, 0);
+    let _ = regs_set(ps.pid, cr);
+}
+
+fn populate_and_protect_mmap(ps: &mut ProcState, cr: &mut CaracalRegs) -> bool {
+    let mapped = regs_get_ret(cr);
+    let fd = ps.mmap_fd_copy;
+    ps.mmap_fd_copy = -1;
+
+    if mapped < 0 && mapped > -4096 {
+        if fd >= 0 {
+            unsafe {
+                libc::close(fd);
+            }
+        }
+        ps.pend = Pend::None;
+        return false;
+    }
+
+    let pg = host_page_size();
+    let aligned_len = align_up_u64(ps.mmap_len, pg);
+    let mut chunk = [0u8; 32768];
+    let mut done = 0u64;
+
+    if fd >= 0 {
+        while done < ps.mmap_len {
+            let want = (ps.mmap_len - done).min(chunk.len() as u64) as usize;
+            let n = unsafe {
+                libc::pread(
+                    fd,
+                    chunk.as_mut_ptr().cast(),
+                    want,
+                    (ps.mmap_off + done) as libc::off_t,
+                )
+            };
+            if n <= 0 {
+                break;
+            }
+            if mem_write(ps.pid, (mapped as u64) + done, &chunk[..n as usize]).is_err() {
+                break;
+            }
+            done += n as u64;
+        }
+        unsafe {
+            libc::close(fd);
+        }
+    }
+
+    // Inject mprotect(mapped, aligned_len, orig_prot) by rewinding syscall PC.
+    ps.mmap_mapped_addr = mapped as u64;
+    ps.pend = Pend::MmapMprotectEnter;
+    regs_rewind_syscall(cr);
+    regs_set_nr(cr, libc::SYS_mprotect as u64);
+    regs_set_arg(cr, 0, mapped as u64);
+    regs_set_arg(cr, 1, aligned_len);
+    regs_set_arg(cr, 2, ps.mmap_orig_prot);
+    let _ = regs_set(ps.pid, cr);
+    true // resume with PTRACE_SYSCALL (will stop at mprotect entry, then exit)
+}
+
+fn handle_seccomp_stop(cfg: &RunnerCfg, ps: &mut ProcState) {
+    let mut cr = CaracalRegs::default();
+    if regs_get(ps.pid, &mut cr).is_err() {
+        return;
+    }
+    let nr = regs_get_nr(&cr) as libc::c_long;
+    let scratch = regs_get_sp(&cr).wrapping_sub(4096) & !15u64;
+    let scratch2 = scratch.wrapping_sub(4096) & !15u64;
+
+    if nr == libc::SYS_execve {
+        handle_execve(cfg, ps, &mut cr, false);
+        return;
+    }
+    if nr == libc::SYS_execveat {
+        handle_execve(cfg, ps, &mut cr, true);
+        return;
+    }
+
+    if cfg.anon_exec && nr == libc::SYS_mmap {
+        handle_mmap_anon_exec_enter(ps, &mut cr);
+        return;
+    }
+
+    if cfg.fake_root {
+        match nr {
+            libc::SYS_getuid
+            | libc::SYS_geteuid
+            | libc::SYS_getgid
+            | libc::SYS_getegid
+            | libc::SYS_setuid
+            | libc::SYS_setgid
+            | libc::SYS_setreuid
+            | libc::SYS_setregid
+            | libc::SYS_setresuid
+            | libc::SYS_setresgid
+            | libc::SYS_setfsuid
+            | libc::SYS_setfsgid
+            | libc::SYS_setgroups
+            | libc::SYS_fchown
+            | libc::SYS_capset
+            | libc::SYS_capget => {
+                handle_emulate_ret(ps, &mut cr, 0);
+                return;
+            }
+            libc::SYS_getresuid | libc::SYS_getresgid => {
+                let zero = 0u32.to_ne_bytes();
+                for idx in 0..3 {
+                    let a = regs_get_arg(&cr, idx);
+                    if a != 0 {
+                        let _ = mem_write(ps.pid, a, &zero);
+                    }
+                }
+                handle_emulate_ret(ps, &mut cr, 0);
+                return;
+            }
+            libc::SYS_getgroups => {
+                let sz = regs_get_arg(&cr, 0) as libc::c_int;
+                let list = regs_get_arg(&cr, 1);
+                if sz > 0 && list != 0 {
+                    let zero = 0u32.to_ne_bytes();
+                    let _ = mem_write(ps.pid, list, &zero);
+                }
+                handle_emulate_ret(ps, &mut cr, 1);
+                return;
+            }
+            _ => {}
+        }
+    }
+
+    if nr == libc::SYS_getcwd {
+        ps.out_buf_addr = regs_get_arg(&cr, 0);
+        ps.out_buf_len = regs_get_arg(&cr, 1);
+        ps.pend = Pend::Getcwd;
+        return;
+    }
+
+    if nr == libc::SYS_bind || nr == libc::SYS_connect {
+        let addr_ptr = regs_get_arg(&cr, 1);
+        let addr_len = regs_get_arg(&cr, 2);
+        let sun_path_off = offset_of!(libc::sockaddr_un, sun_path);
+        let sun_size = size_of::<libc::sockaddr_un>();
+        let sun_path_len = sun_size - sun_path_off;
+        if addr_ptr != 0 && addr_len > sun_path_off as u64 {
+            let mut sun_in = [0u8; size_of::<libc::sockaddr_un>()];
+            let read_len = (addr_len as usize).min(sun_size);
+            if mem_read(ps.pid, addr_ptr, &mut sun_in[..read_len]).is_ok() {
+                let family = libc::sa_family_t::from_ne_bytes(
+                    sun_in[..size_of::<libc::sa_family_t>()]
+                        .try_into()
+                        .unwrap_or([0; size_of::<libc::sa_family_t>()]),
+                );
+                // Rewrite filesystem AF_UNIX sockets; skip abstract sockets (sun_path[0] == 0).
+                if family == libc::AF_UNIX as libc::sa_family_t && sun_in[sun_path_off] != 0 {
+                    let max_bytes = (read_len - sun_path_off).min(sun_path_len - 1);
+                    let raw = &sun_in[sun_path_off..sun_path_off + max_bytes];
+                    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+                    let guest_sock = &raw[..end];
+                    if let Ok(host_sock) =
+                        cfg.lock_paths()
+                            .guest_to_host(ps.pid, libc::AT_FDCWD, guest_sock, true)
+                    {
+                        if guest_sock != host_sock.as_slice() {
+                            if host_sock.len() >= sun_path_len {
+                                if cfg.verbose {
+                                    eprintln!(
+                                        "caracal-tracebox: unix socket path too long ({}): {}",
+                                        host_sock.len(),
+                                        String::from_utf8_lossy(&host_sock)
+                                    );
+                                }
+                                handle_emulate_ret(ps, &mut cr, -(libc::ENAMETOOLONG as i64));
+                                return;
+                            }
+                            let mut sun_out = [0u8; size_of::<libc::sockaddr_un>()];
+                            let fam_bytes = (libc::AF_UNIX as libc::sa_family_t).to_ne_bytes();
+                            sun_out[..fam_bytes.len()].copy_from_slice(&fam_bytes);
+                            sun_out[sun_path_off..sun_path_off + host_sock.len()]
+                                .copy_from_slice(&host_sock);
+                            let new_len = sun_path_off + host_sock.len() + 1;
+                            if mem_write(ps.pid, scratch, &sun_out[..new_len]).is_ok() {
+                                regs_set_arg(&mut cr, 1, scratch);
+                                regs_set_arg(&mut cr, 2, new_len as u64);
+                                let _ = regs_set(ps.pid, &cr);
+                                ps.restore_arg0_idx = Some(1);
+                                ps.restore_arg0_val = addr_ptr;
+                                ps.restore_arg1_idx = Some(2);
+                                ps.restore_arg1_val = addr_len;
+                                ps.pend = Pend::RestoreTwo;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    let is_readlink = nr == libc::SYS_readlinkat || {
+        #[cfg(target_arch = "x86_64")]
+        {
+            nr == libc::SYS_readlink
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            false
+        }
+    };
+    if is_readlink {
+        let is_at = nr == libc::SYS_readlinkat;
+        let dirfd = if is_at {
+            regs_get_arg(&cr, 0) as libc::c_int
+        } else {
+            libc::AT_FDCWD
+        };
+        let p_idx = usize::from(is_at);
+        let b_idx = if is_at { 2 } else { 1 };
+        let l_idx = if is_at { 3 } else { 2 };
+        if let Ok(gp) = mem_read_cstr(ps.pid, regs_get_arg(&cr, p_idx), PATH_MAX) {
+            let self_exe = format!("/proc/{}/exe", ps.pid);
+            if gp == b"/proc/self/exe" || gp == self_exe.as_bytes() {
+                let buf_addr = regs_get_arg(&cr, b_idx);
+                let buf_len = regs_get_arg(&cr, l_idx);
+                if handle_readlink_proc_exe(ps, &mut cr, buf_addr, buf_len) {
+                    return;
+                }
+            }
+        }
+        let orig0 =
+            match rewrite_path_arg(cfg, ps.pid, &mut cr, p_idx, dirfd, false, scratch, false) {
+                Ok(v) => v,
+                Err(e) => {
+                    handle_emulate_ret(ps, &mut cr, e as i64);
+                    return;
+                }
+            };
+        if orig0.is_some() {
+            let _ = regs_set(ps.pid, &cr);
+        }
+        ps.out_buf_addr = regs_get_arg(&cr, b_idx);
+        ps.out_buf_len = regs_get_arg(&cr, l_idx);
+        ps.restore_arg0_idx = Some(p_idx);
+        ps.restore_arg0_val = orig0.unwrap_or(0);
+        ps.pend = Pend::Readlink;
+        return;
+    }
+
+    // Single-path *at syscalls: arg0 = dirfd, arg1 = path.
+    if matches!(
+        nr,
+        libc::SYS_openat
+            | SYS_OPENAT2
+            | libc::SYS_newfstatat
+            | libc::SYS_faccessat
+            | SYS_FACCESSAT2
+            | libc::SYS_mkdirat
+            | libc::SYS_unlinkat
+            | libc::SYS_fchmodat
+            | libc::SYS_fchownat
+            | libc::SYS_utimensat
+            | SYS_STATX
+    ) {
+        let dirfd = regs_get_arg(&cr, 0) as libc::c_int;
+        let follow = match nr {
+            libc::SYS_unlinkat => false,
+            libc::SYS_newfstatat => {
+                (regs_get_arg(&cr, 3) & (libc::AT_SYMLINK_NOFOLLOW as u64)) == 0
+            }
+            libc::SYS_fchownat => (regs_get_arg(&cr, 4) & (libc::AT_SYMLINK_NOFOLLOW as u64)) == 0,
+            _ => true,
+        };
+        let deny_ro = match nr {
+            libc::SYS_openat => is_write_open_flags(regs_get_arg(&cr, 2)),
+            SYS_OPENAT2 => {
+                let how_ptr = regs_get_arg(&cr, 2);
+                let mut fbytes = [0u8; 8];
+                if how_ptr != 0 && mem_read(ps.pid, how_ptr, &mut fbytes).is_ok() {
+                    is_write_open_flags(u64::from_ne_bytes(fbytes))
+                } else {
+                    false
+                }
+            }
+            libc::SYS_mkdirat
+            | libc::SYS_unlinkat
+            | libc::SYS_fchmodat
+            | libc::SYS_fchownat
+            | libc::SYS_utimensat => true,
+            _ => false,
+        };
+        match rewrite_path_arg(cfg, ps.pid, &mut cr, 1, dirfd, follow, scratch, deny_ro) {
+            Ok(Some(orig0)) => {
+                let _ = regs_set(ps.pid, &cr);
+                ps.restore_arg0_idx = Some(1);
+                ps.restore_arg0_val = orig0;
+                ps.pend = Pend::RestoreOne;
+            }
+            Ok(None) => {}
+            Err(e) => handle_emulate_ret(ps, &mut cr, e as i64),
+        }
+        return;
+    }
+
+    if nr == libc::SYS_symlinkat {
+        let newdirfd = regs_get_arg(&cr, 1) as libc::c_int;
+        match rewrite_path_arg(cfg, ps.pid, &mut cr, 2, newdirfd, false, scratch, true) {
+            Ok(Some(orig0)) => {
+                let _ = regs_set(ps.pid, &cr);
+                ps.restore_arg0_idx = Some(2);
+                ps.restore_arg0_val = orig0;
+                ps.pend = Pend::RestoreOne;
+            }
+            Ok(None) => {}
+            Err(e) => handle_emulate_ret(ps, &mut cr, e as i64),
+        }
+        return;
+    }
+
+    if matches!(nr, libc::SYS_renameat | SYS_RENAMEAT2 | libc::SYS_linkat) {
+        let d0 = regs_get_arg(&cr, 0) as libc::c_int;
+        let d1 = regs_get_arg(&cr, 2) as libc::c_int;
+        let follow0 = if nr == libc::SYS_linkat {
+            (regs_get_arg(&cr, 4) & (libc::AT_SYMLINK_FOLLOW as u64)) != 0
+        } else {
+            false
+        };
+        let deny_ro0 = nr != libc::SYS_linkat;
+        let saved_cr = cr;
+        let orig0 = match rewrite_path_arg(cfg, ps.pid, &mut cr, 1, d0, follow0, scratch, deny_ro0)
+        {
+            Ok(v) => v,
+            Err(e) => {
+                cr = saved_cr;
+                handle_emulate_ret(ps, &mut cr, e as i64);
+                return;
+            }
+        };
+        let orig1 = match rewrite_path_arg(cfg, ps.pid, &mut cr, 3, d1, false, scratch2, true) {
+            Ok(v) => v,
+            Err(e) => {
+                cr = saved_cr;
+                handle_emulate_ret(ps, &mut cr, e as i64);
+                return;
+            }
+        };
+        if orig0.is_some() || orig1.is_some() {
+            let _ = regs_set(ps.pid, &cr);
+            ps.restore_arg0_idx = orig0.map(|_| 1);
+            ps.restore_arg0_val = orig0.unwrap_or(0);
+            ps.restore_arg1_idx = orig1.map(|_| 3);
+            ps.restore_arg1_val = orig1.unwrap_or(0);
+            ps.pend = Pend::RestoreTwo;
+        }
+        return;
+    }
+
+    let (is_single_arg0, follow_arg0, deny_ro0) = match nr {
+        libc::SYS_chdir | libc::SYS_statfs => (true, true, false),
+        libc::SYS_truncate => (true, true, true),
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_open => (true, true, is_write_open_flags(regs_get_arg(&cr, 1))),
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_creat | libc::SYS_mkdir | libc::SYS_rmdir | libc::SYS_chmod | libc::SYS_chown => {
+            (true, true, true)
+        }
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_stat | libc::SYS_access => (true, true, false),
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_lstat => (true, false, false),
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_unlink | libc::SYS_lchown => (true, false, true),
+        _ => (false, true, false),
+    };
+    if is_single_arg0 {
+        match rewrite_path_arg(
+            cfg,
+            ps.pid,
+            &mut cr,
+            0,
+            libc::AT_FDCWD,
+            follow_arg0,
+            scratch,
+            deny_ro0,
+        ) {
+            Ok(Some(orig0)) => {
+                let _ = regs_set(ps.pid, &cr);
+                ps.restore_arg0_idx = Some(0);
+                ps.restore_arg0_val = orig0;
+                ps.pend = Pend::RestoreOne;
+            }
+            Ok(None) => {}
+            Err(e) => handle_emulate_ret(ps, &mut cr, e as i64),
+        }
+        return;
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        if nr == libc::SYS_symlink {
+            match rewrite_path_arg(
+                cfg,
+                ps.pid,
+                &mut cr,
+                1,
+                libc::AT_FDCWD,
+                false,
+                scratch,
+                true,
+            ) {
+                Ok(Some(orig0)) => {
+                    let _ = regs_set(ps.pid, &cr);
+                    ps.restore_arg0_idx = Some(1);
+                    ps.restore_arg0_val = orig0;
+                    ps.pend = Pend::RestoreOne;
+                }
+                Ok(None) => {}
+                Err(e) => handle_emulate_ret(ps, &mut cr, e as i64),
+            }
+            return;
+        }
+        if nr == libc::SYS_rename || nr == libc::SYS_link {
+            let saved_cr = cr;
+            let deny_ro0 = nr == libc::SYS_rename;
+            let orig0 = match rewrite_path_arg(
+                cfg,
+                ps.pid,
+                &mut cr,
+                0,
+                libc::AT_FDCWD,
+                false,
+                scratch,
+                deny_ro0,
+            ) {
+                Ok(v) => v,
+                Err(e) => {
+                    cr = saved_cr;
+                    handle_emulate_ret(ps, &mut cr, e as i64);
+                    return;
+                }
+            };
+            let orig1 = match rewrite_path_arg(
+                cfg,
+                ps.pid,
+                &mut cr,
+                1,
+                libc::AT_FDCWD,
+                false,
+                scratch2,
+                true,
+            ) {
+                Ok(v) => v,
+                Err(e) => {
+                    cr = saved_cr;
+                    handle_emulate_ret(ps, &mut cr, e as i64);
+                    return;
+                }
+            };
+            if orig0.is_some() || orig1.is_some() {
+                let _ = regs_set(ps.pid, &cr);
+                ps.restore_arg0_idx = orig0.map(|_| 0);
+                ps.restore_arg0_val = orig0.unwrap_or(0);
+                ps.restore_arg1_idx = orig1.map(|_| 1);
+                ps.restore_arg1_val = orig1.unwrap_or(0);
+                ps.pend = Pend::RestoreTwo;
+            }
+        }
+    }
+}
+
+fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
+    let mut cr = CaracalRegs::default();
+    if regs_get(ps.pid, &mut cr).is_err() {
+        return false;
+    }
+    let kind = ps.pend;
+    ps.pend = Pend::None;
+
+    match kind {
+        Pend::None => false,
+        Pend::EmuRet => {
+            regs_set_ret(&mut cr, ps.emu_ret);
+            let _ = regs_set(ps.pid, &cr);
+            false
+        }
+        Pend::MmapExecExit => populate_and_protect_mmap(ps, &mut cr),
+        Pend::MmapMprotectEnter => {
+            // First SIGTRAP|0x80 after rewind is mprotect entry; wait for its exit.
+            ps.pend = Pend::MmapMprotectExit;
+            true
+        }
+        Pend::MmapMprotectExit => {
+            // Restore original mmap return address and registers (except ret).
+            let mapped = ps.mmap_mapped_addr;
+            cr = ps.saved_regs;
+            regs_set_ret(&mut cr, mapped as i64);
+            let _ = regs_set(ps.pid, &cr);
+            false
+        }
+        Pend::SigsysEnter => {
+            ps.pend = Pend::SigsysExit;
+            true
+        }
+        Pend::SigsysExit => {
+            let ret = regs_get_ret(&cr);
+            cr = ps.saved_regs;
+            regs_set_ret(&mut cr, ret);
+            let _ = regs_set(ps.pid, &cr);
+            false
+        }
+        Pend::Getcwd => {
+            let ret = regs_get_ret(&cr);
+            if ret > 0 && ps.out_buf_addr != 0 {
+                if let Ok(hbuf) = mem_read_cstr(ps.pid, ps.out_buf_addr, PATH_MAX) {
+                    let gbuf = cfg.lock_paths().host_to_guest(&hbuf);
+                    let gl = gbuf.len() + 1;
+                    if (gl as u64) <= ps.out_buf_len
+                        && mem_write_cstr(ps.pid, ps.out_buf_addr, &gbuf).is_ok()
+                    {
+                        regs_set_ret(&mut cr, gl as i64);
+                        let _ = regs_set(ps.pid, &cr);
+                    }
+                }
+            }
+            false
+        }
+        Pend::Readlink => {
+            let ret = regs_get_ret(&cr);
+            let mut dirty = false;
+            if ps.restore_arg0_val != 0 {
+                if let Some(idx) = ps.restore_arg0_idx {
+                    regs_set_arg(&mut cr, idx, ps.restore_arg0_val);
+                    ps.restore_arg0_val = 0;
+                    dirty = true;
+                }
+            }
+            if ret > 0 && (ret as usize) < PATH_MAX && ps.out_buf_addr != 0 {
+                let mut hbuf = vec![0u8; ret as usize];
+                if mem_read(ps.pid, ps.out_buf_addr, &mut hbuf).is_ok()
+                    && hbuf.first() == Some(&b'/')
+                {
+                    let gbuf = cfg.lock_paths().host_to_guest(&hbuf);
+                    let gl = gbuf.len().min(ps.out_buf_len as usize);
+                    let _ = mem_write(ps.pid, ps.out_buf_addr, &gbuf[..gl]);
+                    regs_set_ret(&mut cr, gl as i64);
+                    dirty = true;
+                }
+            }
+            if dirty {
+                let _ = regs_set(ps.pid, &cr);
+            }
+            false
+        }
+        Pend::RestoreOne => {
+            if ps.restore_arg0_val != 0 {
+                if let Some(idx) = ps.restore_arg0_idx {
+                    regs_set_arg(&mut cr, idx, ps.restore_arg0_val);
+                    ps.restore_arg0_val = 0;
+                    let _ = regs_set(ps.pid, &cr);
+                }
+            }
+            false
+        }
+        Pend::RestoreTwo => {
+            let mut dirty = false;
+            if let Some(idx) = ps.restore_arg0_idx.take() {
+                regs_set_arg(&mut cr, idx, ps.restore_arg0_val);
+                dirty = true;
+            }
+            if let Some(idx) = ps.restore_arg1_idx.take() {
+                regs_set_arg(&mut cr, idx, ps.restore_arg1_val);
+                dirty = true;
+            }
+            if dirty {
+                let _ = regs_set(ps.pid, &cr);
+            }
+            false
+        }
+    }
+}
+
+fn usage(prog: &str) {
+    eprintln!(
+        "Usage: {prog} -r <rootfs> -l <loader> [-0] [-w <cwd>] [-b host:guest] [--late-binds-sock <path>] [--anon-exec] [-v] [--probe] -- <cmd> [args...]"
+    );
+}
+
+fn main() -> ExitCode {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let prog = args
+        .first()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "caracal-tracebox".to_string());
+
+    let mut rootfs: Option<Vec<u8>> = None;
+    let mut loader: Option<Vec<u8>> = None;
+    let mut cwd: Vec<u8> = b"/".to_vec();
+    let mut binds: Vec<Vec<u8>> = Vec::new();
+    let mut late_binds_sock: Option<PathBuf> = std::env::var_os("CARACAL_LATE_BINDS_SOCK")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let mut fake_root = false;
+    let mut anon_exec = false;
+    let mut verbose = false;
+    let mut print_probe = false;
+    let mut cmd_idx: Option<usize> = None;
+
+    let mut i = 1usize;
+    while i < args.len() {
+        let a = args[i].as_bytes();
+        if a == b"--" {
+            cmd_idx = Some(i + 1);
+            break;
+        } else if a == b"-r" && i + 1 < args.len() {
+            i += 1;
+            rootfs = Some(args[i].as_bytes().to_vec());
+        } else if a == b"-l" && i + 1 < args.len() {
+            i += 1;
+            loader = Some(args[i].as_bytes().to_vec());
+        } else if a == b"-w" && i + 1 < args.len() {
+            i += 1;
+            cwd = args[i].as_bytes().to_vec();
+        } else if a == b"-b" && i + 1 < args.len() {
+            i += 1;
+            if binds.len() < MAX_BINDS {
+                binds.push(args[i].as_bytes().to_vec());
+            }
+        } else if a == b"--late-binds-sock" && i + 1 < args.len() {
+            i += 1;
+            late_binds_sock = Some(PathBuf::from(&args[i]));
+        } else if a == b"-0" {
+            fake_root = true;
+        } else if a == b"--anon-exec" {
+            anon_exec = true;
+        } else if a == b"-v" {
+            verbose = true;
+        } else if a == b"--probe" {
+            print_probe = true;
+        } else {
+            usage(&prog);
+            return ExitCode::from(2);
+        }
+        i += 1;
+    }
+
+    if print_probe {
+        let ll = landlock::landlock_abi();
+        println!("landlock_abi={ll}\npage_size={}", host_page_size());
+        return ExitCode::SUCCESS;
+    }
+
+    let (Some(rootfs_arg), Some(loader_arg), Some(cmd_start)) = (rootfs, loader, cmd_idx) else {
+        usage(&prog);
+        return ExitCode::from(2);
+    };
+    if cmd_start >= args.len() {
+        usage(&prog);
+        return ExitCode::from(2);
+    }
+
+    let mut paths = match PathCtx::new(&rootfs_arg) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!(
+                "caracal-tracebox: invalid rootfs: {}",
+                std::io::Error::from_raw_os_error(-e)
+            );
+            return ExitCode::from(2);
+        }
+    };
+    let loader_path = match realpath_bytes(&loader_arg) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!(
+                "caracal-tracebox: invalid loader: {}",
+                std::io::Error::from_raw_os_error(-e)
+            );
+            return ExitCode::from(2);
+        }
+    };
+
+    paths.add_default_binds();
+    for spec in &binds {
+        if let Some(colon) = spec.iter().position(|&b| b == b':') {
+            let host = &spec[..colon];
+            let guest = &spec[colon + 1..];
+            let _ = paths.add_bind(host, guest);
+        }
+    }
+
+    let paths = Arc::new(Mutex::new(paths));
+    let cfg = RunnerCfg {
+        paths,
+        loader_path,
+        _cwd: cwd,
+        fake_root,
+        anon_exec,
+        verbose,
+    };
+
+    if cfg.verbose {
+        let rootfs_str = String::from_utf8_lossy(&cfg.lock_paths().rootfs).into_owned();
+        eprintln!(
+            "caracal-tracebox: rootfs={} loader={} landlock_abi={} fake_root={} anon_exec={}",
+            rootfs_str,
+            String::from_utf8_lossy(&cfg.loader_path),
+            landlock::landlock_abi(),
+            i32::from(cfg.fake_root),
+            i32::from(cfg.anon_exec),
+        );
+    }
+
+    // Prepare child execve arguments before fork() so the child avoids heap allocation.
+    let mut cmd_cstrings: Vec<CString> = Vec::with_capacity(args.len() - cmd_start);
+    for a in &args[cmd_start..] {
+        match CString::new(a.as_bytes()) {
+            Ok(cs) => cmd_cstrings.push(cs),
+            Err(_) => {
+                eprintln!("caracal-tracebox: invalid NUL byte in command argument");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let mut cmd_ptrs: Vec<*const libc::c_char> = cmd_cstrings.iter().map(|s| s.as_ptr()).collect();
+    cmd_ptrs.push(std::ptr::null());
+    let initial_guest_exe = args[cmd_start].as_bytes().to_vec();
+
+    let mut sync_pipe = [0 as libc::c_int; 2];
+    if unsafe { libc::pipe2(sync_pipe.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        eprintln!("pipe2: {}", std::io::Error::last_os_error());
+        return ExitCode::from(1);
+    }
+
+    let child = unsafe { libc::fork() };
+    if child < 0 {
+        eprintln!("fork: {}", std::io::Error::last_os_error());
+        return ExitCode::from(1);
+    }
+
+    if child == 0 {
+        unsafe {
+            libc::close(sync_pipe[1]);
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
+            let mut b = 0u8;
+            if libc::read(sync_pipe[0], (&mut b as *mut u8).cast(), 1) != 1 {
+                libc::_exit(127);
+            }
+            libc::close(sync_pipe[0]);
+
+            if let Err(e) = seccomp::install_seccomp(cfg.fake_root, cfg.anon_exec) {
+                let msg = format!("caracal-tracebox: seccomp failed: errno={}\n", -e);
+                libc::write(2, msg.as_ptr().cast(), msg.len());
+                libc::_exit(127);
+            }
+
+            // execve guest command — our own seccomp filter immediately intercepts it.
+            libc::execve(cmd_ptrs[0], cmd_ptrs.as_ptr(), environ);
+            let err = mem_io::errno();
+            let msg = format!("caracal-tracebox: initial execve failed: errno={err}\n");
+            libc::write(2, msg.as_ptr().cast(), msg.len());
+            libc::_exit(127);
+        }
+    }
+
+    unsafe {
+        libc::close(sync_pipe[0]);
+    }
+    let ptrace_opts = PTRACE_O_TRACESECCOMP
+        | PTRACE_O_TRACEFORK
+        | PTRACE_O_TRACEVFORK
+        | PTRACE_O_TRACECLONE
+        | PTRACE_O_TRACEEXEC
+        | PTRACE_O_EXITKILL
+        | PTRACE_O_TRACESYSGOOD;
+    let seize_rc = unsafe {
+        libc::ptrace(
+            PTRACE_SEIZE,
+            child,
+            std::ptr::null_mut::<libc::c_void>(),
+            ptrace_opts as usize as *mut libc::c_void,
+        )
+    };
+    if seize_rc != 0 {
+        eprintln!(
+            "caracal-tracebox: PTRACE_SEIZE: {}",
+            std::io::Error::last_os_error()
+        );
+        unsafe {
+            libc::kill(child, libc::SIGKILL);
+        }
+        return ExitCode::from(1);
+    }
+
+    // Start late-binds listener after fork() so we never fork a multithreaded process,
+    // and before releasing the child so the socket is live before the first guest syscall.
+    let _late_binds = match late_binds_sock {
+        Some(sock_path) => match late_binds::LateBindServer::start(
+            sock_path.clone(),
+            Arc::clone(&cfg.paths),
+            cfg.verbose,
+        ) {
+            Ok(srv) => {
+                if cfg.verbose {
+                    eprintln!(
+                        "caracal-tracebox: late-binds listening on {}",
+                        sock_path.display()
+                    );
+                }
+                Some(srv)
+            }
+            Err(e) => {
+                eprintln!(
+                    "caracal-tracebox: late-binds listen failed ({}): {}",
+                    sock_path.display(),
+                    std::io::Error::from_raw_os_error(-e)
+                );
+                unsafe {
+                    libc::close(sync_pipe[1]);
+                    libc::kill(child, libc::SIGKILL);
+                }
+                return ExitCode::from(1);
+            }
+        },
+        None => None,
+    };
+
+    let mut procs: HashMap<libc::pid_t, ProcState> = HashMap::new();
+    procs.insert(child, ProcState::new(child, initial_guest_exe));
+
+    // Release child so it installs seccomp and performs initial execve.
+    let go = 1u8;
+    let wn = unsafe { libc::write(sync_pipe[1], (&go as *const u8).cast(), 1) };
+    unsafe {
+        libc::close(sync_pipe[1]);
+    }
+    if wn != 1 {
+        unsafe {
+            libc::kill(child, libc::SIGKILL);
+        }
+        return ExitCode::from(1);
+    }
+
+    let mut exit_code = 0i32;
+    let mut alive = 1i32;
+    while alive > 0 {
+        let mut status = 0 as libc::c_int;
+        let pid = unsafe { libc::waitpid(-1, &mut status, libc::__WALL) };
+        if pid < 0 {
+            if mem_io::errno() == libc::EINTR {
+                continue;
+            }
+            break;
+        }
+
+        if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
+            if pid == child {
+                exit_code = if libc::WIFEXITED(status) {
+                    libc::WEXITSTATUS(status)
+                } else {
+                    128 + libc::WTERMSIG(status)
+                };
+            }
+            procs.remove(&pid);
+            alive -= 1;
+            continue;
+        }
+
+        if !libc::WIFSTOPPED(status) {
+            continue;
+        }
+
+        let sig = libc::WSTOPSIG(status);
+        let event = (status >> 16) & 0xFFFF;
+
+        procs
+            .entry(pid)
+            .or_insert_with(|| ProcState::new(pid, Vec::new()));
+
+        if event == libc::PTRACE_EVENT_FORK
+            || event == libc::PTRACE_EVENT_VFORK
+            || event == libc::PTRACE_EVENT_CLONE
+        {
+            let mut new_pid_val = 0 as libc::c_ulong;
+            let rc = unsafe {
+                libc::ptrace(
+                    libc::PTRACE_GETEVENTMSG,
+                    pid,
+                    std::ptr::null_mut::<libc::c_void>(),
+                    (&mut new_pid_val as *mut libc::c_ulong).cast::<libc::c_void>(),
+                )
+            };
+            if rc == 0 {
+                let parent_exe = procs
+                    .get(&pid)
+                    .map(|p| p.guest_exe.clone())
+                    .unwrap_or_default();
+                let new_pid = new_pid_val as libc::pid_t;
+                procs.insert(new_pid, ProcState::new(new_pid, parent_exe));
+                alive += 1;
+            }
+            unsafe {
+                libc::ptrace(libc::PTRACE_CONT, pid, 0, 0);
+            }
+            continue;
+        }
+
+        if event == libc::PTRACE_EVENT_EXEC {
+            let mut kill_pid = false;
+            if let Some(ps) = procs.get_mut(&pid) {
+                if ps.in_exec_redirect {
+                    ps.in_exec_redirect = false;
+                    if let Some(pending_exe) = ps.pending_guest_exe.take() {
+                        ps.guest_exe = pending_exe;
+                    }
+                } else if let Some(real_exe) = readlink_raw(&format!("/proc/{pid}/exe")) {
+                    if real_exe != cfg.loader_path {
+                        eprintln!(
+                            "caracal-tracebox: pid {pid} exec'd {} bypassing loader; killing",
+                            String::from_utf8_lossy(&real_exe)
+                        );
+                        kill_pid = true;
+                    }
+                }
+            }
+            if kill_pid {
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+                continue;
+            }
+            unsafe {
+                libc::ptrace(libc::PTRACE_CONT, pid, 0, 0);
+            }
+            continue;
+        }
+
+        if event == libc::PTRACE_EVENT_SECCOMP {
+            let need_syscall = {
+                let ps = procs.get_mut(&pid).expect("proc entry exists");
+                handle_seccomp_stop(&cfg, ps);
+                ps.pend != Pend::None
+            };
+            let req = if need_syscall {
+                libc::PTRACE_SYSCALL
+            } else {
+                libc::PTRACE_CONT
+            };
+            unsafe {
+                libc::ptrace(req, pid, 0, 0);
+            }
+            continue;
+        }
+
+        // Syscall-exit stop from our targeted PTRACE_SYSCALL.
+        if sig == (libc::SIGTRAP | 0x80) {
+            let need_more = {
+                let ps = procs.get_mut(&pid).expect("proc entry exists");
+                if ps.pend != Pend::None {
+                    handle_syscall_exit(&cfg, ps)
+                } else {
+                    false
+                }
+            };
+            let req = if need_more {
+                libc::PTRACE_SYSCALL
+            } else {
+                libc::PTRACE_CONT
+            };
+            unsafe {
+                libc::ptrace(req, pid, 0, 0);
+            }
+            continue;
+        }
+
+        // Translate/emulate Android platform seccomp SIGSYS stops.
+        if sig == libc::SIGSYS {
+            let need_more = {
+                let ps = procs.get_mut(&pid).expect("proc entry exists");
+                handle_sigsys(ps, cfg.fake_root, cfg.verbose)
+            };
+            let req = if need_more {
+                libc::PTRACE_SYSCALL
+            } else {
+                libc::PTRACE_CONT
+            };
+            unsafe {
+                libc::ptrace(req, pid, 0, 0);
+            }
+            continue;
+        }
+
+        // PTRACE_SEIZE initial stop on cloned child.
+        if event == PTRACE_EVENT_STOP {
+            unsafe {
+                libc::ptrace(libc::PTRACE_CONT, pid, 0, 0);
+            }
+            continue;
+        }
+
+        // Forward real signals (ignore benign SIGSTOP generated by tracer).
+        let fwd_sig = if sig == libc::SIGSTOP { 0 } else { sig };
+        unsafe {
+            libc::ptrace(libc::PTRACE_CONT, pid, 0, fwd_sig);
+        }
+    }
+
+    if cfg.verbose && used_ptrace_fallback() {
+        eprintln!("caracal-tracebox: used PTRACE_PEEKDATA/POKEDATA fallback");
+    }
+    ExitCode::from((exit_code & 0xff) as u8)
+}

@@ -1,0 +1,2279 @@
+use std::cell::UnsafeCell;
+use std::ffi::CString;
+use std::mem::{size_of, zeroed, MaybeUninit};
+use std::os::unix::io::RawFd;
+use std::ptr;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use caracal_proto::{
+    as_bytes, check_peercred, from_bytes_copy, recv_with_fds, send_with_fds, trailer_offset,
+    trailer_read_lock, trailer_read_unlock, validate_hdr, CtrlClipboardHdr, CtrlDisplayMetrics,
+    CtrlImeCommitHdr, CtrlWindowCreate, CtrlWindowId, CtrlWindowResize, InputMsg, MsgHdr,
+    PresentFrame, PresentHello, PresentMeta, PresentRelease, PresentTrailer, CTRL_CLIPBOARD_SET,
+    CTRL_DISPLAY_METRICS, CTRL_IME_COMMIT, CTRL_MAX_CLIP_BYTES, CTRL_WINDOW_CREATE,
+    CTRL_WINDOW_DESTROY, CTRL_WINDOW_RESIZE, CTRL_WINDOW_TITLE, MAGIC_CTRL, MAGIC_INPUT,
+    MAGIC_META, MAGIC_TRLR, PRESENT_ACK, PRESENT_FMT_RGBA8888, PRESENT_FMT_SWAPCHAIN,
+    PRESENT_FRAME_HAS_FENCE, PRESENT_FRAME_MAGIC, PRESENT_HELLO_SWAPCHAIN, PRESENT_RELEASE_MAGIC,
+    PRESENT_REL_UNUSABLE, PRESENT_SWAPCHAIN_SLOTS, PRESENT_TRAILER_BYTES, PROTO_VERSION,
+};
+
+use crate::{log_error, log_info, log_warn};
+
+pub const MAX_WINDOWS: usize = 16;
+pub const CTRL_MAX_MIME_BYTES: usize = 256;
+pub const PRESENT_MODE_NONE: i32 = 0;
+pub const PRESENT_MODE_MEMFD: i32 = 1;
+pub const PRESENT_MODE_SWAPCHAIN: i32 = 2;
+
+const MAX_PRESENT_CLIENTS: usize = 16;
+const MAX_DIM: u32 = 4096;
+const DEFAULT_W: u32 = 640;
+const DEFAULT_H: u32 = 480;
+const MFD_CLOEXEC: libc::c_uint = 0x0001;
+const SWAPCHAIN_SLOTS: usize = PRESENT_SWAPCHAIN_SLOTS as usize;
+const CTRL_MAX_FRAME_PAYLOAD: u32 =
+    size_of::<CtrlClipboardHdr>() as u32 + CTRL_MAX_MIME_BYTES as u32 + CTRL_MAX_CLIP_BYTES;
+const FENCE_WAIT_TIMEOUT_MS: libc::c_int = 250;
+
+// Android NDK ANativeWindow FFI types and constants.
+#[repr(C)]
+pub struct ANativeWindow {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct ANativeWindowBuffer {
+    pub width: i32,
+    pub height: i32,
+    pub stride: i32,
+    pub format: i32,
+    pub bits: *mut libc::c_void,
+    pub reserved: [u32; 6],
+}
+
+#[repr(C)]
+pub struct ARect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+const WINDOW_FORMAT_RGBA_8888: i32 = 1;
+
+#[cfg(target_os = "android")]
+#[link(name = "android")]
+extern "C" {
+    pub fn ANativeWindow_fromSurface(
+        env: *mut crate::JNIEnv,
+        surface: crate::JObject,
+    ) -> *mut ANativeWindow;
+    pub fn ANativeWindow_acquire(window: *mut ANativeWindow);
+    pub fn ANativeWindow_release(window: *mut ANativeWindow);
+    pub fn ANativeWindow_setBuffersGeometry(
+        window: *mut ANativeWindow,
+        width: i32,
+        height: i32,
+        format: i32,
+    ) -> i32;
+    pub fn ANativeWindow_lock(
+        window: *mut ANativeWindow,
+        out_buffer: *mut ANativeWindowBuffer,
+        in_out_dirty_bounds: *mut ARect,
+    ) -> i32;
+    pub fn ANativeWindow_unlockAndPost(window: *mut ANativeWindow) -> i32;
+}
+
+#[cfg(not(target_os = "android"))]
+#[allow(non_snake_case)]
+pub unsafe fn ANativeWindow_fromSurface(
+    _env: *mut crate::JNIEnv,
+    _surface: crate::JObject,
+) -> *mut ANativeWindow {
+    ptr::null_mut()
+}
+
+#[cfg(not(target_os = "android"))]
+#[allow(non_snake_case)]
+pub unsafe fn ANativeWindow_acquire(_window: *mut ANativeWindow) {}
+
+#[cfg(not(target_os = "android"))]
+#[allow(non_snake_case)]
+pub unsafe fn ANativeWindow_release(_window: *mut ANativeWindow) {}
+
+#[cfg(not(target_os = "android"))]
+#[allow(non_snake_case)]
+pub unsafe fn ANativeWindow_setBuffersGeometry(
+    _window: *mut ANativeWindow,
+    _width: i32,
+    _height: i32,
+    _format: i32,
+) -> i32 {
+    -libc::ENOSYS
+}
+
+#[cfg(not(target_os = "android"))]
+#[allow(non_snake_case)]
+pub unsafe fn ANativeWindow_lock(
+    _window: *mut ANativeWindow,
+    _out_buffer: *mut ANativeWindowBuffer,
+    _in_out_dirty_bounds: *mut ARect,
+) -> i32 {
+    -libc::ENOSYS
+}
+
+#[cfg(not(target_os = "android"))]
+#[allow(non_snake_case)]
+pub unsafe fn ANativeWindow_unlockAndPost(_window: *mut ANativeWindow) -> i32 {
+    -libc::ENOSYS
+}
+
+pub type OnClipboardChangedFn =
+    unsafe extern "C" fn(*const u8, usize, *const u8, usize, *mut libc::c_void);
+
+#[derive(Copy, Clone)]
+pub struct BrokerCallbacks {
+    pub on_window_created:
+        Option<unsafe extern "C" fn(u64, u32, u32, *const u8, *mut libc::c_void)>,
+    pub on_window_destroyed: Option<unsafe extern "C" fn(u64, *mut libc::c_void)>,
+    pub on_clipboard_changed: Option<OnClipboardChangedFn>,
+    pub user_data: *mut libc::c_void,
+}
+
+unsafe impl Send for BrokerCallbacks {}
+unsafe impl Sync for BrokerCallbacks {}
+
+impl BrokerCallbacks {
+    pub const fn empty() -> Self {
+        Self {
+            on_window_created: None,
+            on_window_destroyed: None,
+            on_clipboard_changed: None,
+            user_data: ptr::null_mut(),
+        }
+    }
+}
+
+#[derive(Copy, Clone)]
+struct BrokerWindow {
+    in_use: bool,
+    token: u64,
+    width: u32,
+    height: u32,
+    title: [u8; 129],
+    native_win: *mut ANativeWindow,
+    frame_count: u64,
+    last_pixel_rgba: u32,
+    present_mode: i32,
+}
+
+unsafe impl Send for BrokerWindow {}
+
+impl BrokerWindow {
+    const fn empty() -> Self {
+        Self {
+            in_use: false,
+            token: 0,
+            width: 0,
+            height: 0,
+            title: [0u8; 129],
+            native_win: ptr::null_mut(),
+            frame_count: 0,
+            last_pixel_rgba: 0,
+            present_mode: PRESENT_MODE_NONE,
+        }
+    }
+}
+
+struct BrokerState {
+    session_dir: String,
+    cbs: BrokerCallbacks,
+    ctrl_listen_fd: RawFd,
+    input_listen_fd: RawFd,
+    present_listen_fd: RawFd,
+    ctrl_thread: Option<JoinHandle<()>>,
+    input_thread: Option<JoinHandle<()>>,
+    present_thread: Option<JoinHandle<()>>,
+}
+
+impl BrokerState {
+    const fn new() -> Self {
+        Self {
+            session_dir: String::new(),
+            cbs: BrokerCallbacks::empty(),
+            ctrl_listen_fd: -1,
+            input_listen_fd: -1,
+            present_listen_fd: -1,
+            ctrl_thread: None,
+            input_thread: None,
+            present_thread: None,
+        }
+    }
+}
+
+struct PresentClients {
+    active_count: usize,
+    fds: [RawFd; MAX_PRESENT_CLIENTS],
+}
+
+impl PresentClients {
+    const fn new() -> Self {
+        Self {
+            active_count: 0,
+            fds: [-1; MAX_PRESENT_CLIENTS],
+        }
+    }
+}
+
+struct CbsCell(UnsafeCell<BrokerCallbacks>);
+unsafe impl Sync for CbsCell {}
+
+static RUNNING: AtomicBool = AtomicBool::new(false);
+static CTRL_CONNECTED: AtomicBool = AtomicBool::new(false);
+static CLIP_SERIAL: AtomicU32 = AtomicU32::new(1);
+static STATE: Mutex<BrokerState> = Mutex::new(BrokerState::new());
+static CBS: CbsCell = CbsCell(UnsafeCell::new(BrokerCallbacks::empty()));
+static CTRL_SEND_FD: Mutex<RawFd> = Mutex::new(-1);
+static INPUT_SEND_FD: Mutex<RawFd> = Mutex::new(-1);
+static WINDOWS: Mutex<[BrokerWindow; MAX_WINDOWS]> =
+    Mutex::new([BrokerWindow::empty(); MAX_WINDOWS]);
+static PRESENT_CLIENTS: Mutex<PresentClients> = Mutex::new(PresentClients::new());
+static PRESENT_COND: Condvar = Condvar::new();
+
+#[inline]
+fn last_errno() -> i32 {
+    std::io::Error::last_os_error()
+        .raw_os_error()
+        .unwrap_or(libc::EIO)
+}
+
+#[inline]
+pub(crate) fn monotonic_ns() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    unsafe {
+        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
+    }
+    (ts.tv_sec as u64)
+        .saturating_mul(1_000_000_000)
+        .saturating_add(ts.tv_nsec as u64)
+}
+
+fn lock_unpoison<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn get_callbacks() -> BrokerCallbacks {
+    let _g = lock_unpoison(&STATE);
+    unsafe { *CBS.0.get() }
+}
+
+fn mkdir_p(path: &str, mode: libc::mode_t) -> Result<(), i32> {
+    if path.is_empty() || path.len() >= libc::PATH_MAX as usize {
+        return Err(-libc::ENAMETOOLONG);
+    }
+    let trimmed = if path.len() > 1 {
+        path.trim_end_matches('/')
+    } else {
+        path
+    };
+    let bytes = trimmed.as_bytes();
+    let mut buf = Vec::with_capacity(bytes.len() + 1);
+    for (i, &b) in bytes.iter().enumerate() {
+        if i > 0 && b == b'/' {
+            buf.push(0);
+            let rc = unsafe { libc::mkdir(buf.as_ptr().cast(), mode) };
+            if rc != 0 && last_errno() != libc::EEXIST {
+                return Err(-last_errno());
+            }
+            buf.pop();
+        }
+        buf.push(b);
+    }
+    buf.push(0);
+    let rc = unsafe { libc::mkdir(buf.as_ptr().cast(), mode) };
+    if rc != 0 && last_errno() != libc::EEXIST {
+        return Err(-last_errno());
+    }
+    unsafe {
+        libc::chmod(buf.as_ptr().cast(), mode);
+    }
+    Ok(())
+}
+
+pub(crate) fn listen_unix(dir: &str, name: &str) -> Result<RawFd, i32> {
+    let full = format!("{dir}/{name}");
+    let mut addr: libc::sockaddr_un = unsafe { zeroed() };
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    if full.len() >= addr.sun_path.len() {
+        return Err(-libc::ENAMETOOLONG);
+    }
+    let path_c = CString::new(full.as_str()).map_err(|_| -libc::EINVAL)?;
+    unsafe {
+        ptr::copy_nonoverlapping(path_c.as_ptr(), addr.sun_path.as_mut_ptr(), full.len() + 1);
+        libc::unlink(path_c.as_ptr());
+    }
+
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(-last_errno());
+    }
+
+    let bind_rc = unsafe {
+        libc::bind(
+            fd,
+            (&addr as *const libc::sockaddr_un).cast(),
+            size_of::<libc::sockaddr_un>() as libc::socklen_t,
+        )
+    };
+    if bind_rc != 0 {
+        let err = -last_errno();
+        unsafe {
+            libc::close(fd);
+        }
+        return Err(err);
+    }
+
+    unsafe {
+        libc::chmod(path_c.as_ptr(), 0o600);
+    }
+
+    if unsafe { libc::listen(fd, 16) } != 0 {
+        let err = -last_errno();
+        unsafe {
+            libc::close(fd);
+        }
+        return Err(err);
+    }
+    Ok(fd)
+}
+
+pub(crate) fn accept_peer(listen_fd: RawFd, running: &AtomicBool) -> Result<RawFd, i32> {
+    let self_uid = unsafe { libc::getuid() };
+    while running.load(Ordering::Acquire) {
+        let mut pfd = libc::pollfd {
+            fd: listen_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let pr = unsafe { libc::poll(&mut pfd, 1, 200) };
+        if pr < 0 {
+            let err = last_errno();
+            if err == libc::EINTR {
+                continue;
+            }
+            return Err(-err);
+        }
+        if pr == 0 {
+            continue;
+        }
+        if (pfd.revents & (libc::POLLERR | libc::POLLNVAL)) != 0 {
+            return Err(-libc::EIO);
+        }
+        if (pfd.revents & libc::POLLIN) == 0 {
+            continue;
+        }
+
+        let cfd = unsafe {
+            libc::accept4(
+                listen_fd,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                libc::SOCK_CLOEXEC,
+            )
+        };
+        if cfd < 0 {
+            let err = last_errno();
+            if err == libc::EINTR || err == libc::EAGAIN || err == libc::EWOULDBLOCK {
+                continue;
+            }
+            return Err(-err);
+        }
+
+        if let Err(cred_rc) = check_peercred(cfd, self_uid) {
+            log_warn(&format!(
+                "CaracalBroker: rejected peer fd={cfd} due to SO_PEERCRED rc={cred_rc}"
+            ));
+            unsafe {
+                libc::close(cfd);
+            }
+            continue;
+        }
+        return Ok(cfd);
+    }
+    Err(-libc::ESHUTDOWN)
+}
+
+fn set_sock_timeout_us(fd: RawFd, optname: libc::c_int, timeout_us: i64) {
+    let tv = libc::timeval {
+        tv_sec: (timeout_us / 1_000_000) as _,
+        tv_usec: (timeout_us % 1_000_000) as _,
+    };
+    unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            optname,
+            (&tv as *const libc::timeval).cast(),
+            size_of::<libc::timeval>() as libc::socklen_t,
+        );
+    }
+}
+
+fn recv_full(fd: RawFd, buf: &mut [u8], running: &AtomicBool) -> Result<(), i32> {
+    let mut got = 0usize;
+    while got < buf.len() {
+        if !running.load(Ordering::Acquire) {
+            return Err(-libc::ESHUTDOWN);
+        }
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let pr = unsafe { libc::poll(&mut pfd, 1, 200) };
+        if pr < 0 {
+            let err = last_errno();
+            if err == libc::EINTR {
+                continue;
+            }
+            return Err(-err);
+        }
+        if pr == 0 {
+            continue;
+        }
+        let n = unsafe { libc::recv(fd, buf.as_mut_ptr().add(got).cast(), buf.len() - got, 0) };
+        if n < 0 {
+            let err = last_errno();
+            if err == libc::EINTR {
+                continue;
+            }
+            return Err(-err);
+        }
+        if n == 0 {
+            return Err(-libc::ECONNRESET);
+        }
+        got += n as usize;
+    }
+    Ok(())
+}
+
+fn drain_bytes(fd: RawFd, len: usize, running: &AtomicBool) -> Result<(), i32> {
+    let mut scratch = [0u8; 1024];
+    let mut rem = len;
+    while rem > 0 {
+        let chunk = rem.min(scratch.len());
+        recv_full(fd, &mut scratch[..chunk], running)?;
+        rem -= chunk;
+    }
+    Ok(())
+}
+
+fn send_full(fd: RawFd, buf: &[u8]) -> Result<(), i32> {
+    let mut sent = 0usize;
+    while sent < buf.len() {
+        let n = unsafe {
+            libc::send(
+                fd,
+                buf.as_ptr().add(sent).cast(),
+                buf.len() - sent,
+                libc::MSG_NOSIGNAL,
+            )
+        };
+        if n < 0 {
+            let err = last_errno();
+            if err == libc::EINTR {
+                continue;
+            }
+            return Err(-err);
+        }
+        if n == 0 {
+            return Err(-libc::EPIPE);
+        }
+        sent += n as usize;
+    }
+    Ok(())
+}
+
+fn create_shm_fd(session_dir: &str, size: usize) -> Result<RawFd, i32> {
+    let mut fd: RawFd = unsafe {
+        libc::syscall(libc::SYS_memfd_create, c"caracal_win".as_ptr(), MFD_CLOEXEC) as RawFd
+    };
+    if fd < 0 {
+        let tmpl = format!("{session_dir}/caracal_win_XXXXXX");
+        let c_tmpl = CString::new(tmpl).map_err(|_| -libc::ENAMETOOLONG)?;
+        let mut bytes = c_tmpl.into_bytes_with_nul();
+        fd = unsafe { libc::mkostemp(bytes.as_mut_ptr().cast(), libc::O_CLOEXEC) };
+        if fd < 0 {
+            return Err(-last_errno());
+        }
+        unsafe {
+            libc::unlink(bytes.as_ptr().cast());
+        }
+    }
+    if unsafe { libc::ftruncate(fd, size as libc::off_t) } != 0 {
+        let err = -last_errno();
+        unsafe {
+            libc::close(fd);
+        }
+        return Err(err);
+    }
+    Ok(fd)
+}
+
+fn copy_title_into(dst: &mut [u8; 129], src: &[u8]) {
+    dst.fill(0);
+    let mut i = 0usize;
+    while i < src.len() && i < 128 && src[i] != 0 {
+        dst[i] = src[i];
+        i += 1;
+    }
+    dst[i] = 0;
+}
+
+fn register_window_slot(token: u64, width: u32, height: u32, title: &[u8]) {
+    let mut wins = lock_unpoison(&WINDOWS);
+    let idx = wins
+        .iter()
+        .position(|w| w.in_use && w.token == token)
+        .or_else(|| {
+            wins.iter().position(|w| !w.in_use).inspect(|&i| {
+                wins[i] = BrokerWindow::empty();
+                wins[i].in_use = true;
+                wins[i].token = token;
+            })
+        });
+    if let Some(i) = idx {
+        wins[i].width = width;
+        wins[i].height = height;
+        copy_title_into(&mut wins[i].title, title);
+    } else {
+        log_warn(&format!(
+            "CaracalBroker: window table full ({MAX_WINDOWS}), dropping token=0x{token:x}"
+        ));
+    }
+}
+
+fn destroy_window_slot(token: u64, invoke_cb: bool) {
+    let (found, old_win) = {
+        let mut wins = lock_unpoison(&WINDOWS);
+        if let Some(slot) = wins.iter_mut().find(|w| w.in_use && w.token == token) {
+            let w = slot.native_win;
+            *slot = BrokerWindow::empty();
+            (true, w)
+        } else {
+            (false, ptr::null_mut())
+        }
+    };
+
+    if !old_win.is_null() {
+        unsafe {
+            ANativeWindow_release(old_win);
+        }
+    }
+    if found && invoke_cb {
+        let cbs = get_callbacks();
+        if let Some(cb) = cbs.on_window_destroyed {
+            unsafe {
+                cb(token, cbs.user_data);
+            }
+        }
+    }
+}
+
+fn clear_all_windows(invoke_cb: bool) {
+    let mut cleared = [(0u64, ptr::null_mut::<ANativeWindow>()); MAX_WINDOWS];
+    let mut count = 0usize;
+    {
+        let mut wins = lock_unpoison(&WINDOWS);
+        for slot in wins.iter_mut() {
+            if slot.in_use {
+                cleared[count] = (slot.token, slot.native_win);
+                *slot = BrokerWindow::empty();
+                count += 1;
+            }
+        }
+    }
+
+    let cbs = if invoke_cb {
+        get_callbacks()
+    } else {
+        BrokerCallbacks::empty()
+    };
+    for &(token, win) in &cleared[..count] {
+        if !win.is_null() {
+            unsafe {
+                ANativeWindow_release(win);
+            }
+        }
+        if invoke_cb {
+            if let Some(cb) = cbs.on_window_destroyed {
+                unsafe {
+                    cb(token, cbs.user_data);
+                }
+            }
+        }
+    }
+}
+
+fn lookup_window_dims(token: u64) -> Option<(u32, u32)> {
+    let wins = lock_unpoison(&WINDOWS);
+    wins.iter()
+        .find(|w| w.in_use && w.token == token)
+        .map(|w| (w.width, w.height))
+}
+
+fn update_window_title(token: u64, title: &[u8]) {
+    let mut wins = lock_unpoison(&WINDOWS);
+    if let Some(slot) = wins.iter_mut().find(|w| w.in_use && w.token == token) {
+        copy_title_into(&mut slot.title, title);
+    }
+}
+
+fn update_window_dims(token: u64, width: u32, height: u32) {
+    let mut wins = lock_unpoison(&WINDOWS);
+    if let Some(slot) = wins.iter_mut().find(|w| w.in_use && w.token == token) {
+        slot.width = width;
+        slot.height = height;
+    }
+}
+
+fn set_window_present_mode(token: u64, mode: i32) {
+    let mut wins = lock_unpoison(&WINDOWS);
+    if let Some(slot) = wins.iter_mut().find(|w| w.in_use && w.token == token) {
+        slot.present_mode = mode;
+    }
+}
+
+pub(crate) fn validate_clipboard_hdr(hdr: &CtrlClipboardHdr, payload_len: u32) -> Result<(), i32> {
+    if (hdr.mime_len as usize) > CTRL_MAX_MIME_BYTES {
+        return Err(-libc::EMSGSIZE);
+    }
+    if hdr.data_len > CTRL_MAX_CLIP_BYTES {
+        return Err(-libc::EMSGSIZE);
+    }
+    let expected = size_of::<CtrlClipboardHdr>()
+        .checked_add(hdr.mime_len as usize)
+        .and_then(|n| n.checked_add(hdr.data_len as usize))
+        .ok_or(-libc::EMSGSIZE)?;
+    if expected != payload_len as usize {
+        return Err(-libc::EINVAL);
+    }
+    Ok(())
+}
+
+pub(crate) fn encode_display_metrics(
+    metrics: &CtrlDisplayMetrics,
+) -> [u8; size_of::<MsgHdr>() + size_of::<CtrlDisplayMetrics>()] {
+    let hdr = MsgHdr {
+        magic: MAGIC_CTRL,
+        version: PROTO_VERSION,
+        msg_type: CTRL_DISPLAY_METRICS,
+        payload_len: size_of::<CtrlDisplayMetrics>() as u32,
+        flags: 0,
+    };
+    let mut packet = [0u8; size_of::<MsgHdr>() + size_of::<CtrlDisplayMetrics>()];
+    packet[..size_of::<MsgHdr>()].copy_from_slice(as_bytes(&hdr));
+    packet[size_of::<MsgHdr>()..].copy_from_slice(as_bytes(metrics));
+    packet
+}
+
+pub(crate) fn encode_clipboard_packet(
+    mime: &[u8],
+    data: &[u8],
+    serial: u32,
+) -> Result<Vec<u8>, i32> {
+    if mime.len() > CTRL_MAX_MIME_BYTES || data.len() > CTRL_MAX_CLIP_BYTES as usize {
+        return Err(-libc::EMSGSIZE);
+    }
+    let payload_len = size_of::<CtrlClipboardHdr>() + mime.len() + data.len();
+    let hdr = MsgHdr {
+        magic: MAGIC_CTRL,
+        version: PROTO_VERSION,
+        msg_type: CTRL_CLIPBOARD_SET,
+        payload_len: payload_len as u32,
+        flags: 0,
+    };
+    let cb_hdr = CtrlClipboardHdr {
+        mime_len: mime.len() as u32,
+        data_len: data.len() as u32,
+        serial,
+        flags: 0,
+    };
+    let mut packet = Vec::with_capacity(size_of::<MsgHdr>() + payload_len);
+    packet.extend_from_slice(as_bytes(&hdr));
+    packet.extend_from_slice(as_bytes(&cb_hdr));
+    packet.extend_from_slice(mime);
+    packet.extend_from_slice(data);
+    Ok(packet)
+}
+
+pub(crate) fn encode_ime_commit_packet(text: &[u8]) -> Result<Vec<u8>, i32> {
+    if text.len() > CTRL_MAX_CLIP_BYTES as usize {
+        return Err(-libc::EMSGSIZE);
+    }
+    let payload_len = size_of::<CtrlImeCommitHdr>() + text.len();
+    let hdr = MsgHdr {
+        magic: MAGIC_CTRL,
+        version: PROTO_VERSION,
+        msg_type: CTRL_IME_COMMIT,
+        payload_len: payload_len as u32,
+        flags: 0,
+    };
+    let ime_hdr = CtrlImeCommitHdr {
+        text_len: text.len() as u32,
+        cursor_pos: text.len() as i32,
+        flags: 0,
+        reserved: 0,
+    };
+    let mut packet = Vec::with_capacity(size_of::<MsgHdr>() + payload_len);
+    packet.extend_from_slice(as_bytes(&hdr));
+    packet.extend_from_slice(as_bytes(&ime_hdr));
+    packet.extend_from_slice(text);
+    Ok(packet)
+}
+
+#[cfg(target_os = "android")]
+fn probe_android_surface_control() -> bool {
+    use std::sync::OnceLock;
+    static HAS_SC_AHB: OnceLock<bool> = OnceLock::new();
+    *HAS_SC_AHB.get_or_init(|| unsafe {
+        let ahb_alloc = libc::dlsym(libc::RTLD_DEFAULT, c"AHardwareBuffer_allocate".as_ptr());
+        let ahb_rel = libc::dlsym(libc::RTLD_DEFAULT, c"AHardwareBuffer_release".as_ptr());
+        let sc_create = libc::dlsym(
+            libc::RTLD_DEFAULT,
+            c"ASurfaceControl_createFromWindow".as_ptr(),
+        );
+        let sc_rel = libc::dlsym(libc::RTLD_DEFAULT, c"ASurfaceControl_release".as_ptr());
+        let available =
+            !ahb_alloc.is_null() && !ahb_rel.is_null() && !sc_create.is_null() && !sc_rel.is_null();
+        if available {
+            log_info(
+                "CaracalBroker: ASurfaceControl/AHardwareBuffer symbols available; using 3-slot memfd swapchain for ANativeWindow blit compatibility",
+            );
+        } else {
+            log_info(
+                "CaracalBroker: ASurfaceControl/AHardwareBuffer unavailable; using 3-slot memfd swapchain fallback",
+            );
+        }
+        available
+    })
+}
+
+#[cfg(not(target_os = "android"))]
+fn probe_android_surface_control() -> bool {
+    false
+}
+
+fn ctrl_thread_fn(listen_fd: RawFd, cbs: BrokerCallbacks) {
+    log_info("CaracalBroker: ctrl.sock thread started");
+
+    while RUNNING.load(Ordering::Acquire) {
+        let cfd = match accept_peer(listen_fd, &RUNNING) {
+            Ok(fd) => fd,
+            Err(err) => {
+                if !RUNNING.load(Ordering::Acquire) {
+                    break;
+                }
+                log_warn(&format!("CaracalBroker: ctrl accept error: {err}"));
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+        };
+
+        set_sock_timeout_us(cfd, libc::SO_SNDTIMEO, 500_000);
+
+        {
+            let mut guard = lock_unpoison(&CTRL_SEND_FD);
+            if *guard >= 0 {
+                unsafe {
+                    libc::close(*guard);
+                }
+            }
+            *guard = cfd;
+            CTRL_CONNECTED.store(true, Ordering::Release);
+        }
+
+        log_info(&format!("CaracalBroker: ctrl.sock connected fd={cfd}"));
+
+        while RUNNING.load(Ordering::Acquire) {
+            let mut hdr_buf = [0u8; size_of::<MsgHdr>()];
+            if let Err(rc) = recv_full(cfd, &mut hdr_buf, &RUNNING) {
+                log_info(&format!("CaracalBroker: ctrl.sock disconnected rc={rc}"));
+                break;
+            }
+            let Some(hdr) = from_bytes_copy::<MsgHdr>(&hdr_buf) else {
+                break;
+            };
+            if validate_hdr(&hdr, MAGIC_CTRL, CTRL_MAX_FRAME_PAYLOAD).is_err() {
+                log_warn(&format!(
+                    "CaracalBroker: ctrl.sock invalid hdr magic=0x{:x} ver={} type={} len={}",
+                    hdr.magic, hdr.version, hdr.msg_type, hdr.payload_len
+                ));
+                break;
+            }
+
+            match hdr.msg_type {
+                CTRL_WINDOW_CREATE => {
+                    if hdr.payload_len as usize != size_of::<CtrlWindowCreate>() {
+                        log_warn(&format!(
+                            "CaracalBroker: WINDOW_CREATE bad payload_len={}",
+                            hdr.payload_len
+                        ));
+                        break;
+                    }
+                    let mut buf = [0u8; size_of::<CtrlWindowCreate>()];
+                    if recv_full(cfd, &mut buf, &RUNNING).is_err() {
+                        break;
+                    }
+                    let Some(wc) = from_bytes_copy::<CtrlWindowCreate>(&buf) else {
+                        break;
+                    };
+                    let mut title = [0u8; 129];
+                    copy_title_into(&mut title, &wc.title);
+                    log_info(&format!(
+                        "CaracalBroker: WINDOW_CREATE token=0x{:x} {}x{}",
+                        wc.window_token, wc.width, wc.height
+                    ));
+                    register_window_slot(wc.window_token, wc.width, wc.height, &title);
+                    if let Some(cb) = cbs.on_window_created {
+                        unsafe {
+                            cb(
+                                wc.window_token,
+                                wc.width,
+                                wc.height,
+                                title.as_ptr(),
+                                cbs.user_data,
+                            );
+                        }
+                    }
+                }
+                CTRL_WINDOW_DESTROY => {
+                    if hdr.payload_len as usize != size_of::<CtrlWindowId>() {
+                        log_warn(&format!(
+                            "CaracalBroker: WINDOW_DESTROY bad payload_len={}",
+                            hdr.payload_len
+                        ));
+                        break;
+                    }
+                    let mut buf = [0u8; size_of::<CtrlWindowId>()];
+                    if recv_full(cfd, &mut buf, &RUNNING).is_err() {
+                        break;
+                    }
+                    let Some(wid) = from_bytes_copy::<CtrlWindowId>(&buf) else {
+                        break;
+                    };
+                    log_info(&format!(
+                        "CaracalBroker: WINDOW_DESTROY token=0x{:x}",
+                        wid.window_token
+                    ));
+                    destroy_window_slot(wid.window_token, true);
+                }
+                CTRL_WINDOW_TITLE => {
+                    let plen = hdr.payload_len as usize;
+                    if !(8..=136).contains(&plen) {
+                        if drain_bytes(cfd, plen, &RUNNING).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    let mut buf = [0u8; 137];
+                    if recv_full(cfd, &mut buf[..plen], &RUNNING).is_err() {
+                        break;
+                    }
+                    let mut token_bytes = [0u8; 8];
+                    token_bytes.copy_from_slice(&buf[..8]);
+                    let token = u64::from_ne_bytes(token_bytes);
+                    buf[plen] = 0;
+                    update_window_title(token, &buf[8..=plen]);
+                }
+                CTRL_WINDOW_RESIZE => {
+                    let plen = hdr.payload_len as usize;
+                    if plen != size_of::<CtrlWindowResize>() {
+                        if drain_bytes(cfd, plen, &RUNNING).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    let mut buf = [0u8; size_of::<CtrlWindowResize>()];
+                    if recv_full(cfd, &mut buf, &RUNNING).is_err() {
+                        break;
+                    }
+                    if let Some(wr) = from_bytes_copy::<CtrlWindowResize>(&buf) {
+                        update_window_dims(wr.window_token, wr.width, wr.height);
+                    }
+                }
+                CTRL_CLIPBOARD_SET => {
+                    let plen = hdr.payload_len as usize;
+                    if plen < size_of::<CtrlClipboardHdr>() {
+                        log_warn(&format!(
+                            "CaracalBroker: CLIPBOARD_SET short payload_len={plen}"
+                        ));
+                        if plen > 0 && drain_bytes(cfd, plen, &RUNNING).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    let mut hdr_bytes = [0u8; size_of::<CtrlClipboardHdr>()];
+                    if recv_full(cfd, &mut hdr_bytes, &RUNNING).is_err() {
+                        break;
+                    }
+                    let Some(cb_hdr) = from_bytes_copy::<CtrlClipboardHdr>(&hdr_bytes) else {
+                        break;
+                    };
+                    if let Err(rc) = validate_clipboard_hdr(&cb_hdr, hdr.payload_len) {
+                        log_warn(&format!(
+                            "CaracalBroker: CLIPBOARD_SET invalid header mime_len={} data_len={} plen={} rc={rc}",
+                            cb_hdr.mime_len, cb_hdr.data_len, hdr.payload_len
+                        ));
+                        let rem = plen - size_of::<CtrlClipboardHdr>();
+                        if rem > 0 && drain_bytes(cfd, rem, &RUNNING).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    let mut mime = vec![0u8; cb_hdr.mime_len as usize];
+                    if !mime.is_empty() && recv_full(cfd, &mut mime, &RUNNING).is_err() {
+                        break;
+                    }
+                    let mut data = vec![0u8; cb_hdr.data_len as usize];
+                    if !data.is_empty() && recv_full(cfd, &mut data, &RUNNING).is_err() {
+                        break;
+                    }
+                    if let Some(cb) = cbs.on_clipboard_changed {
+                        unsafe {
+                            cb(
+                                mime.as_ptr(),
+                                mime.len(),
+                                data.as_ptr(),
+                                data.len(),
+                                cbs.user_data,
+                            );
+                        }
+                    }
+                }
+                _ => {
+                    if hdr.payload_len > 0
+                        && drain_bytes(cfd, hdr.payload_len as usize, &RUNNING).is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+
+        {
+            let mut guard = lock_unpoison(&CTRL_SEND_FD);
+            if *guard == cfd {
+                *guard = -1;
+                CTRL_CONNECTED.store(false, Ordering::Release);
+            }
+        }
+        unsafe {
+            libc::close(cfd);
+        }
+
+        clear_all_windows(RUNNING.load(Ordering::Acquire));
+    }
+
+    log_info("CaracalBroker: ctrl.sock thread exiting");
+}
+
+fn input_thread_fn(listen_fd: RawFd) {
+    log_info("CaracalBroker: input.sock thread started");
+
+    while RUNNING.load(Ordering::Acquire) {
+        let cfd = match accept_peer(listen_fd, &RUNNING) {
+            Ok(fd) => fd,
+            Err(err) => {
+                if !RUNNING.load(Ordering::Acquire) {
+                    break;
+                }
+                log_warn(&format!("CaracalBroker: input accept error: {err}"));
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+        };
+
+        set_sock_timeout_us(cfd, libc::SO_SNDTIMEO, 50_000);
+
+        {
+            let mut guard = lock_unpoison(&INPUT_SEND_FD);
+            if *guard >= 0 {
+                unsafe {
+                    libc::close(*guard);
+                }
+            }
+            *guard = cfd;
+        }
+
+        log_info(&format!("CaracalBroker: input.sock connected fd={cfd}"));
+
+        let mut buf = [0u8; 64];
+        while RUNNING.load(Ordering::Acquire) {
+            let mut pfd = libc::pollfd {
+                fd: cfd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let pr = unsafe { libc::poll(&mut pfd, 1, 200) };
+            if pr < 0 {
+                if last_errno() == libc::EINTR {
+                    continue;
+                }
+                break;
+            }
+            if pr == 0 {
+                continue;
+            }
+            let n = unsafe { libc::recv(cfd, buf.as_mut_ptr().cast(), buf.len(), 0) };
+            if n < 0 {
+                let err = last_errno();
+                if err == libc::EINTR || err == libc::EAGAIN || err == libc::EWOULDBLOCK {
+                    continue;
+                }
+                break;
+            }
+            if n == 0 {
+                break;
+            }
+            // Incoming INPUT_READY bytes are drained cleanly.
+        }
+
+        {
+            let mut guard = lock_unpoison(&INPUT_SEND_FD);
+            if *guard == cfd {
+                *guard = -1;
+            }
+        }
+        unsafe {
+            libc::close(cfd);
+        }
+        log_info("CaracalBroker: input.sock disconnected");
+    }
+
+    log_info("CaracalBroker: input.sock thread exiting");
+}
+
+fn register_present_fd(fd: RawFd) -> bool {
+    let mut clients = lock_unpoison(&PRESENT_CLIENTS);
+    if clients.active_count >= MAX_PRESENT_CLIENTS {
+        return false;
+    }
+    if let Some(slot) = clients.fds.iter_mut().find(|s| **s < 0) {
+        *slot = fd;
+    }
+    clients.active_count += 1;
+    true
+}
+
+fn unregister_present_fd(fd: RawFd) {
+    let mut clients = lock_unpoison(&PRESENT_CLIENTS);
+    if let Some(slot) = clients.fds.iter_mut().find(|s| **s == fd) {
+        *slot = -1;
+    }
+    clients.active_count = clients.active_count.saturating_sub(1);
+    PRESENT_COND.notify_all();
+}
+
+struct PresentFdGuard(RawFd);
+
+impl Drop for PresentFdGuard {
+    fn drop(&mut self) {
+        unregister_present_fd(self.0);
+        unsafe {
+            libc::close(self.0);
+        }
+    }
+}
+
+struct MmapSlotGuard {
+    fd: RawFd,
+    map: *mut u8,
+    size: usize,
+}
+
+impl MmapSlotGuard {
+    const fn empty() -> Self {
+        Self {
+            fd: -1,
+            map: ptr::null_mut(),
+            size: 0,
+        }
+    }
+}
+
+impl Drop for MmapSlotGuard {
+    fn drop(&mut self) {
+        if !self.map.is_null() && self.size > 0 {
+            unsafe {
+                libc::munmap(self.map.cast(), self.size);
+            }
+        }
+        if self.fd >= 0 {
+            unsafe {
+                libc::close(self.fd);
+            }
+        }
+    }
+}
+
+struct OwnedFd(RawFd);
+
+impl Drop for OwnedFd {
+    fn drop(&mut self) {
+        if self.0 >= 0 {
+            unsafe {
+                libc::close(self.0);
+            }
+        }
+    }
+}
+
+fn wait_fence_fd(fd: RawFd, timeout_ms: libc::c_int) {
+    if fd < 0 {
+        return;
+    }
+    let mut pfd = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        let pr = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+        if pr < 0 && last_errno() == libc::EINTR {
+            continue;
+        }
+        break;
+    }
+}
+
+fn recv_frame_with_fence(
+    fd: RawFd,
+    running: &AtomicBool,
+) -> Result<(PresentFrame, Option<RawFd>), i32> {
+    let mut buf = [0u8; size_of::<PresentFrame>()];
+    let mut got = 0usize;
+    let mut fence_fd: Option<RawFd> = None;
+
+    while got < buf.len() {
+        if !running.load(Ordering::Acquire) {
+            if let Some(ffd) = fence_fd.take() {
+                unsafe {
+                    libc::close(ffd);
+                }
+            }
+            return Err(-libc::ESHUTDOWN);
+        }
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let pr = unsafe { libc::poll(&mut pfd, 1, 200) };
+        if pr < 0 {
+            let err = last_errno();
+            if err == libc::EINTR {
+                continue;
+            }
+            if let Some(ffd) = fence_fd.take() {
+                unsafe {
+                    libc::close(ffd);
+                }
+            }
+            return Err(-err);
+        }
+        if pr == 0 {
+            continue;
+        }
+        let mut fds = [-1 as RawFd; 4];
+        match recv_with_fds(fd, &mut buf[got..], &mut fds) {
+            Ok((0, n_fds)) => {
+                for &rfd in &fds[..n_fds] {
+                    if rfd >= 0 {
+                        unsafe {
+                            libc::close(rfd);
+                        }
+                    }
+                }
+                if let Some(ffd) = fence_fd.take() {
+                    unsafe {
+                        libc::close(ffd);
+                    }
+                }
+                return Err(-libc::ECONNRESET);
+            }
+            Ok((n, n_fds)) => {
+                for &rfd in &fds[..n_fds] {
+                    if rfd < 0 {
+                        continue;
+                    }
+                    if fence_fd.is_none() {
+                        fence_fd = Some(rfd);
+                    } else {
+                        unsafe {
+                            libc::close(rfd);
+                        }
+                    }
+                }
+                got += n;
+            }
+            Err(rc) if rc == -libc::EINTR || rc == -libc::EAGAIN || rc == -libc::EWOULDBLOCK => {
+                continue;
+            }
+            Err(rc) => {
+                if let Some(ffd) = fence_fd.take() {
+                    unsafe {
+                        libc::close(ffd);
+                    }
+                }
+                return Err(rc);
+            }
+        }
+    }
+
+    let Some(frame) = from_bytes_copy::<PresentFrame>(&buf) else {
+        if let Some(ffd) = fence_fd.take() {
+            unsafe {
+                libc::close(ffd);
+            }
+        }
+        return Err(-libc::EPROTO);
+    };
+    Ok((frame, fence_fd))
+}
+
+struct BlitGeomCache {
+    win: *mut ANativeWindow,
+    width: u32,
+    height: u32,
+}
+
+impl BlitGeomCache {
+    const fn empty() -> Self {
+        Self {
+            win: ptr::null_mut(),
+            width: 0,
+            height: 0,
+        }
+    }
+}
+
+unsafe fn blit_rgba_to_native_window(
+    win: *mut ANativeWindow,
+    src_map: *const u8,
+    src_w: u32,
+    src_h: u32,
+    src_stride_bytes: usize,
+    geom: &mut BlitGeomCache,
+) -> bool {
+    if win != geom.win || src_w != geom.width || src_h != geom.height {
+        let _ = ANativeWindow_setBuffersGeometry(
+            win,
+            src_w as i32,
+            src_h as i32,
+            WINDOW_FORMAT_RGBA_8888,
+        );
+        geom.win = win;
+        geom.width = src_w;
+        geom.height = src_h;
+    }
+
+    let mut buf = MaybeUninit::<ANativeWindowBuffer>::uninit();
+    if ANativeWindow_lock(win, buf.as_mut_ptr(), ptr::null_mut()) != 0 {
+        return false;
+    }
+    let buf = buf.assume_init();
+    if !buf.bits.is_null() && buf.width > 0 && buf.height > 0 && buf.stride > 0 {
+        let copy_w = src_w.min(buf.width as u32);
+        let copy_h = src_h.min(buf.height as u32);
+        let row_bytes = (copy_w as usize) * 4;
+        let dst_stride_bytes = (buf.stride as usize) * 4;
+        let dst = buf.bits.cast::<u8>();
+        for y in 0..(copy_h as usize) {
+            ptr::copy_nonoverlapping(
+                src_map.add(y * src_stride_bytes),
+                dst.add(y * dst_stride_bytes),
+                row_bytes,
+            );
+        }
+    }
+    ANativeWindow_unlockAndPost(win) == 0
+}
+
+fn present_swapchain_loop(cfd: RawFd, token: u64, width: u32, height: u32, session_dir: &str) {
+    let _ = probe_android_surface_control();
+
+    let stride_bytes = width * 4;
+    let Some(slot_size) = (stride_bytes as usize).checked_mul(height as usize) else {
+        log_error("CaracalBroker: present.sock swapchain size overflow");
+        return;
+    };
+    let Ok(slot_size_u32) = u32::try_from(slot_size) else {
+        log_error("CaracalBroker: present.sock swapchain slot size exceeds u32");
+        return;
+    };
+
+    let mut slots = [const { MmapSlotGuard::empty() }; SWAPCHAIN_SLOTS];
+    let mut slot_fds = [-1 as RawFd; SWAPCHAIN_SLOTS];
+
+    for i in 0..SWAPCHAIN_SLOTS {
+        let shm_fd = match create_shm_fd(session_dir, slot_size) {
+            Ok(fd) => fd,
+            Err(err) => {
+                log_error(&format!(
+                    "CaracalBroker: present.sock swapchain slot {i} create_shm_fd({slot_size}) failed: {err}"
+                ));
+                return;
+            }
+        };
+        slots[i].fd = shm_fd;
+        slot_fds[i] = shm_fd;
+
+        let map_raw = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                slot_size,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                shm_fd,
+                0,
+            )
+        };
+        if map_raw == libc::MAP_FAILED {
+            log_error(&format!(
+                "CaracalBroker: present.sock swapchain slot {i} mmap({slot_size}) failed errno={}",
+                last_errno()
+            ));
+            return;
+        }
+        slots[i].map = map_raw.cast::<u8>();
+        slots[i].size = slot_size;
+    }
+
+    let meta = PresentMeta {
+        magic: MAGIC_META,
+        width,
+        height,
+        stride_bytes,
+        size: slot_size_u32,
+        format: PRESENT_FMT_RGBA8888 | PRESENT_FMT_SWAPCHAIN,
+        count: PRESENT_SWAPCHAIN_SLOTS,
+    };
+    match send_with_fds(cfd, as_bytes(&meta), &slot_fds) {
+        Ok(n) if n == size_of::<PresentMeta>() => {}
+        Ok(_) => {
+            log_warn("CaracalBroker: present.sock swapchain short send_with_fds");
+            return;
+        }
+        Err(rc) => {
+            log_warn(&format!(
+                "CaracalBroker: present.sock swapchain send_with_fds failed rc={rc}"
+            ));
+            return;
+        }
+    }
+
+    set_window_present_mode(token, PRESENT_MODE_SWAPCHAIN);
+    log_info(&format!(
+        "CaracalBroker: present.sock swapchain bound token=0x{token:x} {width}x{height} slots={SWAPCHAIN_SLOTS} slot_size={slot_size}"
+    ));
+
+    let mut geom = BlitGeomCache::empty();
+
+    while RUNNING.load(Ordering::Acquire) {
+        let (frame, fence_fd) = match recv_frame_with_fence(cfd, &RUNNING) {
+            Ok(res) => res,
+            Err(_) => break,
+        };
+        let fence_guard = OwnedFd(fence_fd.unwrap_or(-1));
+
+        if frame.magic != PRESENT_FRAME_MAGIC || (frame.slot as u32) >= PRESENT_SWAPCHAIN_SLOTS {
+            log_warn(&format!(
+                "CaracalBroker: present.sock swapchain invalid frame magic=0x{:x} slot={}",
+                frame.magic, frame.slot
+            ));
+            break;
+        }
+
+        if (frame.flags & PRESENT_FRAME_HAS_FENCE) != 0 && fence_guard.0 >= 0 {
+            wait_fence_fd(fence_guard.0, FENCE_WAIT_TIMEOUT_MS);
+        }
+
+        let slot_map = slots[frame.slot as usize].map;
+        let mut px00 = 0u32;
+        unsafe {
+            ptr::copy_nonoverlapping(
+                slot_map,
+                (&mut px00 as *mut u32).cast::<u8>(),
+                size_of::<u32>(),
+            );
+        }
+
+        let mut win: *mut ANativeWindow = ptr::null_mut();
+        let mut window_found = false;
+        {
+            let mut wins = lock_unpoison(&WINDOWS);
+            if let Some(wslot) = wins.iter_mut().find(|w| w.in_use && w.token == token) {
+                window_found = true;
+                wslot.frame_count = wslot.frame_count.wrapping_add(1);
+                wslot.last_pixel_rgba = px00;
+                if !wslot.native_win.is_null() {
+                    win = wslot.native_win;
+                    unsafe {
+                        ANativeWindow_acquire(win);
+                    }
+                }
+            }
+        }
+
+        let mut rel_flags = 0u16;
+        if !window_found {
+            rel_flags |= PRESENT_REL_UNUSABLE;
+        } else if !win.is_null() {
+            let ok = unsafe {
+                blit_rgba_to_native_window(
+                    win,
+                    slot_map,
+                    width,
+                    height,
+                    stride_bytes as usize,
+                    &mut geom,
+                )
+            };
+            unsafe {
+                ANativeWindow_release(win);
+            }
+            if !ok {
+                rel_flags |= PRESENT_REL_UNUSABLE;
+            }
+        }
+
+        drop(fence_guard);
+
+        let release = PresentRelease {
+            magic: PRESENT_RELEASE_MAGIC,
+            slot: frame.slot,
+            flags: rel_flags,
+        };
+        if send_full(cfd, as_bytes(&release)).is_err() {
+            break;
+        }
+        if (rel_flags & PRESENT_REL_UNUSABLE) != 0 {
+            log_warn(&format!(
+                "CaracalBroker: present.sock swapchain unusable for token=0x{token:x}; signaling fallback"
+            ));
+            break;
+        }
+    }
+
+    log_info(&format!(
+        "CaracalBroker: present.sock swapchain disconnected token=0x{token:x}"
+    ));
+}
+
+fn present_memfd_loop(cfd: RawFd, token: u64, width: u32, height: u32, session_dir: &str) {
+    let mut slot = MmapSlotGuard::empty();
+
+    let stride_bytes = width * 4;
+    let tr_off = trailer_offset(stride_bytes, height);
+    let total_size = tr_off + PRESENT_TRAILER_BYTES as usize;
+
+    let shm_fd = match create_shm_fd(session_dir, total_size) {
+        Ok(fd) => fd,
+        Err(err) => {
+            log_error(&format!(
+                "CaracalBroker: present.sock create_shm_fd({total_size}) failed: {err}"
+            ));
+            return;
+        }
+    };
+    slot.fd = shm_fd;
+
+    let map_raw = unsafe {
+        libc::mmap(
+            ptr::null_mut(),
+            total_size,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            shm_fd,
+            0,
+        )
+    };
+    if map_raw == libc::MAP_FAILED {
+        log_error(&format!(
+            "CaracalBroker: present.sock mmap({total_size}) failed errno={}",
+            last_errno()
+        ));
+        return;
+    }
+    let map = map_raw.cast::<u8>();
+    slot.map = map;
+    slot.size = total_size;
+
+    let tr = unsafe { map.add(tr_off).cast::<PresentTrailer>() };
+    unsafe {
+        ptr::write_bytes(tr, 0, 1);
+        (*tr).magic = MAGIC_TRLR;
+        (*tr).content_width = width;
+        (*tr).content_height = height;
+    }
+
+    let meta = PresentMeta {
+        magic: MAGIC_META,
+        width,
+        height,
+        stride_bytes,
+        size: total_size as u32,
+        format: PRESENT_FMT_RGBA8888,
+        count: 1,
+    };
+    match send_with_fds(cfd, as_bytes(&meta), &[shm_fd]) {
+        Ok(n) if n == size_of::<PresentMeta>() => {}
+        Ok(_) => {
+            log_warn("CaracalBroker: present.sock short send_with_fds");
+            return;
+        }
+        Err(rc) => {
+            log_warn(&format!(
+                "CaracalBroker: present.sock send_with_fds failed rc={rc}"
+            ));
+            return;
+        }
+    }
+
+    set_window_present_mode(token, PRESENT_MODE_MEMFD);
+    log_info(&format!(
+        "CaracalBroker: present.sock bound token=0x{token:x} {width}x{height} size={total_size}"
+    ));
+
+    let mut geom = BlitGeomCache::empty();
+
+    while RUNNING.load(Ordering::Acquire) {
+        let mut pfd = libc::pollfd {
+            fd: cfd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let pr = unsafe { libc::poll(&mut pfd, 1, 200) };
+        if pr < 0 {
+            if last_errno() == libc::EINTR {
+                continue;
+            }
+            break;
+        }
+        if pr == 0 {
+            continue;
+        }
+
+        let mut ack = 0u8;
+        let n = unsafe { libc::recv(cfd, (&mut ack as *mut u8).cast(), 1, 0) };
+        if n < 0 {
+            let err = last_errno();
+            if err == libc::EINTR || err == libc::EAGAIN || err == libc::EWOULDBLOCK {
+                continue;
+            }
+            break;
+        }
+        if n == 0 {
+            break;
+        }
+        if ack != PRESENT_ACK {
+            continue;
+        }
+
+        unsafe {
+            let _ = trailer_read_lock(tr);
+            if (*tr).magic != MAGIC_TRLR {
+                trailer_read_unlock(tr);
+                continue;
+            }
+
+            let mut px00 = 0u32;
+            ptr::copy_nonoverlapping(map, (&mut px00 as *mut u32).cast::<u8>(), size_of::<u32>());
+
+            let cw = (*tr).content_width;
+            let ch = (*tr).content_height;
+            let src_w = if cw > 0 && cw <= width { cw } else { width };
+            let src_h = if ch > 0 && ch <= height { ch } else { height };
+
+            let mut win: *mut ANativeWindow = ptr::null_mut();
+            {
+                let mut wins = lock_unpoison(&WINDOWS);
+                if let Some(wslot) = wins.iter_mut().find(|w| w.in_use && w.token == token) {
+                    wslot.frame_count = wslot.frame_count.wrapping_add(1);
+                    wslot.last_pixel_rgba = px00;
+                    if !wslot.native_win.is_null() {
+                        win = wslot.native_win;
+                        ANativeWindow_acquire(win);
+                    }
+                }
+            }
+
+            if !win.is_null() {
+                let _ = blit_rgba_to_native_window(
+                    win,
+                    map,
+                    src_w,
+                    src_h,
+                    stride_bytes as usize,
+                    &mut geom,
+                );
+                ANativeWindow_release(win);
+            }
+
+            trailer_read_unlock(tr);
+        }
+    }
+
+    log_info(&format!(
+        "CaracalBroker: present.sock disconnected token=0x{token:x}"
+    ));
+}
+
+fn present_client_thread_fn(cfd: RawFd, session_dir: String) {
+    let _guard = PresentFdGuard(cfd);
+
+    let mut hello_buf = [0u8; size_of::<PresentHello>()];
+    if let Err(rc) = recv_full(cfd, &mut hello_buf, &RUNNING) {
+        log_warn(&format!(
+            "CaracalBroker: present.sock failed to read hello rc={rc}"
+        ));
+        return;
+    }
+    let Some(hello) = from_bytes_copy::<PresentHello>(&hello_buf) else {
+        return;
+    };
+    if hello.magic != MAGIC_META || hello.version != PROTO_VERSION {
+        log_warn(&format!(
+            "CaracalBroker: present.sock bad hello magic=0x{:x} ver={}",
+            hello.magic, hello.version
+        ));
+        return;
+    }
+
+    let token = hello.window_token;
+    let mut dims = None;
+    for _ in 0..20 {
+        if !RUNNING.load(Ordering::Acquire) {
+            break;
+        }
+        if let Some(d) = lookup_window_dims(token) {
+            dims = Some(d);
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let Some((raw_w, raw_h)) = dims else {
+        log_warn(&format!(
+            "CaracalBroker: present.sock unknown window_token=0x{token:x}"
+        ));
+        return;
+    };
+
+    let width = if raw_w == 0 || raw_w > MAX_DIM {
+        DEFAULT_W
+    } else {
+        raw_w
+    };
+    let height = if raw_h == 0 || raw_h > MAX_DIM {
+        DEFAULT_H
+    } else {
+        raw_h
+    };
+
+    if (hello.flags & PRESENT_HELLO_SWAPCHAIN) != 0 {
+        present_swapchain_loop(cfd, token, width, height, &session_dir);
+    } else {
+        present_memfd_loop(cfd, token, width, height, &session_dir);
+    }
+}
+
+fn present_listen_thread_fn(listen_fd: RawFd, session_dir: String) {
+    log_info("CaracalBroker: present.sock thread started");
+
+    while RUNNING.load(Ordering::Acquire) {
+        let cfd = match accept_peer(listen_fd, &RUNNING) {
+            Ok(fd) => fd,
+            Err(err) => {
+                if !RUNNING.load(Ordering::Acquire) {
+                    break;
+                }
+                log_warn(&format!("CaracalBroker: present accept error: {err}"));
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+        };
+
+        if !register_present_fd(cfd) {
+            log_warn(&format!(
+                "CaracalBroker: present.sock max clients reached ({MAX_PRESENT_CLIENTS}), dropping fd={cfd}"
+            ));
+            unsafe {
+                libc::close(cfd);
+            }
+            continue;
+        }
+
+        let dir_clone = session_dir.clone();
+        if let Err(e) = thread::Builder::new()
+            .name("caracal-present-client".into())
+            .spawn(move || present_client_thread_fn(cfd, dir_clone))
+        {
+            log_error(&format!("CaracalBroker: present.sock spawn failed: {e}"));
+            unregister_present_fd(cfd);
+            unsafe {
+                libc::close(cfd);
+            }
+        }
+    }
+
+    log_info("CaracalBroker: present.sock thread exiting");
+}
+
+pub fn broker_start(session_dir: &str, cbs: BrokerCallbacks) -> i32 {
+    if session_dir.is_empty() {
+        return -libc::EINVAL;
+    }
+
+    let mut state = lock_unpoison(&STATE);
+    if RUNNING.load(Ordering::Acquire) {
+        return -libc::EALREADY;
+    }
+
+    if let Err(rc) = mkdir_p(session_dir, 0o700) {
+        log_error(&format!(
+            "CaracalBroker: mkdir_p({session_dir}) failed: {rc}"
+        ));
+        return rc;
+    }
+
+    state.session_dir = session_dir.to_owned();
+    state.cbs = cbs;
+    unsafe {
+        *CBS.0.get() = cbs;
+    }
+
+    {
+        let mut clients = lock_unpoison(&PRESENT_CLIENTS);
+        *clients = PresentClients::new();
+    }
+
+    let ctrl_fd = match listen_unix(session_dir, "ctrl.sock") {
+        Ok(fd) => fd,
+        Err(rc) => return rc,
+    };
+    let input_fd = match listen_unix(session_dir, "input.sock") {
+        Ok(fd) => fd,
+        Err(rc) => {
+            unsafe {
+                libc::close(ctrl_fd);
+            }
+            return rc;
+        }
+    };
+    let present_fd = match listen_unix(session_dir, "present.sock") {
+        Ok(fd) => fd,
+        Err(rc) => {
+            unsafe {
+                libc::close(ctrl_fd);
+                libc::close(input_fd);
+            }
+            return rc;
+        }
+    };
+
+    state.ctrl_listen_fd = ctrl_fd;
+    state.input_listen_fd = input_fd;
+    state.present_listen_fd = present_fd;
+    RUNNING.store(true, Ordering::Release);
+
+    let ctrl_join = thread::Builder::new()
+        .name("caracal-ctrl".into())
+        .spawn(move || ctrl_thread_fn(ctrl_fd, cbs));
+    let input_join = thread::Builder::new()
+        .name("caracal-input".into())
+        .spawn(move || input_thread_fn(input_fd));
+    let dir_clone = session_dir.to_owned();
+    let present_join = thread::Builder::new()
+        .name("caracal-present".into())
+        .spawn(move || present_listen_thread_fn(present_fd, dir_clone));
+
+    match (ctrl_join, input_join, present_join) {
+        (Ok(cj), Ok(ij), Ok(pj)) => {
+            state.ctrl_thread = Some(cj);
+            state.input_thread = Some(ij);
+            state.present_thread = Some(pj);
+            log_info(&format!("CaracalBroker: broker started on {session_dir}"));
+            0
+        }
+        (cj, ij, pj) => {
+            RUNNING.store(false, Ordering::Release);
+            unsafe {
+                libc::shutdown(ctrl_fd, libc::SHUT_RDWR);
+                libc::shutdown(input_fd, libc::SHUT_RDWR);
+                libc::shutdown(present_fd, libc::SHUT_RDWR);
+            }
+            if let Ok(j) = cj {
+                let _ = j.join();
+            }
+            if let Ok(j) = ij {
+                let _ = j.join();
+            }
+            if let Ok(j) = pj {
+                let _ = j.join();
+            }
+            unsafe {
+                libc::close(ctrl_fd);
+                libc::close(input_fd);
+                libc::close(present_fd);
+            }
+            state.ctrl_listen_fd = -1;
+            state.input_listen_fd = -1;
+            state.present_listen_fd = -1;
+            -libc::EAGAIN
+        }
+    }
+}
+
+pub fn broker_stop() {
+    let (ctrl_fd, input_fd, present_fd, cj, ij, pj) = {
+        let mut state = lock_unpoison(&STATE);
+        if !RUNNING.load(Ordering::Acquire) {
+            return;
+        }
+        RUNNING.store(false, Ordering::Release);
+
+        let c = state.ctrl_listen_fd;
+        let i = state.input_listen_fd;
+        let p = state.present_listen_fd;
+        if c >= 0 {
+            unsafe {
+                libc::shutdown(c, libc::SHUT_RDWR);
+            }
+        }
+        if i >= 0 {
+            unsafe {
+                libc::shutdown(i, libc::SHUT_RDWR);
+            }
+        }
+        if p >= 0 {
+            unsafe {
+                libc::shutdown(p, libc::SHUT_RDWR);
+            }
+        }
+
+        {
+            let g = lock_unpoison(&CTRL_SEND_FD);
+            if *g >= 0 {
+                unsafe {
+                    libc::shutdown(*g, libc::SHUT_RDWR);
+                }
+            }
+        }
+        {
+            let g = lock_unpoison(&INPUT_SEND_FD);
+            if *g >= 0 {
+                unsafe {
+                    libc::shutdown(*g, libc::SHUT_RDWR);
+                }
+            }
+        }
+        {
+            let clients = lock_unpoison(&PRESENT_CLIENTS);
+            for &fd in &clients.fds {
+                if fd >= 0 {
+                    unsafe {
+                        libc::shutdown(fd, libc::SHUT_RDWR);
+                    }
+                }
+            }
+        }
+
+        let cj = state.ctrl_thread.take();
+        let ij = state.input_thread.take();
+        let pj = state.present_thread.take();
+        state.ctrl_listen_fd = -1;
+        state.input_listen_fd = -1;
+        state.present_listen_fd = -1;
+        state.cbs = BrokerCallbacks::empty();
+        unsafe {
+            *CBS.0.get() = BrokerCallbacks::empty();
+        }
+        (c, i, p, cj, ij, pj)
+    };
+
+    if let Some(j) = cj {
+        let _ = j.join();
+    }
+    if let Some(j) = ij {
+        let _ = j.join();
+    }
+    if let Some(j) = pj {
+        let _ = j.join();
+    }
+
+    // Wait up to 1 s for detached present client threads to release shm and ANativeWindows.
+    {
+        let clients = lock_unpoison(&PRESENT_CLIENTS);
+        let _ = PRESENT_COND
+            .wait_timeout_while(clients, Duration::from_secs(1), |c| c.active_count > 0);
+    }
+
+    if ctrl_fd >= 0 {
+        unsafe {
+            libc::close(ctrl_fd);
+        }
+    }
+    if input_fd >= 0 {
+        unsafe {
+            libc::close(input_fd);
+        }
+    }
+    if present_fd >= 0 {
+        unsafe {
+            libc::close(present_fd);
+        }
+    }
+
+    clear_all_windows(false);
+    log_info("CaracalBroker: broker stopped");
+}
+
+pub fn broker_send_resize(token: u64, width: u32, height: u32, scale_fixed16: u32) -> i32 {
+    let hdr = MsgHdr {
+        magic: MAGIC_CTRL,
+        version: PROTO_VERSION,
+        msg_type: CTRL_WINDOW_RESIZE,
+        payload_len: size_of::<CtrlWindowResize>() as u32,
+        flags: 0,
+    };
+    let wr = CtrlWindowResize {
+        window_token: token,
+        width,
+        height,
+        scale_fixed16,
+        reserved: 0,
+    };
+
+    let mut packet = [0u8; size_of::<MsgHdr>() + size_of::<CtrlWindowResize>()];
+    packet[..size_of::<MsgHdr>()].copy_from_slice(as_bytes(&hdr));
+    packet[size_of::<MsgHdr>()..].copy_from_slice(as_bytes(&wr));
+
+    let guard = lock_unpoison(&CTRL_SEND_FD);
+    if *guard < 0 {
+        return -libc::ENOTCONN;
+    }
+    match send_full(*guard, &packet) {
+        Ok(()) => 0,
+        Err(rc) => rc,
+    }
+}
+
+pub fn broker_send_input(
+    input_type: u16,
+    code: u32,
+    value_x: i32,
+    value_y: i32,
+    flags: u32,
+    aux0: u32,
+    aux1: u32,
+) -> i32 {
+    let msg = InputMsg {
+        magic: MAGIC_INPUT,
+        version: PROTO_VERSION,
+        input_type,
+        time_ms: (monotonic_ns() / 1_000_000) as u32,
+        code,
+        value_x,
+        value_y,
+        flags,
+        aux0,
+        aux1,
+    };
+
+    let guard = lock_unpoison(&INPUT_SEND_FD);
+    if *guard < 0 {
+        return -libc::ENOTCONN;
+    }
+    match send_full(*guard, as_bytes(&msg)) {
+        Ok(()) => 0,
+        Err(rc) => rc,
+    }
+}
+
+/// # Safety
+/// If `win` is non-null, it must be a valid `ANativeWindow` pointer.
+pub unsafe fn broker_set_window_surface(token: u64, win: *mut ANativeWindow) -> i32 {
+    if !win.is_null() {
+        ANativeWindow_acquire(win);
+    }
+
+    let (found, old_win) = {
+        let mut wins = lock_unpoison(&WINDOWS);
+        if let Some(slot) = wins.iter_mut().find(|w| w.in_use && w.token == token) {
+            let prev = slot.native_win;
+            slot.native_win = win;
+            (true, prev)
+        } else {
+            (false, ptr::null_mut())
+        }
+    };
+
+    if !old_win.is_null() {
+        ANativeWindow_release(old_win);
+    }
+    if !found {
+        if !win.is_null() {
+            ANativeWindow_release(win);
+        }
+        return -libc::ENOENT;
+    }
+    0
+}
+
+pub fn broker_send_display_metrics(metrics: &CtrlDisplayMetrics) -> i32 {
+    let packet = encode_display_metrics(metrics);
+    let guard = lock_unpoison(&CTRL_SEND_FD);
+    if *guard < 0 {
+        return -libc::ENOTCONN;
+    }
+    match send_full(*guard, &packet) {
+        Ok(()) => 0,
+        Err(rc) => rc,
+    }
+}
+
+pub fn broker_send_clipboard(mime: &[u8], data: &[u8]) -> i32 {
+    let serial = CLIP_SERIAL.fetch_add(1, Ordering::Relaxed);
+    let packet = match encode_clipboard_packet(mime, data, serial) {
+        Ok(p) => p,
+        Err(rc) => return rc,
+    };
+    let guard = lock_unpoison(&CTRL_SEND_FD);
+    if *guard < 0 {
+        return -libc::ENOTCONN;
+    }
+    match send_full(*guard, &packet) {
+        Ok(()) => 0,
+        Err(rc) => rc,
+    }
+}
+
+pub fn broker_send_ime_commit(text: &[u8]) -> i32 {
+    let packet = match encode_ime_commit_packet(text) {
+        Ok(p) => p,
+        Err(rc) => return rc,
+    };
+    let guard = lock_unpoison(&CTRL_SEND_FD);
+    if *guard < 0 {
+        return -libc::ENOTCONN;
+    }
+    match send_full(*guard, &packet) {
+        Ok(()) => 0,
+        Err(rc) => rc,
+    }
+}
+
+pub fn broker_get_present_mode(token: u64) -> i32 {
+    let wins = lock_unpoison(&WINDOWS);
+    wins.iter()
+        .find(|w| w.in_use && w.token == token)
+        .map_or(PRESENT_MODE_NONE, |w| w.present_mode)
+}
+
+pub fn broker_get_window_stats(token: u64) -> Option<(u64, u32)> {
+    let wins = lock_unpoison(&WINDOWS);
+    wins.iter()
+        .find(|w| w.in_use && w.token == token)
+        .map(|w| (w.frame_count, w.last_pixel_rgba))
+}
+
+pub fn broker_get_window_count() -> i32 {
+    let wins = lock_unpoison(&WINDOWS);
+    wins.iter().filter(|w| w.in_use).count() as i32
+}
+
+pub fn broker_is_ctrl_connected() -> bool {
+    CTRL_CONNECTED.load(Ordering::Acquire)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn swapchain_frame_and_release_encoding() {
+        let frame = PresentFrame {
+            magic: PRESENT_FRAME_MAGIC,
+            slot: 2,
+            flags: PRESENT_FRAME_HAS_FENCE,
+        };
+        let fbytes = as_bytes(&frame);
+        assert_eq!(fbytes.len(), 4);
+        assert_eq!(fbytes[0], PRESENT_FRAME_MAGIC);
+        assert_eq!(fbytes[1], 2);
+        let decoded_frame = from_bytes_copy::<PresentFrame>(fbytes).unwrap();
+        assert_eq!(decoded_frame, frame);
+
+        let release = PresentRelease {
+            magic: PRESENT_RELEASE_MAGIC,
+            slot: 2,
+            flags: PRESENT_REL_UNUSABLE,
+        };
+        let rbytes = as_bytes(&release);
+        assert_eq!(rbytes.len(), 4);
+        assert_eq!(rbytes[0], PRESENT_RELEASE_MAGIC);
+        assert_eq!(rbytes[1], 2);
+        let decoded_rel = from_bytes_copy::<PresentRelease>(rbytes).unwrap();
+        assert_eq!(decoded_rel, release);
+    }
+
+    #[test]
+    fn clipboard_header_bounds_validation() {
+        let ok = CtrlClipboardHdr {
+            mime_len: CTRL_MAX_MIME_BYTES as u32,
+            data_len: CTRL_MAX_CLIP_BYTES,
+            serial: 1,
+            flags: 0,
+        };
+        assert_eq!(validate_clipboard_hdr(&ok, CTRL_MAX_FRAME_PAYLOAD), Ok(()));
+
+        let bad_mime = CtrlClipboardHdr {
+            mime_len: CTRL_MAX_MIME_BYTES as u32 + 1,
+            data_len: 0,
+            serial: 2,
+            flags: 0,
+        };
+        assert_eq!(
+            validate_clipboard_hdr(
+                &bad_mime,
+                size_of::<CtrlClipboardHdr>() as u32 + bad_mime.mime_len
+            ),
+            Err(-libc::EMSGSIZE)
+        );
+
+        let bad_data = CtrlClipboardHdr {
+            mime_len: 10,
+            data_len: CTRL_MAX_CLIP_BYTES + 1,
+            serial: 3,
+            flags: 0,
+        };
+        assert_eq!(
+            validate_clipboard_hdr(
+                &bad_data,
+                size_of::<CtrlClipboardHdr>() as u32 + 10 + bad_data.data_len
+            ),
+            Err(-libc::EMSGSIZE)
+        );
+
+        let mismatch = CtrlClipboardHdr {
+            mime_len: 10,
+            data_len: 20,
+            serial: 4,
+            flags: 0,
+        };
+        assert_eq!(
+            validate_clipboard_hdr(&mismatch, size_of::<CtrlClipboardHdr>() as u32 + 29),
+            Err(-libc::EINVAL)
+        );
+    }
+
+    #[test]
+    fn ctrl_packet_encoders_and_limits() {
+        let dm = CtrlDisplayMetrics {
+            width: 2880,
+            height: 1800,
+            dpi: 240,
+            scale_fixed16: 65536,
+            refresh_mhz: 60_000,
+            display_id: 1,
+        };
+        let dm_pkt = encode_display_metrics(&dm);
+        let dm_hdr = from_bytes_copy::<MsgHdr>(&dm_pkt[..size_of::<MsgHdr>()]).unwrap();
+        assert_eq!(dm_hdr.magic, MAGIC_CTRL);
+        assert_eq!(dm_hdr.version, PROTO_VERSION);
+        assert_eq!(dm_hdr.msg_type, CTRL_DISPLAY_METRICS);
+        assert_eq!(dm_hdr.payload_len, 24);
+        let dm_body =
+            from_bytes_copy::<CtrlDisplayMetrics>(&dm_pkt[size_of::<MsgHdr>()..]).unwrap();
+        assert_eq!(dm_body, dm);
+
+        let mime = b"text/plain";
+        let data = b"hello world";
+        let cb_pkt = encode_clipboard_packet(mime, data, 42).unwrap();
+        let cb_hdr = from_bytes_copy::<MsgHdr>(&cb_pkt[..size_of::<MsgHdr>()]).unwrap();
+        assert_eq!(cb_hdr.msg_type, CTRL_CLIPBOARD_SET);
+        let cb_meta = from_bytes_copy::<CtrlClipboardHdr>(&cb_pkt[size_of::<MsgHdr>()..]).unwrap();
+        assert_eq!(cb_meta.mime_len, mime.len() as u32);
+        assert_eq!(cb_meta.data_len, data.len() as u32);
+        assert_eq!(cb_meta.serial, 42);
+        assert_eq!(validate_clipboard_hdr(&cb_meta, cb_hdr.payload_len), Ok(()));
+        assert_eq!(
+            encode_clipboard_packet(&vec![b'a'; CTRL_MAX_MIME_BYTES + 1], b"", 1),
+            Err(-libc::EMSGSIZE)
+        );
+        assert_eq!(
+            encode_clipboard_packet(
+                b"text/plain",
+                &vec![0u8; CTRL_MAX_CLIP_BYTES as usize + 1],
+                1
+            ),
+            Err(-libc::EMSGSIZE)
+        );
+
+        let text = b"konnichiwa";
+        let ime_pkt = encode_ime_commit_packet(text).unwrap();
+        let ime_hdr = from_bytes_copy::<MsgHdr>(&ime_pkt[..size_of::<MsgHdr>()]).unwrap();
+        assert_eq!(ime_hdr.msg_type, CTRL_IME_COMMIT);
+        let ime_meta =
+            from_bytes_copy::<CtrlImeCommitHdr>(&ime_pkt[size_of::<MsgHdr>()..]).unwrap();
+        assert_eq!(ime_meta.text_len, text.len() as u32);
+        assert_eq!(ime_meta.cursor_pos, text.len() as i32);
+        assert_eq!(
+            encode_ime_commit_packet(&vec![b'x'; CTRL_MAX_CLIP_BYTES as usize + 1]),
+            Err(-libc::EMSGSIZE)
+        );
+    }
+
+    #[test]
+    fn recv_frame_with_fence_over_socketpair() {
+        let mut sv = [-1 as RawFd; 2];
+        assert_eq!(
+            unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sv.as_mut_ptr()) },
+            0
+        );
+        let mut pipe_fds = [-1 as RawFd; 2];
+        assert_eq!(unsafe { libc::pipe(pipe_fds.as_mut_ptr()) }, 0);
+
+        let frame = PresentFrame {
+            magic: PRESENT_FRAME_MAGIC,
+            slot: 1,
+            flags: PRESENT_FRAME_HAS_FENCE,
+        };
+        assert_eq!(
+            send_with_fds(sv[0], as_bytes(&frame), &[pipe_fds[0]]).unwrap(),
+            4
+        );
+
+        let running = AtomicBool::new(true);
+        let (got, fence_fd) = recv_frame_with_fence(sv[1], &running).unwrap();
+        assert_eq!(got, frame);
+        assert!(fence_fd.is_some());
+
+        unsafe {
+            if let Some(ffd) = fence_fd {
+                libc::close(ffd);
+            }
+            libc::close(pipe_fds[0]);
+            libc::close(pipe_fds[1]);
+            libc::close(sv[0]);
+            libc::close(sv[1]);
+        }
+    }
+}

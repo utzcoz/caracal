@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/caracal-proto",
+    "crates/caracal-loader",
+    "crates/caracal-tracebox",
+    "crates/caracal-shim",
+    "crates/caracal-host",
+    "crates/caracal-compositor",
+    "crates/caracal-gpu",
+]
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"
+version = "0.2.0"
+
+[workspace.dependencies]
+libc = "0.2"
+caracal-proto = { path = "crates/caracal-proto" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

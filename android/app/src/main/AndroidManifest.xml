@@ -1,0 +1,155 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application
+        android:allowBackup="false"
+        android:label="Caracal"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+
+        <service
+            android:name=".CaracalHostService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Caracal Linux Wayland and audio host broker" />
+        </service>
+
+        <service
+            android:name="dev.caracal.gpu.CaracalGpuService"
+            android:exported="false"
+            android:process=":gpu" />
+
+        <service
+            android:name=".CaracalSlot0Service"
+            android:exported="false"
+            android:process=":slot_0" />
+        <service
+            android:name=".CaracalSlot1Service"
+            android:exported="false"
+            android:process=":slot_1" />
+        <service
+            android:name=".CaracalSlot2Service"
+            android:exported="false"
+            android:process=":slot_2" />
+        <service
+            android:name=".CaracalSlot3Service"
+            android:exported="false"
+            android:process=":slot_3" />
+        <service
+            android:name=".CaracalSlot4Service"
+            android:exported="false"
+            android:process=":slot_4" />
+        <service
+            android:name=".CaracalSlot5Service"
+            android:exported="false"
+            android:process=":slot_5" />
+        <service
+            android:name=".CaracalSlot6Service"
+            android:exported="false"
+            android:process=":slot_6" />
+        <service
+            android:name=".CaracalSlot7Service"
+            android:exported="false"
+            android:process=":slot_7" />
+        <service
+            android:name=".CaracalSlot8Service"
+            android:exported="false"
+            android:process=":slot_8" />
+        <service
+            android:name=".CaracalSlot9Service"
+            android:exported="false"
+            android:process=":slot_9" />
+        <service
+            android:name=".CaracalSlot10Service"
+            android:exported="false"
+            android:process=":slot_10" />
+        <service
+            android:name=".CaracalSlot11Service"
+            android:exported="false"
+            android:process=":slot_11" />
+        <service
+            android:name=".CaracalSlot12Service"
+            android:exported="false"
+            android:process=":slot_12" />
+        <service
+            android:name=".CaracalSlot13Service"
+            android:exported="false"
+            android:process=":slot_13" />
+        <service
+            android:name=".CaracalSlot14Service"
+            android:exported="false"
+            android:process=":slot_14" />
+        <service
+            android:name=".CaracalSlot15Service"
+            android:exported="false"
+            android:process=":slot_15" />
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".ScreencastService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+
+        <provider
+            android:name=".CaracalDocumentsProvider"
+            android:authorities="${applicationId}.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+
+        <activity
+            android:name=".DebInstallerActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Material.Dialog.Alert">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:mimeType="application/vnd.debian.binary-package" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.deb" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".CaracalWindowActivity"
+            android:exported="false"
+            android:documentLaunchMode="always"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|uiMode">
+            <layout
+                android:defaultWidth="960dp"
+                android:defaultHeight="640dp" />
+        </activity>
+
+    </application>
+</manifest>

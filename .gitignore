@@ -1,0 +1,40 @@
+# Android / Gradle
+.gradle/
+build/
+**/build/
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+captures/
+.cxx/
+.externalNativeBuild/
+
+# NDK / C / C++ / Meson / Ninja
+*.o
+*.so
+*.a
+builddir/
+meson-logs/
+meson-private/
+compile_commands.json
+
+# Rust
+target/
+**/target/
+
+# Prebuilt caches and downloaded rootfs tarballs
+prebuilts/cache/
+*.tar.gz
+*.tar.xz
+*.tar.zst
+
+# IDE and OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+*.swp
+*~

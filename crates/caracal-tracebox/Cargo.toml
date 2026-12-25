@@ -1,0 +1,12 @@
+[package]
+name = "caracal-tracebox"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "caracal-tracebox"
+path = "src/main.rs"
+
+[dependencies]
+libc.workspace = true

@@ -1,0 +1,12 @@
+[package]
+name = "caracal-proto"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+libc.workspace = true
+
+[[bin]]
+name = "caracal-fuzz-proto"
+path = "src/bin/caracal_fuzz_proto.rs"

@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-25T00:00:00Z",
+  "apps": [
+    {
+      "id": "foot",
+      "name": "Foot Terminal",
+      "summary": "Fast, lightweight, and minimalistic Wayland terminal emulator.",
+      "packages": ["foot", "foot-terminfo"],
+      "exec": "foot",
+      "quirkProfile": "wayland-native",
+      "categories": ["System", "TerminalEmulator"]
+    },
+    {
+      "id": "chromium",
+      "name": "Chromium",
+      "summary": "Open-source web browser built for speed, security, and modern web standards.",
+      "packages": ["chromium"],
+      "exec": "chromium --ozone-platform=wayland --no-sandbox",
+      "quirkProfile": "chromium-ozone",
+      "categories": ["Network", "WebBrowser"]
+    },
+    {
+      "id": "vscode",
+      "name": "Visual Studio Code",
+      "summary": "Extensible source code editor with integrated debugging and Git support.",
+      "packages": ["code"],
+      "exec": "code --ozone-platform=wayland --no-sandbox",
+      "quirkProfile": "electron-ozone",
+      "categories": ["Development", "IDE"]
+    },
+    {
+      "id": "libreoffice",
+      "name": "LibreOffice",
+      "summary": "Full-featured office productivity suite for documents, spreadsheets, and slides.",
+      "packages": ["libreoffice", "libreoffice-gtk3"],
+      "exec": "libreoffice",
+      "quirkProfile": "gtk-wayland",
+      "categories": ["Office"]
+    },
+    {
+      "id": "gimp",
+      "name": "GIMP",
+      "summary": "GNU Image Manipulation Program for photo retouching and image composition.",
+      "packages": ["gimp"],
+      "exec": "gimp",
+      "quirkProfile": "gtk-xwayland",
+      "categories": ["Graphics", "RasterGraphics"]
+    },
+    {
+      "id": "blender",
+      "name": "Blender",
+      "summary": "Integrated 3D creation suite for modeling, animation, rendering, and compositing.",
+      "packages": ["blender"],
+      "exec": "blender",
+      "quirkProfile": "gl-wayland",
+      "categories": ["Graphics", "3DGraphics"]
+    },
+    {
+      "id": "vlc",
+      "name": "VLC Media Player",
+      "summary": "Versatile multimedia player supporting most audio and video codecs.",
+      "packages": ["vlc"],
+      "exec": "vlc",
+      "quirkProfile": "qt-wayland",
+      "categories": ["AudioVideo", "Player"]
+    },
+    {
+      "id": "firefox-esr",
+      "name": "Firefox ESR",
+      "summary": "Extended Support Release of Mozilla Firefox configured for Wayland.",
+      "packages": ["firefox-esr"],
+      "exec": "firefox-esr",
+      "quirkProfile": "gecko-wayland",
+      "categories": ["Network", "WebBrowser"]
+    }
+  ]
+}

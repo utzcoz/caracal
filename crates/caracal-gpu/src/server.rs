@@ -1,0 +1,1037 @@
+use core::mem::{size_of, zeroed};
+use core::ptr;
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::CString;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::io::RawFd;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+
+use caracal_proto::{
+    as_bytes, check_peercred, from_bytes_copy, recv_with_fds, send_with_fds, GpuReq, GpuResp,
+    GPU_MAX_PAYLOAD, GPU_OP_CONTEXT_INIT, GPU_OP_EXECBUFFER, GPU_OP_EXPORT_BLOB, GPU_OP_GET_CAPS,
+    GPU_OP_GET_PARAM, GPU_OP_IMPORT_FD, GPU_OP_PING, GPU_OP_RESOURCE_CREATE_3D,
+    GPU_OP_RESOURCE_CREATE_BLOB, GPU_OP_RESOURCE_INFO, GPU_OP_RESOURCE_UNREF,
+    GPU_OP_TRANSFER_FROM_HOST, GPU_OP_TRANSFER_TO_HOST, GPU_OP_WAIT, GPU_PARAM_AHB_SUPPORTED,
+    GPU_PARAM_MAX_CONTEXTS, GPU_PARAM_MAX_RESOURCES, GPU_PARAM_VULKAN_API, GPU_STATUS_ERR_INVALID,
+    GPU_STATUS_ERR_NOMEM, GPU_STATUS_ERR_UNSUPPORTED, GPU_STATUS_OK, MAGIC_GPU, PROTO_VERSION,
+};
+
+use crate::vulkan_probe::{probe_vulkan, VulkanInfo};
+
+pub const MAX_CONTEXTS: usize = 64;
+pub const MAX_RESOURCES: usize = 512;
+const ACCEPT_POLL_MS: i32 = 100;
+const CLIENT_POLL_MS: i32 = 200;
+const LISTEN_BACKLOG: i32 = 16;
+const MAX_FENCE_HISTORY: usize = 4096;
+const GPU_MAX_PAYLOAD_USIZE: usize = GPU_MAX_PAYLOAD as usize;
+
+#[cfg(target_os = "android")]
+mod ahb {
+    use core::ffi::c_void;
+    use core::ptr;
+
+    pub const AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM: u32 = 1;
+    pub const AHARDWAREBUFFER_FORMAT_BLOB: u32 = 0x21;
+    pub const AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN: u64 = 3;
+    pub const AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN: u64 = 3 << 4;
+    pub const AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE: u64 = 1 << 8;
+    pub const AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT: u64 = 1 << 9;
+
+    #[repr(C)]
+    pub struct AHardwareBuffer {
+        _opaque: [u8; 0],
+    }
+
+    #[repr(C)]
+    pub struct AHardwareBufferDesc {
+        pub width: u32,
+        pub height: u32,
+        pub layers: u32,
+        pub format: u32,
+        pub usage: u64,
+        pub stride: u32,
+        pub rfu0: u32,
+        pub rfu1: u64,
+    }
+
+    #[link(name = "android")]
+    extern "C" {
+        fn AHardwareBuffer_allocate(
+            desc: *const AHardwareBufferDesc,
+            out_buffer: *mut *mut AHardwareBuffer,
+        ) -> i32;
+        fn AHardwareBuffer_lock(
+            buffer: *mut AHardwareBuffer,
+            usage: u64,
+            fence: i32,
+            rect: *const c_void,
+            out_virtual_address: *mut *mut c_void,
+        ) -> i32;
+        fn AHardwareBuffer_unlock(buffer: *mut AHardwareBuffer, fence: *mut i32) -> i32;
+        fn AHardwareBuffer_release(buffer: *mut AHardwareBuffer);
+    }
+
+    pub fn try_alloc(width: u32, height: u32, size: usize, is_3d: bool) -> *mut AHardwareBuffer {
+        let (desc_w, desc_h, format, usage) = if is_3d && width > 0 && height > 0 {
+            (
+                width,
+                height,
+                AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
+                AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN
+                    | AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN
+                    | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE
+                    | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT,
+            )
+        } else {
+            let blob_len = u32::try_from(size.max(1)).unwrap_or(u32::MAX);
+            (
+                blob_len,
+                1,
+                AHARDWAREBUFFER_FORMAT_BLOB,
+                AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN | AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN,
+            )
+        };
+
+        let desc = AHardwareBufferDesc {
+            width: desc_w,
+            height: desc_h,
+            layers: 1,
+            format,
+            usage,
+            stride: 0,
+            rfu0: 0,
+            rfu1: 0,
+        };
+        let mut out: *mut AHardwareBuffer = ptr::null_mut();
+        let rc = unsafe { AHardwareBuffer_allocate(&desc, &mut out) };
+        if rc == 0 {
+            out
+        } else {
+            ptr::null_mut()
+        }
+    }
+
+    pub fn write_bytes(buf: *mut AHardwareBuffer, offset: usize, data: &[u8]) {
+        if buf.is_null() || data.is_empty() {
+            return;
+        }
+        let mut addr: *mut c_void = ptr::null_mut();
+        let rc = unsafe {
+            AHardwareBuffer_lock(
+                buf,
+                AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN,
+                -1,
+                ptr::null(),
+                &mut addr,
+            )
+        };
+        if rc != 0 || addr.is_null() {
+            return;
+        }
+        unsafe {
+            ptr::copy_nonoverlapping(data.as_ptr(), addr.cast::<u8>().add(offset), data.len());
+            AHardwareBuffer_unlock(buf, ptr::null_mut());
+        }
+    }
+
+    pub fn release(buf: *mut AHardwareBuffer) {
+        if !buf.is_null() {
+            unsafe { AHardwareBuffer_release(buf) };
+        }
+    }
+}
+
+#[derive(Debug)]
+struct GpuResource {
+    fd: RawFd,
+    size: usize,
+    width: u32,
+    height: u32,
+    #[cfg(target_os = "android")]
+    ahb: *mut ahb::AHardwareBuffer,
+}
+
+#[cfg(target_os = "android")]
+unsafe impl Send for GpuResource {}
+
+impl GpuResource {
+    fn allocate(
+        width: u32,
+        height: u32,
+        size: usize,
+        is_3d: bool,
+        use_ahb: bool,
+    ) -> Result<Self, i32> {
+        let fd = create_backing_fd(size)?;
+        #[cfg(target_os = "android")]
+        let ahb_ptr = if use_ahb {
+            ahb::try_alloc(width, height, size, is_3d)
+        } else {
+            ptr::null_mut()
+        };
+        #[cfg(not(target_os = "android"))]
+        let _ = (is_3d, use_ahb);
+
+        Ok(Self {
+            fd,
+            size,
+            width,
+            height,
+            #[cfg(target_os = "android")]
+            ahb: ahb_ptr,
+        })
+    }
+
+    fn from_imported_fd(fd: RawFd, fallback_size: usize) -> Result<Self, i32> {
+        let mut st: libc::stat = unsafe { zeroed() };
+        let rc = unsafe { libc::fstat(fd, &mut st) };
+        let size = if rc == 0 && st.st_size > 0 {
+            (st.st_size as usize).min(GPU_MAX_PAYLOAD_USIZE)
+        } else {
+            fallback_size.min(GPU_MAX_PAYLOAD_USIZE)
+        };
+        Ok(Self {
+            fd,
+            size,
+            width: size as u32,
+            height: 1,
+            #[cfg(target_os = "android")]
+            ahb: ptr::null_mut(),
+        })
+    }
+
+    fn write_at(&self, offset: usize, data: &[u8]) -> Result<(), i32> {
+        let end = offset.checked_add(data.len()).ok_or(-libc::EINVAL)?;
+        if end > self.size {
+            return Err(-libc::EINVAL);
+        }
+        pwrite_all(self.fd, data, offset as libc::off_t)?;
+        #[cfg(target_os = "android")]
+        if !self.ahb.is_null() {
+            ahb::write_bytes(self.ahb, offset, data);
+        }
+        Ok(())
+    }
+
+    fn read_at(&self, offset: usize, len: usize) -> Result<Vec<u8>, i32> {
+        if offset > self.size {
+            return Err(-libc::EINVAL);
+        }
+        let actual = len.min(self.size - offset);
+        let mut out = vec![0u8; actual];
+        pread_all(self.fd, &mut out, offset as libc::off_t)?;
+        Ok(out)
+    }
+
+    fn dims_packed(&self) -> u64 {
+        u64::from(self.width) | (u64::from(self.height) << 32)
+    }
+}
+
+impl Drop for GpuResource {
+    fn drop(&mut self) {
+        #[cfg(target_os = "android")]
+        if !self.ahb.is_null() {
+            ahb::release(self.ahb);
+            self.ahb = ptr::null_mut();
+        }
+        if self.fd >= 0 {
+            unsafe {
+                libc::close(self.fd);
+            }
+            self.fd = -1;
+        }
+    }
+}
+
+struct ClientState {
+    contexts: BTreeSet<u64>,
+    resources: BTreeMap<u64, GpuResource>,
+    completed_fences: BTreeSet<u64>,
+    last_auto_fence: u64,
+    next_ctx_id: u64,
+    next_res_id: u64,
+    next_fence_id: u64,
+}
+
+impl ClientState {
+    fn new() -> Self {
+        Self {
+            contexts: BTreeSet::new(),
+            resources: BTreeMap::new(),
+            completed_fences: BTreeSet::new(),
+            last_auto_fence: 0,
+            next_ctx_id: 1,
+            next_res_id: 1,
+            next_fence_id: 1,
+        }
+    }
+
+    fn record_fence(&mut self, requested: u64) -> u64 {
+        let fence = if requested != 0 {
+            requested
+        } else {
+            let f = self.next_fence_id;
+            self.next_fence_id = self.next_fence_id.wrapping_add(1).max(1);
+            self.last_auto_fence = f;
+            f
+        };
+        if self.completed_fences.len() >= MAX_FENCE_HISTORY {
+            if let Some(oldest) = self.completed_fences.iter().next().copied() {
+                self.completed_fences.remove(&oldest);
+            }
+        }
+        self.completed_fences.insert(fence);
+        fence
+    }
+
+    fn is_fence_completed(&self, fence: u64) -> bool {
+        fence == 0
+            || self.completed_fences.contains(&fence)
+            || (self.last_auto_fence > 0 && fence <= self.last_auto_fence)
+    }
+}
+
+struct SharedState {
+    stop_flag: AtomicBool,
+    active_clients: AtomicI32,
+    request_count: AtomicU64,
+    expected_uid: u32,
+    use_ahb: bool,
+    gpu_info: VulkanInfo,
+    caps_string: String,
+    summary: String,
+}
+
+pub struct GpuServer {
+    sock_path: PathBuf,
+    shared: Arc<SharedState>,
+    accept_thread: Option<JoinHandle<()>>,
+}
+
+impl GpuServer {
+    pub fn start(caps_dir: impl AsRef<Path>, use_ahb: bool) -> Result<Self, i32> {
+        let dir = caps_dir.as_ref();
+        ensure_dir_0700(dir)?;
+        let sock_path = dir.join("gpu.sock");
+        let listen_fd = bind_unix_socket(&sock_path)?;
+
+        let gpu_info = probe_vulkan();
+        let effective_ahb = use_ahb && gpu_info.ahb_supported;
+        let caps_string = gpu_info.caps_string(effective_ahb);
+        let summary = gpu_info.summary_string(effective_ahb);
+
+        let shared = Arc::new(SharedState {
+            stop_flag: AtomicBool::new(false),
+            active_clients: AtomicI32::new(0),
+            request_count: AtomicU64::new(0),
+            expected_uid: unsafe { libc::getuid() },
+            use_ahb: effective_ahb,
+            gpu_info,
+            caps_string,
+            summary,
+        });
+
+        let accept_shared = Arc::clone(&shared);
+        let accept_sock_path = sock_path.clone();
+        let accept_thread = thread::Builder::new()
+            .name(String::from("caracal-gpu-accept"))
+            .spawn(move || accept_loop(listen_fd, accept_shared, &accept_sock_path))
+            .map_err(|_| {
+                unsafe {
+                    libc::close(listen_fd);
+                }
+                unlink_quiet(&sock_path);
+                -libc::EAGAIN
+            })?;
+
+        Ok(Self {
+            sock_path,
+            shared,
+            accept_thread: Some(accept_thread),
+        })
+    }
+
+    pub fn socket_path(&self) -> &Path {
+        &self.sock_path
+    }
+
+    pub fn summary(&self) -> &str {
+        &self.shared.summary
+    }
+
+    pub fn caps_string(&self) -> &str {
+        &self.shared.caps_string
+    }
+
+    pub fn gpu_info(&self) -> &VulkanInfo {
+        &self.shared.gpu_info
+    }
+
+    pub fn active_clients(&self) -> i32 {
+        self.shared.active_clients.load(Ordering::Relaxed)
+    }
+
+    pub fn request_count(&self) -> u64 {
+        self.shared.request_count.load(Ordering::Relaxed)
+    }
+
+    pub fn stop(&mut self) {
+        self.shared.stop_flag.store(true, Ordering::Release);
+        if let Some(handle) = self.accept_thread.take() {
+            let _ = handle.join();
+        }
+        unlink_quiet(&self.sock_path);
+    }
+}
+
+impl Drop for GpuServer {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn accept_loop(listen_fd: RawFd, shared: Arc<SharedState>, sock_path: &Path) {
+    let clients: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
+    while !shared.stop_flag.load(Ordering::Acquire) {
+        prune_finished_clients(&clients);
+        let mut pfd = libc::pollfd {
+            fd: listen_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let prc = unsafe { libc::poll(&mut pfd, 1, ACCEPT_POLL_MS) };
+        if prc < 0 {
+            if last_errno() == libc::EINTR {
+                continue;
+            }
+            break;
+        }
+        if prc == 0 || (pfd.revents & libc::POLLIN) == 0 {
+            continue;
+        }
+
+        let client_fd = unsafe { libc::accept(listen_fd, ptr::null_mut(), ptr::null_mut()) };
+        if client_fd < 0 {
+            if last_errno() == libc::EINTR || last_errno() == libc::EAGAIN {
+                continue;
+            }
+            break;
+        }
+        unsafe {
+            libc::fcntl(client_fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        if check_peercred(client_fd, shared.expected_uid).is_err() {
+            unsafe {
+                libc::close(client_fd);
+            }
+            continue;
+        }
+
+        let client_shared = Arc::clone(&shared);
+        if let Ok(handle) = thread::Builder::new()
+            .name(String::from("caracal-gpu-client"))
+            .spawn(move || handle_client(client_fd, client_shared))
+        {
+            if let Ok(mut list) = clients.lock() {
+                list.push(handle);
+            }
+        } else {
+            unsafe {
+                libc::close(client_fd);
+            }
+        }
+    }
+
+    unsafe {
+        libc::close(listen_fd);
+    }
+    unlink_quiet(sock_path);
+
+    let handles = match clients.lock() {
+        Ok(mut list) => core::mem::take(&mut *list),
+        Err(e) => core::mem::take(&mut *e.into_inner()),
+    };
+    for h in handles {
+        let _ = h.join();
+    }
+}
+
+fn prune_finished_clients(clients: &Mutex<Vec<JoinHandle<()>>>) {
+    if let Ok(mut list) = clients.lock() {
+        let mut i = 0;
+        while i < list.len() {
+            if list[i].is_finished() {
+                let h = list.swap_remove(i);
+                let _ = h.join();
+            } else {
+                i += 1;
+            }
+        }
+    }
+}
+
+struct ActiveClientGuard(Arc<SharedState>);
+
+impl ActiveClientGuard {
+    fn new(shared: Arc<SharedState>) -> Self {
+        shared.active_clients.fetch_add(1, Ordering::Relaxed);
+        Self(shared)
+    }
+}
+
+impl Drop for ActiveClientGuard {
+    fn drop(&mut self) {
+        self.0.active_clients.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn handle_client(sock_fd: RawFd, shared: Arc<SharedState>) {
+    let _guard = ActiveClientGuard::new(Arc::clone(&shared));
+    let mut state = ClientState::new();
+
+    while !shared.stop_flag.load(Ordering::Acquire) {
+        let Some((req, payload, recvd_fd)) = recv_request(sock_fd, &shared.stop_flag) else {
+            break;
+        };
+        shared.request_count.fetch_add(1, Ordering::Relaxed);
+
+        let (resp, resp_payload, export_fd) =
+            dispatch_request(&shared, &mut state, &req, &payload, recvd_fd);
+
+        let send_ok = if let Some(efd) = export_fd {
+            send_with_fds(sock_fd, as_bytes(&resp), &[efd]).is_ok()
+        } else {
+            write_all(sock_fd, as_bytes(&resp)).is_ok()
+                && (resp_payload.is_empty() || write_all(sock_fd, &resp_payload).is_ok())
+        };
+        if !send_ok {
+            break;
+        }
+    }
+
+    drop(state);
+    unsafe {
+        libc::close(sock_fd);
+    }
+}
+
+fn ok_resp(value0: u64, value1: u64, payload_len: usize) -> GpuResp {
+    GpuResp {
+        magic: MAGIC_GPU,
+        version: PROTO_VERSION,
+        status: GPU_STATUS_OK,
+        flags: 0,
+        payload_len: payload_len as u32,
+        value0,
+        value1,
+    }
+}
+
+fn err_resp(status: u16) -> GpuResp {
+    GpuResp {
+        magic: MAGIC_GPU,
+        version: PROTO_VERSION,
+        status,
+        flags: 0,
+        payload_len: 0,
+        value0: 0,
+        value1: 0,
+    }
+}
+
+fn close_fd_opt(fd: &mut Option<RawFd>) {
+    if let Some(f) = fd.take() {
+        if f >= 0 {
+            unsafe {
+                libc::close(f);
+            }
+        }
+    }
+}
+
+fn dispatch_request(
+    shared: &SharedState,
+    state: &mut ClientState,
+    req: &GpuReq,
+    payload: &[u8],
+    mut recvd_fd: Option<RawFd>,
+) -> (GpuResp, Vec<u8>, Option<RawFd>) {
+    let result = if req.magic != MAGIC_GPU || req.version != PROTO_VERSION {
+        (err_resp(GPU_STATUS_ERR_INVALID), Vec::new(), None)
+    } else {
+        match req.opcode {
+            GPU_OP_PING => (ok_resp(req.arg0, 0, 0), Vec::new(), None),
+            GPU_OP_GET_PARAM => handle_get_param(shared, req.arg0),
+            GPU_OP_GET_CAPS => {
+                let bytes = shared.caps_string.as_bytes().to_vec();
+                (ok_resp(bytes.len() as u64, 0, bytes.len()), bytes, None)
+            }
+            GPU_OP_CONTEXT_INIT => handle_context_init(state),
+            GPU_OP_RESOURCE_CREATE_3D => handle_create_3d(shared, state, req),
+            GPU_OP_RESOURCE_CREATE_BLOB => handle_create_blob(shared, state, req),
+            GPU_OP_RESOURCE_UNREF => handle_unref(state, req.res_id),
+            GPU_OP_RESOURCE_INFO => handle_info(state, req.res_id),
+            GPU_OP_EXPORT_BLOB => handle_export_blob(state, req.res_id),
+            GPU_OP_IMPORT_FD => {
+                let fd = recvd_fd.take();
+                handle_import_fd(state, req.arg0, fd)
+            }
+            GPU_OP_EXECBUFFER => {
+                let fence = state.record_fence(req.fence_id);
+                (ok_resp(fence, payload.len() as u64, 0), Vec::new(), None)
+            }
+            GPU_OP_TRANSFER_TO_HOST => handle_transfer_to_host(state, req, payload),
+            GPU_OP_TRANSFER_FROM_HOST => handle_transfer_from_host(state, req),
+            GPU_OP_WAIT => {
+                if state.is_fence_completed(req.fence_id) {
+                    (ok_resp(req.fence_id, 0, 0), Vec::new(), None)
+                } else {
+                    (err_resp(GPU_STATUS_ERR_INVALID), Vec::new(), None)
+                }
+            }
+            _ => (err_resp(GPU_STATUS_ERR_UNSUPPORTED), Vec::new(), None),
+        }
+    };
+    close_fd_opt(&mut recvd_fd);
+    result
+}
+
+fn handle_get_param(shared: &SharedState, key: u64) -> (GpuResp, Vec<u8>, Option<RawFd>) {
+    let val = match key {
+        GPU_PARAM_VULKAN_API => u64::from(shared.gpu_info.api_version),
+        GPU_PARAM_AHB_SUPPORTED => u64::from(shared.use_ahb),
+        GPU_PARAM_MAX_CONTEXTS => MAX_CONTEXTS as u64,
+        GPU_PARAM_MAX_RESOURCES => MAX_RESOURCES as u64,
+        _ => return (err_resp(GPU_STATUS_ERR_UNSUPPORTED), Vec::new(), None),
+    };
+    (ok_resp(val, 0, 0), Vec::new(), None)
+}
+
+fn handle_context_init(state: &mut ClientState) -> (GpuResp, Vec<u8>, Option<RawFd>) {
+    if state.contexts.len() >= MAX_CONTEXTS {
+        return (err_resp(GPU_STATUS_ERR_NOMEM), Vec::new(), None);
+    }
+    let id = state.next_ctx_id;
+    state.next_ctx_id = state.next_ctx_id.wrapping_add(1).max(1);
+    state.contexts.insert(id);
+    (ok_resp(id, 0, 0), Vec::new(), None)
+}
+
+fn handle_create_3d(
+    shared: &SharedState,
+    state: &mut ClientState,
+    req: &GpuReq,
+) -> (GpuResp, Vec<u8>, Option<RawFd>) {
+    if state.resources.len() >= MAX_RESOURCES {
+        return (err_resp(GPU_STATUS_ERR_NOMEM), Vec::new(), None);
+    }
+    let width = u32::try_from(req.arg0).unwrap_or(u32::MAX);
+    let height = u32::try_from(req.arg1).unwrap_or(u32::MAX);
+    let raw_size = if req.arg2 != 0 {
+        req.arg2
+    } else {
+        u64::from(width)
+            .saturating_mul(u64::from(height))
+            .saturating_mul(4)
+    };
+    let size = raw_size.min(u64::from(GPU_MAX_PAYLOAD)) as usize;
+    if size == 0 {
+        return (err_resp(GPU_STATUS_ERR_INVALID), Vec::new(), None);
+    }
+    let Ok(res) = GpuResource::allocate(width, height, size, true, shared.use_ahb) else {
+        return (err_resp(GPU_STATUS_ERR_NOMEM), Vec::new(), None);
+    };
+    let id = state.next_res_id;
+    state.next_res_id = state.next_res_id.wrapping_add(1).max(1);
+    state.resources.insert(id, res);
+    (ok_resp(id, size as u64, 0), Vec::new(), None)
+}
+
+fn handle_create_blob(
+    shared: &SharedState,
+    state: &mut ClientState,
+    req: &GpuReq,
+) -> (GpuResp, Vec<u8>, Option<RawFd>) {
+    if state.resources.len() >= MAX_RESOURCES {
+        return (err_resp(GPU_STATUS_ERR_NOMEM), Vec::new(), None);
+    }
+    let size = req.arg0.min(u64::from(GPU_MAX_PAYLOAD)) as usize;
+    if size == 0 {
+        return (err_resp(GPU_STATUS_ERR_INVALID), Vec::new(), None);
+    }
+    let Ok(res) = GpuResource::allocate(size as u32, 1, size, false, shared.use_ahb) else {
+        return (err_resp(GPU_STATUS_ERR_NOMEM), Vec::new(), None);
+    };
+    let id = state.next_res_id;
+    state.next_res_id = state.next_res_id.wrapping_add(1).max(1);
+    state.resources.insert(id, res);
+    (ok_resp(id, size as u64, 0), Vec::new(), None)
+}
+
+fn handle_unref(state: &mut ClientState, res_id: u64) -> (GpuResp, Vec<u8>, Option<RawFd>) {
+    if state.resources.remove(&res_id).is_some() {
+        (ok_resp(0, 0, 0), Vec::new(), None)
+    } else {
+        (err_resp(GPU_STATUS_ERR_INVALID), Vec::new(), None)
+    }
+}
+
+fn handle_info(state: &ClientState, res_id: u64) -> (GpuResp, Vec<u8>, Option<RawFd>) {
+    let Some(res) = state.resources.get(&res_id) else {
+        return (err_resp(GPU_STATUS_ERR_INVALID), Vec::new(), None);
+    };
+    (
+        ok_resp(res.size as u64, res.dims_packed(), 0),
+        Vec::new(),
+        None,
+    )
+}
+
+fn handle_export_blob(state: &ClientState, res_id: u64) -> (GpuResp, Vec<u8>, Option<RawFd>) {
+    let Some(res) = state.resources.get(&res_id) else {
+        return (err_resp(GPU_STATUS_ERR_INVALID), Vec::new(), None);
+    };
+    (
+        ok_resp(res.size as u64, res.dims_packed(), 0),
+        Vec::new(),
+        Some(res.fd),
+    )
+}
+
+fn handle_import_fd(
+    state: &mut ClientState,
+    fallback_size: u64,
+    fd_opt: Option<RawFd>,
+) -> (GpuResp, Vec<u8>, Option<RawFd>) {
+    let Some(fd) = fd_opt.filter(|&f| f >= 0) else {
+        return (err_resp(GPU_STATUS_ERR_INVALID), Vec::new(), None);
+    };
+    if state.resources.len() >= MAX_RESOURCES {
+        unsafe {
+            libc::close(fd);
+        }
+        return (err_resp(GPU_STATUS_ERR_NOMEM), Vec::new(), None);
+    }
+    let Ok(res) = GpuResource::from_imported_fd(fd, fallback_size as usize) else {
+        unsafe {
+            libc::close(fd);
+        }
+        return (err_resp(GPU_STATUS_ERR_INVALID), Vec::new(), None);
+    };
+    let size = res.size;
+    let id = state.next_res_id;
+    state.next_res_id = state.next_res_id.wrapping_add(1).max(1);
+    state.resources.insert(id, res);
+    (ok_resp(id, size as u64, 0), Vec::new(), None)
+}
+
+fn handle_transfer_to_host(
+    state: &ClientState,
+    req: &GpuReq,
+    payload: &[u8],
+) -> (GpuResp, Vec<u8>, Option<RawFd>) {
+    let Some(res) = state.resources.get(&req.res_id) else {
+        return (err_resp(GPU_STATUS_ERR_INVALID), Vec::new(), None);
+    };
+    let offset = usize::try_from(req.arg0).unwrap_or(usize::MAX);
+    if res.write_at(offset, payload).is_err() {
+        return (err_resp(GPU_STATUS_ERR_INVALID), Vec::new(), None);
+    }
+    (ok_resp(payload.len() as u64, 0, 0), Vec::new(), None)
+}
+
+fn handle_transfer_from_host(
+    state: &ClientState,
+    req: &GpuReq,
+) -> (GpuResp, Vec<u8>, Option<RawFd>) {
+    let Some(res) = state.resources.get(&req.res_id) else {
+        return (err_resp(GPU_STATUS_ERR_INVALID), Vec::new(), None);
+    };
+    let req_len = req.arg0.min(u64::from(GPU_MAX_PAYLOAD)) as usize;
+    let offset = usize::try_from(req.arg1).unwrap_or(usize::MAX);
+    let Ok(bytes) = res.read_at(offset, req_len) else {
+        return (err_resp(GPU_STATUS_ERR_INVALID), Vec::new(), None);
+    };
+    (ok_resp(bytes.len() as u64, 0, bytes.len()), bytes, None)
+}
+
+fn wait_readable(sock_fd: RawFd, stop_flag: &AtomicBool) -> bool {
+    loop {
+        if stop_flag.load(Ordering::Acquire) {
+            return false;
+        }
+        let mut pfd = libc::pollfd {
+            fd: sock_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let prc = unsafe { libc::poll(&mut pfd, 1, CLIENT_POLL_MS) };
+        if prc < 0 {
+            if last_errno() == libc::EINTR {
+                continue;
+            }
+            return false;
+        }
+        if prc == 0 {
+            continue;
+        }
+        return (pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0;
+    }
+}
+
+fn recv_exact_capturing_fd(
+    sock_fd: RawFd,
+    buf: &mut [u8],
+    stop_flag: &AtomicBool,
+    captured_fd: &mut Option<RawFd>,
+) -> bool {
+    let mut off = 0usize;
+    while off < buf.len() {
+        if !wait_readable(sock_fd, stop_flag) {
+            return false;
+        }
+        let mut fds = [-1 as RawFd; 4];
+        let Ok((n, fd_count)) = recv_with_fds(sock_fd, &mut buf[off..], &mut fds) else {
+            return false;
+        };
+        for &fd in &fds[..fd_count] {
+            if captured_fd.is_none() && fd >= 0 {
+                *captured_fd = Some(fd);
+            } else if fd >= 0 {
+                unsafe {
+                    libc::close(fd);
+                }
+            }
+        }
+        if n == 0 {
+            return false;
+        }
+        off += n;
+    }
+    true
+}
+
+fn recv_request(
+    sock_fd: RawFd,
+    stop_flag: &AtomicBool,
+) -> Option<(GpuReq, Vec<u8>, Option<RawFd>)> {
+    let mut hdr_buf = [0u8; size_of::<GpuReq>()];
+    let mut captured_fd: Option<RawFd> = None;
+    if !recv_exact_capturing_fd(sock_fd, &mut hdr_buf, stop_flag, &mut captured_fd) {
+        close_fd_opt(&mut captured_fd);
+        return None;
+    }
+    let req = from_bytes_copy::<GpuReq>(&hdr_buf)?;
+    if req.payload_len > GPU_MAX_PAYLOAD {
+        close_fd_opt(&mut captured_fd);
+        let resp = err_resp(GPU_STATUS_ERR_INVALID);
+        let _ = write_all(sock_fd, as_bytes(&resp));
+        return None;
+    }
+    let mut payload = vec![0u8; req.payload_len as usize];
+    if !payload.is_empty()
+        && !recv_exact_capturing_fd(sock_fd, &mut payload, stop_flag, &mut captured_fd)
+    {
+        close_fd_opt(&mut captured_fd);
+        return None;
+    }
+    Some((req, payload, captured_fd))
+}
+
+fn create_backing_fd(size: usize) -> Result<RawFd, i32> {
+    let mut fd = unsafe {
+        libc::syscall(
+            libc::SYS_memfd_create,
+            c"caracal-gpu".as_ptr(),
+            libc::MFD_CLOEXEC,
+        ) as RawFd
+    };
+    if fd < 0 {
+        let path = CString::new("/tmp/caracal-gpu-XXXXXX").map_err(|_| -libc::EINVAL)?;
+        let mut buf = path.into_bytes_with_nul();
+        fd = unsafe { libc::mkostemp(buf.as_mut_ptr().cast(), libc::O_CLOEXEC) };
+        if fd < 0 {
+            return Err(-last_errno());
+        }
+        unsafe {
+            libc::unlink(buf.as_ptr().cast());
+        }
+    }
+    if size > 0 {
+        let rc = unsafe { libc::ftruncate(fd, size as libc::off_t) };
+        if rc != 0 {
+            let err = -last_errno();
+            unsafe {
+                libc::close(fd);
+            }
+            return Err(err);
+        }
+    }
+    Ok(fd)
+}
+
+fn pwrite_all(fd: RawFd, data: &[u8], base_off: libc::off_t) -> Result<(), i32> {
+    let mut written = 0usize;
+    while written < data.len() {
+        let n = unsafe {
+            libc::pwrite(
+                fd,
+                data[written..].as_ptr().cast(),
+                data.len() - written,
+                base_off + written as libc::off_t,
+            )
+        };
+        if n < 0 {
+            let err = last_errno();
+            if err == libc::EINTR {
+                continue;
+            }
+            return Err(-err);
+        }
+        if n == 0 {
+            return Err(-libc::EIO);
+        }
+        written += n as usize;
+    }
+    Ok(())
+}
+
+fn pread_all(fd: RawFd, buf: &mut [u8], base_off: libc::off_t) -> Result<(), i32> {
+    let mut read = 0usize;
+    while read < buf.len() {
+        let n = unsafe {
+            libc::pread(
+                fd,
+                buf[read..].as_mut_ptr().cast(),
+                buf.len() - read,
+                base_off + read as libc::off_t,
+            )
+        };
+        if n < 0 {
+            let err = last_errno();
+            if err == libc::EINTR {
+                continue;
+            }
+            return Err(-err);
+        }
+        if n == 0 {
+            return Err(-libc::EIO);
+        }
+        read += n as usize;
+    }
+    Ok(())
+}
+
+fn write_all(fd: RawFd, data: &[u8]) -> Result<(), i32> {
+    let mut sent = 0usize;
+    while sent < data.len() {
+        let n = unsafe {
+            libc::send(
+                fd,
+                data[sent..].as_ptr().cast(),
+                data.len() - sent,
+                libc::MSG_NOSIGNAL,
+            )
+        };
+        if n < 0 {
+            let err = last_errno();
+            if err == libc::EINTR {
+                continue;
+            }
+            return Err(-err);
+        }
+        if n == 0 {
+            return Err(-libc::EPIPE);
+        }
+        sent += n as usize;
+    }
+    Ok(())
+}
+
+fn ensure_dir_0700(dir: &Path) -> Result<(), i32> {
+    std::fs::create_dir_all(dir).map_err(|e| -e.raw_os_error().unwrap_or(libc::EIO))?;
+    let c_dir = CString::new(dir.as_os_str().as_bytes()).map_err(|_| -libc::EINVAL)?;
+    let rc = unsafe { libc::chmod(c_dir.as_ptr(), 0o700) };
+    if rc != 0 {
+        return Err(-last_errno());
+    }
+    Ok(())
+}
+
+fn bind_unix_socket(path: &Path) -> Result<RawFd, i32> {
+    let bytes = path.as_os_str().as_bytes();
+    let mut addr: libc::sockaddr_un = unsafe { zeroed() };
+    if bytes.is_empty() || bytes.len() >= addr.sun_path.len() {
+        return Err(-libc::ENAMETOOLONG);
+    }
+    addr.sun_family = libc::AF_UNIX as _;
+    unsafe {
+        ptr::copy_nonoverlapping(
+            bytes.as_ptr(),
+            addr.sun_path.as_mut_ptr().cast::<u8>(),
+            bytes.len(),
+        );
+    }
+
+    unlink_quiet(path);
+
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(-last_errno());
+    }
+
+    let addr_len = (size_of::<libc::sa_family_t>() + bytes.len() + 1) as libc::socklen_t;
+    if unsafe { libc::bind(fd, (&addr as *const libc::sockaddr_un).cast(), addr_len) } != 0 {
+        let err = -last_errno();
+        unsafe {
+            libc::close(fd);
+        }
+        return Err(err);
+    }
+
+    let c_path = CString::new(bytes).map_err(|_| {
+        unsafe {
+            libc::close(fd);
+        }
+        -libc::EINVAL
+    })?;
+    if unsafe { libc::chmod(c_path.as_ptr(), 0o600) } != 0 {
+        let err = -last_errno();
+        unsafe {
+            libc::close(fd);
+        }
+        unlink_quiet(path);
+        return Err(err);
+    }
+
+    if unsafe { libc::listen(fd, LISTEN_BACKLOG) } != 0 {
+        let err = -last_errno();
+        unsafe {
+            libc::close(fd);
+        }
+        unlink_quiet(path);
+        return Err(err);
+    }
+
+    Ok(fd)
+}
+
+fn unlink_quiet(path: &Path) {
+    if let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) {
+        unsafe {
+            libc::unlink(c_path.as_ptr());
+        }
+    }
+}
+
+#[inline]
+fn last_errno() -> i32 {
+    std::io::Error::last_os_error()
+        .raw_os_error()
+        .unwrap_or(libc::EIO)
+}

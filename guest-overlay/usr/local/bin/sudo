@@ -1,0 +1,31 @@
+#!/bin/sh
+# Caracal sudo shim: preserves LD_PRELOAD and CARACAL_* socket variables
+# across emulated-root invocations inside caracal-run.
+set -eu
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -u|-g|-C|-h|-p) shift; [ "$#" -gt 0 ] && shift ;;
+    -E|-H|-n|-s|-i|-k|-K|-v|-b) shift ;;
+    --) shift; break ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+
+if [ "$#" -eq 0 ]; then
+  exec /bin/sh
+fi
+
+exec /usr/bin/env \
+  "LD_PRELOAD=${LD_PRELOAD:-/usr/local/lib/libcaracal_shim.so}" \
+  ${CARACAL_IPC_DIR:+"CARACAL_IPC_DIR=${CARACAL_IPC_DIR}"} \
+  ${CARACAL_HOST_CTRL:+"CARACAL_HOST_CTRL=${CARACAL_HOST_CTRL}"} \
+  ${CARACAL_HOST_INPUT:+"CARACAL_HOST_INPUT=${CARACAL_HOST_INPUT}"} \
+  ${CARACAL_HOST_PRESENT:+"CARACAL_HOST_PRESENT=${CARACAL_HOST_PRESENT}"} \
+  ${CARACAL_HOST_AUDIO_OUT:+"CARACAL_HOST_AUDIO_OUT=${CARACAL_HOST_AUDIO_OUT}"} \
+  ${CARACAL_HOST_AUDIO_IN:+"CARACAL_HOST_AUDIO_IN=${CARACAL_HOST_AUDIO_IN}"} \
+  ${CARACAL_HOST_CAMERA:+"CARACAL_HOST_CAMERA=${CARACAL_HOST_CAMERA}"} \
+  ${CARACAL_HOST_USB:+"CARACAL_HOST_USB=${CARACAL_HOST_USB}"} \
+  ${CARACAL_HOST_GPU:+"CARACAL_HOST_GPU=${CARACAL_HOST_GPU}"} \
+  "$@"

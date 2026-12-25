@@ -1,0 +1,94 @@
+package dev.caracal.protocol
+
+/** Mirrors constants in crates/caracal-proto/src/lib.rs (version 1). */
+object CaracalProto {
+    const val PROTO_VERSION = 1
+
+    const val MAGIC_CTRL = 0x57435243
+    const val MAGIC_INPUT = 0x504E5243
+    const val MAGIC_META = 0x42445243
+    const val MAGIC_TRLR = 0x52545243
+    const val MAGIC_CAM = 0x4D435243
+    const val MAGIC_USB = 0x53555243
+    const val MAGIC_UBLK = 0x4B425243
+    const val MAGIC_GPU = 0x53475243
+    const val MAGIC_BIND = 0x424C5243
+    const val MAGIC_PORTAL = 0x54505243
+
+    const val CTRL_WINDOW_CREATE = 1
+    const val CTRL_WINDOW_DESTROY = 2
+    const val CTRL_WINDOW_TITLE = 3
+    const val CTRL_WINDOW_RESIZE = 4
+    const val CTRL_WINDOW_ACTIVATE = 5
+    const val CTRL_DISPLAY_METRICS = 6
+    const val CTRL_EXEC_COMMAND = 7
+    const val CTRL_CLIPBOARD_SET = 8
+    const val CTRL_IME_COMMIT = 9
+    const val CTRL_WINDOW_CREATE_BYTES = 152
+    const val CTRL_WINDOW_RESIZE_BYTES = 24
+    const val CTRL_WINDOW_ID_BYTES = 8
+    const val CTRL_DISPLAY_METRICS_BYTES = 24
+    const val CTRL_CLIPBOARD_HDR_BYTES = 16
+    const val CTRL_IME_COMMIT_HDR_BYTES = 16
+    const val PRESENT_HELLO_BYTES = 16
+    const val PRESENT_HELLO_SWAPCHAIN = 0x0001
+
+    const val INPUT_MSG_BYTES = 36
+    const val INPUT_READY = 1
+    const val INPUT_BTN_TAP = 1 shl 16
+    const val INPUT_AXIS_DEFER_FRAME = 0x80
+
+    const val PRESENT_FMT_RGBA8888 = 1
+    const val PRESENT_FMT_SWAPCHAIN = 0x100
+    const val PRESENT_SWAPCHAIN_SLOTS = 3
+    const val PRESENT_TRAILER_BYTES = 64
+    const val PRESENT_ACK = 1
+    const val PRESENT_FRAME_MAGIC = 0x46
+    const val PRESENT_RELEASE_MAGIC = 0x52
+    const val PRESENT_REL_HAS_FENCE = 0x0001
+    const val PRESENT_REL_UNUSABLE = 0x0002
+
+    const val AUDIO_RATE = 48000
+    const val AUDIO_CHANNELS = 2
+    const val AUDIO_BYTES_PER_FRAME = 4
+
+    const val CAMERA_DEFAULT_WIDTH = 640
+    const val CAMERA_DEFAULT_HEIGHT = 480
+    const val CAMERA_MAX_WIDTH = 1920
+    const val CAMERA_MAX_HEIGHT = 1080
+    const val CAMERA_FMT_YUYV = 0x56595559
+    const val CAMERA_FMT_NV12 = 0x3231564E
+    const val CAMERA_FMT_I420 = 0x32315559
+
+    const val GPU_MAX_PAYLOAD = 16 * 1024 * 1024
+    const val GPU_PARAM_VULKAN_API = 1L
+    const val GPU_PARAM_AHB_SUPPORTED = 2L
+    const val GPU_PARAM_MAX_CONTEXTS = 3L
+    const val GPU_PARAM_MAX_RESOURCES = 4L
+    const val GPU_STATUS_OK = 0
+    const val GPU_STATUS_ERR_INVALID = 1
+    const val GPU_STATUS_ERR_NOMEM = 2
+    const val GPU_STATUS_ERR_UNSUPPORTED = 3
+
+    const val BIND_OP_ADD = 1
+    const val BIND_OP_REMOVE = 2
+    const val BIND_FLAG_READONLY = 1
+
+    const val USB_OP_LIST = 1
+    const val USB_OP_OPEN = 2
+    const val USB_OP_CLOSE = 3
+    const val USB_OP_CONTROL = 4
+    const val USB_OP_BULK_IO = 5
+    const val UBLK_OP_INFO = 1
+    const val UBLK_OP_READ = 2
+    const val UBLK_OP_WRITE = 3
+
+    const val PORTAL_OP_NOTIFY = 1
+    const val PORTAL_OP_SECRET_PUT = 2
+    const val PORTAL_OP_SECRET_GET = 3
+    const val PORTAL_OP_SECRET_DEL = 4
+    const val PORTAL_OP_OPEN_URL = 5
+    const val PORTAL_OP_PRINT_PDF = 6
+    const val PORTAL_OP_SCREENCAST_START = 7
+    const val PORTAL_OP_SCREENCAST_STOP = 8
+}

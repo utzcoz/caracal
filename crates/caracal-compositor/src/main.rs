@@ -1,0 +1,2668 @@
+mod clipboard;
+mod ime;
+mod quirks;
+mod xwayland;
+
+use caracal_proto::{
+    as_bytes, from_bytes_copy, recv_with_fds, trailer_offset, trailer_write_lock,
+    trailer_write_unlock, validate_hdr, validate_present_meta, CtrlDisplayMetrics,
+    CtrlWindowCreate, CtrlWindowId, CtrlWindowResize, InputMsg, MsgHdr, PresentFrame, PresentHello,
+    PresentMeta, PresentRelease, PresentTrailer, CTRL_CLIPBOARD_SET, CTRL_DISPLAY_METRICS,
+    CTRL_IME_COMMIT, CTRL_MAX_CLIP_BYTES, CTRL_WINDOW_ACTIVATE, CTRL_WINDOW_CREATE,
+    CTRL_WINDOW_DESTROY, CTRL_WINDOW_RESIZE, CTRL_WINDOW_TITLE, INPUT_AXIS_DEFER_FRAME,
+    INPUT_BTN_TAP, INPUT_KEY, INPUT_PTR_AXIS, INPUT_PTR_BUTTON, INPUT_PTR_MOTION, INPUT_READY,
+    INPUT_TOUCH_CANCEL, INPUT_TOUCH_DOWN, INPUT_TOUCH_FRAME, INPUT_TOUCH_MOTION, INPUT_TOUCH_UP,
+    MAGIC_CTRL, MAGIC_INPUT, MAGIC_META, MAGIC_TRLR, PRESENT_ACK, PRESENT_FMT_SWAPCHAIN,
+    PRESENT_FRAME_MAGIC, PRESENT_HELLO_SWAPCHAIN, PRESENT_RELEASE_MAGIC, PRESENT_REL_UNUSABLE,
+    PRESENT_SWAPCHAIN_SLOTS, PROTO_VERSION,
+};
+use clipboard::ClipboardState;
+use ime::ImeState;
+use std::collections::HashMap;
+use std::ffi::CString;
+use std::io;
+use std::mem::{size_of, zeroed};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+use std::ptr;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use xwayland::XwaylandManager;
+
+use wayland_protocols::wp::text_input::zv3::server::zwp_text_input_manager_v3;
+use wayland_protocols::xdg::shell::server::{
+    xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
+};
+use wayland_server::backend::{ClientData, ClientId, DisconnectReason, ObjectId};
+use wayland_server::protocol::{
+    wl_buffer, wl_callback, wl_compositor, wl_data_device_manager, wl_keyboard, wl_output,
+    wl_pointer, wl_region, wl_seat, wl_shm, wl_shm_pool, wl_surface, wl_touch,
+};
+use wayland_server::{
+    Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, ListeningSocket, New,
+    Resource, WEnum,
+};
+
+const TAP_RELEASE_MS: u64 = 80;
+const RX_BUF_CAP: usize = 128 * 1024;
+const TITLE_MAX: usize = 128;
+
+static SIG_PIPE_WR: AtomicI32 = AtomicI32::new(-1);
+
+extern "C" fn on_signal(_sig: libc::c_int) {
+    let fd = SIG_PIPE_WR.load(Ordering::Relaxed);
+    if fd >= 0 {
+        let b: u8 = 1;
+        unsafe {
+            let _ = libc::write(fd, (&b as *const u8).cast(), 1);
+        }
+    }
+}
+
+fn last_errno() -> i32 {
+    io::Error::last_os_error()
+        .raw_os_error()
+        .unwrap_or(libc::EIO)
+}
+
+fn env_or(key: &str, default: &str) -> String {
+    match std::env::var(key) {
+        Ok(v) if !v.is_empty() => v,
+        _ => default.to_string(),
+    }
+}
+
+fn set_nonblock(fd: RawFd) {
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL, 0);
+        if flags >= 0 {
+            let _ = libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+    }
+}
+
+fn connect_unix_sock(dir: &str, name: &str) -> Option<RawFd> {
+    let path = format!("{dir}/{name}");
+    let bytes = path.as_bytes();
+    let mut addr: libc::sockaddr_un = unsafe { zeroed() };
+    if bytes.len() >= addr.sun_path.len() {
+        return None;
+    }
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (i, &b) in bytes.iter().enumerate() {
+        addr.sun_path[i] = b as libc::c_char;
+    }
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return None;
+    }
+    let rc = unsafe {
+        libc::connect(
+            fd,
+            (&addr as *const libc::sockaddr_un).cast(),
+            size_of::<libc::sockaddr_un>() as libc::socklen_t,
+        )
+    };
+    if rc != 0 {
+        unsafe { libc::close(fd) };
+        return None;
+    }
+    Some(fd)
+}
+
+fn send_all_blocking(fd: RawFd, data: &[u8]) -> Result<(), ()> {
+    if fd < 0 {
+        return Err(());
+    }
+    let mut sent = 0usize;
+    while sent < data.len() {
+        let rc = unsafe {
+            libc::send(
+                fd,
+                data[sent..].as_ptr().cast(),
+                data.len() - sent,
+                libc::MSG_NOSIGNAL,
+            )
+        };
+        if rc < 0 {
+            let e = last_errno();
+            if e == libc::EINTR {
+                continue;
+            }
+            if e == libc::EAGAIN || e == libc::EWOULDBLOCK {
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+            return Err(());
+        }
+        if rc == 0 {
+            return Err(());
+        }
+        sent += rc as usize;
+    }
+    Ok(())
+}
+
+fn convert_bgra_to_rgba(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    w: usize,
+    h: usize,
+    force_opaque: bool,
+) {
+    for y in 0..h {
+        let srow = &src[y * src_stride..y * src_stride + w * 4];
+        let drow = &mut dst[y * dst_stride..y * dst_stride + w * 4];
+        for x in 0..w {
+            let sp = &srow[x * 4..x * 4 + 4];
+            let dp = &mut drow[x * 4..x * 4 + 4];
+            dp[0] = sp[2]; // R
+            dp[1] = sp[1]; // G
+            dp[2] = sp[0]; // B
+            dp[3] = if force_opaque { 0xFF } else { sp[3] }; // A
+        }
+    }
+}
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &[u8] {
+    if s.len() <= max_bytes {
+        return s.as_bytes();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s.as_bytes()[..end]
+}
+
+struct CompClientData;
+
+impl ClientData for CompClientData {
+    fn initialized(&self, _client_id: ClientId) {}
+    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+}
+
+struct ShmPoolData {
+    fd: OwnedFd,
+    map: *mut u8,
+    len: usize,
+}
+
+unsafe impl Send for ShmPoolData {}
+unsafe impl Sync for ShmPoolData {}
+
+impl ShmPoolData {
+    fn new(fd: OwnedFd, size: i32) -> Result<Self, ()> {
+        if size <= 0 {
+            return Err(());
+        }
+        let len = size as usize;
+        let ptr = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                len,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                fd.as_raw_fd(),
+                0,
+            )
+        };
+        if ptr == libc::MAP_FAILED {
+            return Err(());
+        }
+        Ok(Self {
+            fd,
+            map: ptr.cast::<u8>(),
+            len,
+        })
+    }
+
+    fn resize(&mut self, new_size: i32) -> Result<(), ()> {
+        if new_size <= 0 || (new_size as usize) < self.len {
+            return Err(());
+        }
+        let new_len = new_size as usize;
+        if new_len == self.len {
+            return Ok(());
+        }
+        let ptr = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                new_len,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                self.fd.as_raw_fd(),
+                0,
+            )
+        };
+        if ptr == libc::MAP_FAILED {
+            return Err(());
+        }
+        unsafe {
+            libc::munmap(self.map.cast(), self.len);
+        }
+        self.map = ptr.cast::<u8>();
+        self.len = new_len;
+        Ok(())
+    }
+}
+
+impl Drop for ShmPoolData {
+    fn drop(&mut self) {
+        if !self.map.is_null() && self.len > 0 {
+            unsafe {
+                libc::munmap(self.map.cast(), self.len);
+            }
+            self.map = ptr::null_mut();
+            self.len = 0;
+        }
+    }
+}
+
+struct ShmBufferData {
+    pool: Arc<Mutex<ShmPoolData>>,
+    offset: usize,
+    width: u32,
+    height: u32,
+    stride: usize,
+    force_opaque: bool,
+}
+
+struct SeatKeyboard {
+    obj_id: ObjectId,
+    client_id: ClientId,
+    resource: wl_keyboard::WlKeyboard,
+}
+
+struct SeatPointer {
+    obj_id: ObjectId,
+    client_id: ClientId,
+    resource: wl_pointer::WlPointer,
+}
+
+struct SeatTouch {
+    obj_id: ObjectId,
+    client_id: ClientId,
+    resource: wl_touch::WlTouch,
+}
+
+struct TapTimer {
+    deadline: Instant,
+    win_id: u64,
+    button: u32,
+}
+
+struct SwapSlot {
+    map: *mut u8,
+    size: usize,
+    in_flight: bool,
+}
+
+impl SwapSlot {
+    fn empty() -> Self {
+        Self {
+            map: ptr::null_mut(),
+            size: 0,
+            in_flight: false,
+        }
+    }
+
+    fn unmap(&mut self) {
+        if !self.map.is_null() && self.size > 0 {
+            unsafe { libc::munmap(self.map.cast(), self.size) };
+            self.map = ptr::null_mut();
+            self.size = 0;
+        }
+        self.in_flight = false;
+    }
+}
+
+struct WindowState {
+    client_id: ClientId,
+    surface: wl_surface::WlSurface,
+    xdg_surface: Option<xdg_surface::XdgSurface>,
+    xdg_toplevel: Option<xdg_toplevel::XdgToplevel>,
+
+    pending_buffer: Option<Option<wl_buffer::WlBuffer>>,
+    pending_callbacks: Vec<wl_callback::WlCallback>,
+    active_callbacks: Vec<wl_callback::WlCallback>,
+
+    token: u64,
+    title: String,
+    initial_configure_sent: bool,
+    created: bool,
+    destroyed_sent: bool,
+
+    width: u32,
+    height: u32,
+
+    // Present plane (single-MEMFD or 3-slot swapchain)
+    present_fd: RawFd,
+    meta_buf: [u8; size_of::<PresentMeta>()],
+    meta_got: usize,
+    pending_fds: Vec<RawFd>,
+    present_ready: bool,
+    meta: PresentMeta,
+    present_map: *mut u8,
+    trailer: *mut PresentTrailer,
+    swapchain_mode: bool,
+    swapchain_fallback: bool,
+    swap_slots: [SwapSlot; PRESENT_SWAPCHAIN_SLOTS as usize],
+    next_slot: usize,
+    release_buf: [u8; size_of::<PresentRelease>()],
+    release_got: usize,
+
+    // Staging buffer when commit arrives before present.sock handshake completes
+    // or while all 3 swapchain slots are in flight.
+    staging_rgba: Vec<u8>,
+    staging_w: u32,
+    staging_h: u32,
+    staging_stride: usize,
+    has_staged_frame: bool,
+}
+
+impl WindowState {
+    fn new(client_id: ClientId, surface: wl_surface::WlSurface) -> Self {
+        Self {
+            client_id,
+            surface,
+            xdg_surface: None,
+            xdg_toplevel: None,
+            pending_buffer: None,
+            pending_callbacks: Vec::new(),
+            active_callbacks: Vec::new(),
+            token: 0,
+            title: String::new(),
+            initial_configure_sent: false,
+            created: false,
+            destroyed_sent: false,
+            width: 0,
+            height: 0,
+            present_fd: -1,
+            meta_buf: [0u8; size_of::<PresentMeta>()],
+            meta_got: 0,
+            pending_fds: Vec::new(),
+            present_ready: false,
+            meta: PresentMeta::default(),
+            present_map: ptr::null_mut(),
+            trailer: ptr::null_mut(),
+            swapchain_mode: false,
+            swapchain_fallback: false,
+            swap_slots: [SwapSlot::empty(), SwapSlot::empty(), SwapSlot::empty()],
+            next_slot: 0,
+            release_buf: [0u8; size_of::<PresentRelease>()],
+            release_got: 0,
+            staging_rgba: Vec::new(),
+            staging_w: 0,
+            staging_h: 0,
+            staging_stride: 0,
+            has_staged_frame: false,
+        }
+    }
+
+    fn close_present(&mut self) {
+        if self.present_fd >= 0 {
+            unsafe { libc::close(self.present_fd) };
+            self.present_fd = -1;
+        }
+        for fd in self.pending_fds.drain(..) {
+            if fd >= 0 {
+                unsafe { libc::close(fd) };
+            }
+        }
+        if !self.present_map.is_null() && self.meta.size > 0 {
+            unsafe { libc::munmap(self.present_map.cast(), self.meta.size as usize) };
+            self.present_map = ptr::null_mut();
+        }
+        for slot in &mut self.swap_slots {
+            slot.unmap();
+        }
+        self.trailer = ptr::null_mut();
+        self.present_ready = false;
+        self.swapchain_mode = false;
+        self.meta_got = 0;
+        self.release_got = 0;
+        self.next_slot = 0;
+    }
+
+    fn fire_active_callbacks(&mut self, time_ms: u32) {
+        for cb in self.active_callbacks.drain(..) {
+            cb.done(time_ms);
+        }
+    }
+
+    fn acquire_free_swap_slot(&mut self) -> Option<usize> {
+        let count = self.swap_slots.len();
+        for offset in 0..count {
+            let idx = (self.next_slot + offset) % count;
+            if !self.swap_slots[idx].map.is_null() && !self.swap_slots[idx].in_flight {
+                return Some(idx);
+            }
+        }
+        None
+    }
+
+    fn send_present_frame(&mut self, slot: usize) -> bool {
+        if self.present_fd < 0 {
+            return false;
+        }
+        let pkt = PresentFrame {
+            magic: PRESENT_FRAME_MAGIC,
+            slot: slot as u8,
+            flags: 0,
+        };
+        let bytes = as_bytes(&pkt);
+        let rc = unsafe {
+            libc::send(
+                self.present_fd,
+                bytes.as_ptr().cast(),
+                bytes.len(),
+                libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+            )
+        };
+        if rc == bytes.len() as isize {
+            self.swap_slots[slot].in_flight = true;
+            self.next_slot = (slot + 1) % self.swap_slots.len();
+            true
+        } else {
+            eprintln!("caracal-compositor: send PresentFrame failed (rc={rc})");
+            false
+        }
+    }
+
+    fn present_rgba_to_shm(&mut self, rgba: &[u8], src_stride: usize, src_w: u32, src_h: u32) {
+        if !self.present_ready {
+            return;
+        }
+        if self.swapchain_mode {
+            let Some(slot) = self.acquire_free_swap_slot() else {
+                // All 3 slots in flight; re-stage latest frame.
+                let dst_stride = (src_w as usize) * 4;
+                let needed = dst_stride * (src_h as usize);
+                if self.staging_rgba.len() < needed {
+                    self.staging_rgba.resize(needed, 0);
+                }
+                for y in 0..(src_h as usize) {
+                    let s = &rgba[y * src_stride..y * src_stride + dst_stride];
+                    let d = &mut self.staging_rgba[y * dst_stride..y * dst_stride + dst_stride];
+                    d.copy_from_slice(s);
+                }
+                self.staging_w = src_w;
+                self.staging_h = src_h;
+                self.staging_stride = dst_stride;
+                self.has_staged_frame = true;
+                return;
+            };
+            let copy_w = src_w.min(self.meta.width);
+            let copy_h = src_h.min(self.meta.height);
+            let dst_stride = self.meta.stride_bytes as usize;
+            let row_bytes = (copy_w as usize) * 4;
+            let dst_ptr = self.swap_slots[slot].map;
+            let dst_len = self.swap_slots[slot].size;
+            if dst_ptr.is_null() || dst_stride * (copy_h as usize) > dst_len {
+                return;
+            }
+            unsafe {
+                for y in 0..(copy_h as usize) {
+                    ptr::copy_nonoverlapping(
+                        rgba.as_ptr().add(y * src_stride),
+                        dst_ptr.add(y * dst_stride),
+                        row_bytes,
+                    );
+                }
+            }
+            let _ = self.send_present_frame(slot);
+            return;
+        }
+
+        if self.present_map.is_null() || self.trailer.is_null() {
+            return;
+        }
+        let copy_w = src_w.min(self.meta.width);
+        let copy_h = src_h.min(self.meta.height);
+        let dst_stride = self.meta.stride_bytes as usize;
+        let row_bytes = (copy_w as usize) * 4;
+
+        unsafe {
+            let _ = trailer_write_lock(self.trailer);
+            for y in 0..(copy_h as usize) {
+                let dst_ptr = self.present_map.add(y * dst_stride);
+                let src_ptr = rgba.as_ptr().add(y * src_stride);
+                ptr::copy_nonoverlapping(src_ptr, dst_ptr, row_bytes);
+            }
+            (*self.trailer).magic = MAGIC_TRLR;
+            (*self.trailer).content_width = copy_w;
+            (*self.trailer).content_height = copy_h;
+            let seq = core::sync::atomic::AtomicU32::from_ptr(ptr::addr_of_mut!(
+                (*self.trailer).compositor_seq
+            ));
+            seq.fetch_add(1, Ordering::Release);
+            trailer_write_unlock(self.trailer);
+        }
+
+        if self.present_fd >= 0 {
+            let ack = PRESENT_ACK;
+            unsafe {
+                let _ = libc::send(
+                    self.present_fd,
+                    (&ack as *const u8).cast(),
+                    1,
+                    libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+                );
+            }
+        }
+    }
+
+    fn stage_bgra_frame(
+        &mut self,
+        src: &[u8],
+        src_stride: usize,
+        w: u32,
+        h: u32,
+        force_opaque: bool,
+    ) {
+        let dst_stride = (w as usize) * 4;
+        let needed = dst_stride * (h as usize);
+        if self.staging_rgba.len() < needed {
+            self.staging_rgba.resize(needed, 0);
+        }
+        convert_bgra_to_rgba(
+            src,
+            src_stride,
+            &mut self.staging_rgba[..needed],
+            dst_stride,
+            w as usize,
+            h as usize,
+            force_opaque,
+        );
+        self.staging_w = w;
+        self.staging_h = h;
+        self.staging_stride = dst_stride;
+        self.has_staged_frame = true;
+    }
+
+    fn flush_staged_frame(&mut self) {
+        if self.has_staged_frame && !self.staging_rgba.is_empty() && self.present_ready {
+            let staged = std::mem::take(&mut self.staging_rgba);
+            let (sw, sh, ss) = (self.staging_w, self.staging_h, self.staging_stride);
+            self.has_staged_frame = false;
+            self.present_rgba_to_shm(&staged, ss, sw, sh);
+            // Retain allocation only if no newer frame was re-staged during flush.
+            if !self.has_staged_frame {
+                self.staging_rgba = staged;
+            }
+        }
+    }
+}
+
+impl Drop for WindowState {
+    fn drop(&mut self) {
+        self.close_present();
+    }
+}
+
+fn send_output_metrics(out: &wl_output::WlOutput, m: &CtrlDisplayMetrics, include_identity: bool) {
+    let w = m.width.max(1) as i32;
+    let h = m.height.max(1) as i32;
+    let dpi = if m.dpi > 0 { m.dpi as f64 } else { 96.0 };
+    let phys_w_mm = ((m.width as f64) * 25.4 / dpi).round().max(1.0) as i32;
+    let phys_h_mm = ((m.height as f64) * 25.4 / dpi).round().max(1.0) as i32;
+    let refresh_mhz = if m.refresh_mhz > 0 {
+        m.refresh_mhz as i32
+    } else {
+        60_000
+    };
+    let scale_factor = if m.scale_fixed16 > 0 {
+        ((m.scale_fixed16 as f64) / 65536.0).round().max(1.0) as i32
+    } else {
+        1
+    };
+
+    out.geometry(
+        0,
+        0,
+        phys_w_mm,
+        phys_h_mm,
+        wl_output::Subpixel::Unknown,
+        "Caracal".to_string(),
+        "Virtual Display".to_string(),
+        wl_output::Transform::Normal,
+    );
+    out.mode(
+        wl_output::Mode::Current | wl_output::Mode::Preferred,
+        w,
+        h,
+        refresh_mhz,
+    );
+    if out.version() >= 2 {
+        out.scale(scale_factor);
+    }
+    if include_identity && out.version() >= 4 {
+        out.name(format!("CARACAL-{}", m.display_id));
+        out.description("Caracal Virtual Display".to_string());
+    }
+    if out.version() >= 2 {
+        out.done();
+    }
+}
+
+pub struct CompState {
+    dh: DisplayHandle,
+    start: Instant,
+    host_dir: String,
+    use_swapchain: bool,
+    ctrl_fd: RawFd,
+    input_fd: RawFd,
+    ctrl_rx: Vec<u8>,
+    input_rx: Vec<u8>,
+    serial: u32,
+    next_win_id: u64,
+    next_token: u64,
+
+    display_metrics: CtrlDisplayMetrics,
+    outputs: Vec<wl_output::WlOutput>,
+
+    windows: HashMap<u64, WindowState>,
+    window_order: Vec<u64>,
+
+    keyboards: Vec<SeatKeyboard>,
+    pointers: Vec<SeatPointer>,
+    touches: Vec<SeatTouch>,
+    tap_timers: Vec<TapTimer>,
+
+    clipboard: ClipboardState,
+    ime: ImeState,
+    xwayland: XwaylandManager,
+
+    focused_win: Option<u64>,
+    input_ready_sent_for_focus: bool,
+    ptr_x: i32,
+    ptr_y: i32,
+
+    stop: bool,
+}
+
+impl CompState {
+    fn now_msec(&self) -> u32 {
+        self.start.elapsed().as_millis() as u32
+    }
+
+    fn next_serial(&mut self) -> u32 {
+        self.serial = self.serial.wrapping_add(1);
+        if self.serial == 0 {
+            self.serial = 1;
+        }
+        self.serial
+    }
+
+    fn send_ctrl_msg(&self, msg_type: u16, payload: &[u8]) {
+        if self.ctrl_fd < 0 {
+            return;
+        }
+        let hdr = MsgHdr {
+            magic: MAGIC_CTRL,
+            version: PROTO_VERSION,
+            msg_type,
+            payload_len: payload.len() as u32,
+            flags: 0,
+        };
+        if send_all_blocking(self.ctrl_fd, as_bytes(&hdr)).is_err() {
+            return;
+        }
+        if !payload.is_empty() {
+            let _ = send_all_blocking(self.ctrl_fd, payload);
+        }
+    }
+
+    fn send_input_ready(&self) {
+        if self.input_fd < 0 {
+            return;
+        }
+        let ready = INPUT_READY;
+        unsafe {
+            let _ = libc::send(
+                self.input_fd,
+                (&ready as *const u8).cast(),
+                1,
+                libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+            );
+        }
+    }
+
+    fn send_keymap_to(kb: &wl_keyboard::WlKeyboard) {
+        let path = c"/dev/null";
+        let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+        if fd < 0 {
+            return;
+        }
+        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+        kb.keymap(wl_keyboard::KeymapFormat::NoKeymap, owned.as_fd(), 0);
+    }
+
+    fn find_win_id_by_token(&self, token: u64) -> Option<u64> {
+        self.windows
+            .iter()
+            .find(|(_, w)| w.token == token)
+            .map(|(id, _)| *id)
+    }
+
+    fn send_window_create(&mut self, win_id: u64, w: u32, h: u32) {
+        let already = self.windows.get(&win_id).is_none_or(|win| win.created);
+        if already {
+            return;
+        }
+        let token = self.next_token;
+        self.next_token += 1;
+
+        let mut msg = CtrlWindowCreate {
+            window_token: token,
+            width: w,
+            height: h,
+            flags: 0,
+            reserved: 0,
+            title: [0u8; TITLE_MAX],
+        };
+        if let Some(win) = self.windows.get_mut(&win_id) {
+            win.token = token;
+            win.width = w;
+            win.height = h;
+            win.created = true;
+            let tb = truncate_utf8_bytes(&win.title, TITLE_MAX - 1);
+            msg.title[..tb.len()].copy_from_slice(tb);
+        }
+        self.send_ctrl_msg(CTRL_WINDOW_CREATE, as_bytes(&msg));
+        self.start_present_handshake(win_id, token);
+    }
+
+    fn start_present_handshake(&mut self, win_id: u64, token: u64) {
+        let Some(win) = self.windows.get(&win_id) else {
+            return;
+        };
+        if win.present_fd >= 0 {
+            return;
+        }
+        let want_swapchain = self.use_swapchain && !win.swapchain_fallback;
+        let Some(fd) = connect_unix_sock(&self.host_dir, "present.sock") else {
+            eprintln!("caracal-compositor: connect present.sock failed");
+            return;
+        };
+        let hello = PresentHello {
+            magic: MAGIC_META,
+            version: PROTO_VERSION,
+            flags: if want_swapchain {
+                PRESENT_HELLO_SWAPCHAIN
+            } else {
+                0
+            },
+            window_token: token,
+        };
+        if send_all_blocking(fd, as_bytes(&hello)).is_err() {
+            eprintln!("caracal-compositor: send present hello failed");
+            unsafe { libc::close(fd) };
+            return;
+        }
+        set_nonblock(fd);
+        if let Some(win) = self.windows.get_mut(&win_id) {
+            win.present_fd = fd;
+            win.meta_got = 0;
+            win.release_got = 0;
+        }
+    }
+
+    fn send_window_destroy(&mut self, win_id: u64) {
+        let token = match self.windows.get_mut(&win_id) {
+            Some(win) if win.created && !win.destroyed_sent => {
+                win.destroyed_sent = true;
+                win.token
+            }
+            _ => return,
+        };
+        let msg = CtrlWindowId {
+            window_token: token,
+        };
+        self.send_ctrl_msg(CTRL_WINDOW_DESTROY, as_bytes(&msg));
+    }
+
+    fn send_window_title(&self, win_id: u64) {
+        let Some(win) = self.windows.get(&win_id) else {
+            return;
+        };
+        if !win.created || win.destroyed_sent {
+            return;
+        }
+        let tb = truncate_utf8_bytes(&win.title, TITLE_MAX - 1);
+        let mut buf = [0u8; size_of::<u64>() + TITLE_MAX];
+        buf[..8].copy_from_slice(&win.token.to_le_bytes());
+        buf[8..8 + tb.len()].copy_from_slice(tb);
+        self.send_ctrl_msg(CTRL_WINDOW_TITLE, &buf[..8 + tb.len() + 1]);
+    }
+
+    fn cleanup_window(&mut self, win_id: u64) {
+        self.tap_timers.retain(|t| t.win_id != win_id);
+        self.send_window_destroy(win_id);
+        if self.focused_win == Some(win_id) {
+            self.focused_win = None;
+            self.input_ready_sent_for_focus = false;
+        }
+        self.window_order.retain(|&id| id != win_id);
+        if let Some(mut win) = self.windows.remove(&win_id) {
+            win.close_present();
+        }
+    }
+
+    fn send_toplevel_configure(&mut self, win_id: u64, w: i32, h: i32) {
+        let serial = self.next_serial();
+        let Some(win) = self.windows.get_mut(&win_id) else {
+            return;
+        };
+        let (Some(tl), Some(xs)) = (win.xdg_toplevel.as_ref(), win.xdg_surface.as_ref()) else {
+            return;
+        };
+        tl.configure(w, h, Vec::new());
+        xs.configure(serial);
+        win.initial_configure_sent = true;
+    }
+
+    fn set_focus(&mut self, target: Option<u64>) {
+        if self.focused_win == target && self.input_ready_sent_for_focus {
+            return;
+        }
+        let prev = self.focused_win;
+        let serial = self.next_serial();
+
+        let prev_ime = prev.and_then(|prev_id| {
+            if Some(prev_id) == target {
+                None
+            } else {
+                self.windows
+                    .get(&prev_id)
+                    .map(|p| (p.client_id.clone(), p.surface.clone()))
+            }
+        });
+        let next_ime = target.and_then(|win_id| {
+            self.windows
+                .get(&win_id)
+                .map(|w| (w.client_id.clone(), w.surface.clone()))
+        });
+
+        if let Some(prev_id) = prev {
+            if Some(prev_id) != target {
+                if let Some(pwin) = self.windows.get(&prev_id) {
+                    let cid = pwin.client_id.clone();
+                    let surf = pwin.surface.clone();
+                    for kb in &self.keyboards {
+                        if kb.client_id == cid {
+                            kb.resource.leave(serial, &surf);
+                        }
+                    }
+                    for ptr in &self.pointers {
+                        if ptr.client_id == cid {
+                            ptr.resource.leave(serial, &surf);
+                            if ptr.resource.version() >= 5 {
+                                ptr.resource.frame();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        self.focused_win = target;
+        self.input_ready_sent_for_focus = false;
+
+        if let Some(win_id) = target {
+            if let Some(win) = self.windows.get(&win_id) {
+                let cid = win.client_id.clone();
+                let surf = win.surface.clone();
+                for kb in &self.keyboards {
+                    if kb.client_id == cid {
+                        kb.resource.enter(serial, &surf, Vec::new());
+                    }
+                }
+                for ptr in &self.pointers {
+                    if ptr.client_id == cid {
+                        ptr.resource
+                            .enter(serial, &surf, self.ptr_x as f64, self.ptr_y as f64);
+                        if ptr.resource.version() >= 5 {
+                            ptr.resource.frame();
+                        }
+                    }
+                }
+                if let Some(sel) = self.clipboard.current_selection.as_ref() {
+                    for dev in &self.clipboard.devices {
+                        if dev.client_id == cid {
+                            ClipboardState::send_selection_to_device(&self.dh, &dev.resource, sel);
+                        }
+                    }
+                }
+                self.send_input_ready();
+                self.input_ready_sent_for_focus = true;
+            }
+        }
+
+        self.ime.on_focus_change(prev_ime, next_ime);
+    }
+
+    fn send_ptr_button_to_focus(
+        &mut self,
+        win_id: u64,
+        time_ms: u32,
+        button: u32,
+        state: wl_pointer::ButtonState,
+    ) {
+        let Some(cid) = self.windows.get(&win_id).map(|w| w.client_id.clone()) else {
+            return;
+        };
+        let serial = self.next_serial();
+        for ptr in &self.pointers {
+            if ptr.client_id == cid {
+                ptr.resource.button(serial, time_ms, button, state);
+                if ptr.resource.version() >= 5 {
+                    ptr.resource.frame();
+                }
+            }
+        }
+    }
+
+    fn process_tap_timers(&mut self) {
+        let now = Instant::now();
+        let mut expired = Vec::new();
+        let mut i = 0;
+        while i < self.tap_timers.len() {
+            if self.tap_timers[i].deadline <= now {
+                expired.push(self.tap_timers.swap_remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        let tms = self.now_msec();
+        for tt in expired {
+            self.send_ptr_button_to_focus(
+                tt.win_id,
+                tms,
+                tt.button,
+                wl_pointer::ButtonState::Released,
+            );
+        }
+    }
+
+    fn next_timeout_ms(&self) -> i32 {
+        let now = Instant::now();
+        let mut best = Duration::from_millis(100);
+        for tt in &self.tap_timers {
+            if tt.deadline <= now {
+                return 0;
+            }
+            let rem = tt.deadline - now;
+            if rem < best {
+                best = rem;
+            }
+        }
+        let mut ms = best.as_millis().min(i32::MAX as u128) as i32;
+        if let Some(clip_ms) = self.clipboard.next_timeout_ms() {
+            ms = ms.min(clip_ms);
+        }
+        ms
+    }
+
+    fn fallback_to_single_memfd(&mut self, win_id: u64) {
+        let token = {
+            let Some(win) = self.windows.get_mut(&win_id) else {
+                return;
+            };
+            if win.swapchain_fallback {
+                win.close_present();
+                return;
+            }
+            eprintln!(
+                "caracal-compositor: swapchain unavailable for token={}, falling back to single-MEMFD",
+                win.token
+            );
+            win.swapchain_fallback = true;
+            win.close_present();
+            win.token
+        };
+        if token != 0 {
+            self.start_present_handshake(win_id, token);
+        }
+    }
+
+    fn handle_present_readable(&mut self, win_id: u64, revents: i16) {
+        let now_ms = self.now_msec();
+        let want_fallback = self.use_swapchain;
+        let mut trigger_fallback = false;
+        let mut close_only = false;
+
+        {
+            let Some(win) = self.windows.get_mut(&win_id) else {
+                return;
+            };
+            if (revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+                if want_fallback && !win.swapchain_fallback && !win.present_ready {
+                    trigger_fallback = true;
+                } else {
+                    win.close_present();
+                    win.fire_active_callbacks(now_ms);
+                }
+            } else if win.present_ready && win.swapchain_mode {
+                loop {
+                    let n = unsafe {
+                        libc::recv(
+                            win.present_fd,
+                            win.release_buf[win.release_got..].as_mut_ptr().cast(),
+                            win.release_buf.len() - win.release_got,
+                            libc::MSG_DONTWAIT,
+                        )
+                    };
+                    if n == 0 {
+                        close_only = true;
+                        break;
+                    }
+                    if n < 0 {
+                        let e = last_errno();
+                        if e == libc::EINTR {
+                            continue;
+                        }
+                        if e != libc::EAGAIN && e != libc::EWOULDBLOCK {
+                            close_only = true;
+                        }
+                        break;
+                    }
+                    win.release_got += n as usize;
+                    if win.release_got == size_of::<PresentRelease>() {
+                        win.release_got = 0;
+                        let Some(rel) = from_bytes_copy::<PresentRelease>(&win.release_buf) else {
+                            trigger_fallback = true;
+                            break;
+                        };
+                        if rel.magic != PRESENT_RELEASE_MAGIC {
+                            eprintln!(
+                                "caracal-compositor: bad PresentRelease magic=0x{:02x}",
+                                rel.magic
+                            );
+                            trigger_fallback = true;
+                            break;
+                        }
+                        if (rel.flags & PRESENT_REL_UNUSABLE) != 0 {
+                            trigger_fallback = true;
+                            break;
+                        }
+                        let slot = rel.slot as usize;
+                        if slot < win.swap_slots.len() {
+                            win.swap_slots[slot].in_flight = false;
+                            win.flush_staged_frame();
+                        }
+                    }
+                }
+            } else if win.present_ready {
+                let mut discard = [0u8; 64];
+                let n = unsafe {
+                    libc::recv(
+                        win.present_fd,
+                        discard.as_mut_ptr().cast(),
+                        discard.len(),
+                        libc::MSG_DONTWAIT,
+                    )
+                };
+                if n == 0 {
+                    win.close_present();
+                } else if n < 0 {
+                    let e = last_errno();
+                    if e != libc::EAGAIN && e != libc::EWOULDBLOCK && e != libc::EINTR {
+                        win.close_present();
+                    }
+                }
+            } else {
+                let mut fds = [-1 as RawFd; 4];
+                match recv_with_fds(win.present_fd, &mut win.meta_buf[win.meta_got..], &mut fds) {
+                    Ok((n, fd_count)) => {
+                        for &fd in &fds[..fd_count] {
+                            if win.pending_fds.len() < PRESENT_SWAPCHAIN_SLOTS as usize {
+                                win.pending_fds.push(fd);
+                            } else if fd >= 0 {
+                                unsafe { libc::close(fd) };
+                            }
+                        }
+                        if n == 0 {
+                            if want_fallback && !win.swapchain_fallback {
+                                trigger_fallback = true;
+                            } else {
+                                win.close_present();
+                                win.fire_active_callbacks(now_ms);
+                            }
+                        } else {
+                            win.meta_got += n;
+                            if win.meta_got == size_of::<PresentMeta>() {
+                                let Some(meta) = from_bytes_copy::<PresentMeta>(&win.meta_buf)
+                                else {
+                                    win.close_present();
+                                    win.fire_active_callbacks(now_ms);
+                                    return;
+                                };
+                                let is_swapchain = (meta.format & PRESENT_FMT_SWAPCHAIN) != 0;
+                                if is_swapchain {
+                                    let fd_count = win.pending_fds.len() as u32;
+                                    if validate_present_meta(&meta, fd_count).is_err() {
+                                        eprintln!(
+                                            "caracal-compositor: invalid swapchain PresentMeta (token={} fd_count={fd_count})",
+                                            win.token
+                                        );
+                                        trigger_fallback = true;
+                                    } else {
+                                        let min_bytes = (meta.stride_bytes as usize)
+                                            .saturating_mul(meta.height as usize);
+                                        let slot_size = (meta.size as usize).max(min_bytes);
+                                        let mut mmap_ok = slot_size > 0;
+                                        for i in 0..(PRESENT_SWAPCHAIN_SLOTS as usize) {
+                                            let fd = win.pending_fds[i];
+                                            let mapped = if mmap_ok {
+                                                unsafe {
+                                                    libc::mmap(
+                                                        ptr::null_mut(),
+                                                        slot_size,
+                                                        libc::PROT_READ | libc::PROT_WRITE,
+                                                        libc::MAP_SHARED,
+                                                        fd,
+                                                        0,
+                                                    )
+                                                }
+                                            } else {
+                                                libc::MAP_FAILED
+                                            };
+                                            unsafe { libc::close(fd) };
+                                            win.pending_fds[i] = -1;
+                                            if mapped == libc::MAP_FAILED {
+                                                mmap_ok = false;
+                                            } else {
+                                                win.swap_slots[i] = SwapSlot {
+                                                    map: mapped.cast::<u8>(),
+                                                    size: slot_size,
+                                                    in_flight: false,
+                                                };
+                                            }
+                                        }
+                                        win.pending_fds.clear();
+                                        if !mmap_ok {
+                                            eprintln!(
+                                                "caracal-compositor: mmap swapchain slots failed"
+                                            );
+                                            trigger_fallback = true;
+                                        } else {
+                                            win.meta = meta;
+                                            win.swapchain_mode = true;
+                                            win.present_ready = true;
+                                            win.next_slot = 0;
+                                            win.release_got = 0;
+                                            win.flush_staged_frame();
+                                            win.fire_active_callbacks(now_ms);
+                                        }
+                                    }
+                                } else {
+                                    // Single-MEMFD (also handles host returning single-MEMFD when swapchain requested)
+                                    let memfd = if !win.pending_fds.is_empty() {
+                                        win.pending_fds.remove(0)
+                                    } else {
+                                        -1
+                                    };
+                                    for extra in win.pending_fds.drain(..) {
+                                        if extra >= 0 {
+                                            unsafe { libc::close(extra) };
+                                        }
+                                    }
+                                    let fd_count = if memfd >= 0 { 1 } else { 0 };
+                                    if validate_present_meta(&meta, fd_count).is_err() {
+                                        eprintln!(
+                                            "caracal-compositor: invalid present_meta (token={} fd_count={fd_count})",
+                                            win.token
+                                        );
+                                        if memfd >= 0 {
+                                            unsafe { libc::close(memfd) };
+                                        }
+                                        win.close_present();
+                                        win.fire_active_callbacks(now_ms);
+                                        return;
+                                    }
+                                    let mapped = unsafe {
+                                        libc::mmap(
+                                            ptr::null_mut(),
+                                            meta.size as usize,
+                                            libc::PROT_READ | libc::PROT_WRITE,
+                                            libc::MAP_SHARED,
+                                            memfd,
+                                            0,
+                                        )
+                                    };
+                                    unsafe { libc::close(memfd) };
+                                    if mapped == libc::MAP_FAILED {
+                                        eprintln!("caracal-compositor: mmap present memfd failed");
+                                        win.close_present();
+                                        win.fire_active_callbacks(now_ms);
+                                        return;
+                                    }
+                                    let map_ptr = mapped.cast::<u8>();
+                                    let tr_off = trailer_offset(meta.stride_bytes, meta.height);
+                                    win.meta = meta;
+                                    win.present_map = map_ptr;
+                                    win.trailer =
+                                        unsafe { map_ptr.add(tr_off).cast::<PresentTrailer>() };
+                                    win.swapchain_mode = false;
+                                    win.present_ready = true;
+                                    win.flush_staged_frame();
+                                    win.fire_active_callbacks(now_ms);
+                                }
+                            }
+                        }
+                    }
+                    Err(e)
+                        if e == -libc::EAGAIN || e == -libc::EWOULDBLOCK || e == -libc::EINTR => {}
+                    Err(_) => {
+                        if want_fallback && !win.swapchain_fallback {
+                            trigger_fallback = true;
+                        } else {
+                            win.close_present();
+                            win.fire_active_callbacks(now_ms);
+                        }
+                    }
+                }
+            }
+        }
+
+        if trigger_fallback {
+            self.fallback_to_single_memfd(win_id);
+        } else if close_only {
+            if let Some(win) = self.windows.get_mut(&win_id) {
+                win.close_present();
+                win.fire_active_callbacks(now_ms);
+            }
+        }
+    }
+
+    fn handle_clipboard_read_readable(&mut self, fd: RawFd) {
+        let Some(pos) = self.clipboard.pending_reads.iter().position(|r| r.fd == fd) else {
+            return;
+        };
+        let mut finalize = false;
+        let max_total = CTRL_MAX_CLIP_BYTES as usize;
+        let hdr_len = size_of::<caracal_proto::CtrlClipboardHdr>();
+        {
+            let entry = &mut self.clipboard.pending_reads[pos];
+            let max_data = max_total
+                .saturating_sub(hdr_len)
+                .saturating_sub(entry.mime.len());
+            let mut tmp = [0u8; 4096];
+            loop {
+                if entry.buf.len() >= max_data {
+                    finalize = true;
+                    break;
+                }
+                let want = tmp.len().min(max_data - entry.buf.len());
+                let n = unsafe { libc::read(entry.fd, tmp.as_mut_ptr().cast(), want) };
+                if n == 0 {
+                    finalize = true;
+                    break;
+                }
+                if n < 0 {
+                    let e = last_errno();
+                    if e == libc::EINTR {
+                        continue;
+                    }
+                    if e == libc::EAGAIN || e == libc::EWOULDBLOCK {
+                        break;
+                    }
+                    finalize = true;
+                    break;
+                }
+                entry.buf.extend_from_slice(&tmp[..n as usize]);
+            }
+        }
+        if finalize {
+            let mut entry = self.clipboard.pending_reads.swap_remove(pos);
+            let mime = std::mem::take(&mut entry.mime);
+            let data = std::mem::take(&mut entry.buf);
+            let serial = entry.serial;
+            let payload = ClipboardState::encode_ctrl_clipboard(&mime, &data, serial);
+            self.clipboard.current_selection = Some(clipboard::ClipboardSelection { mime, data });
+            self.send_ctrl_msg(CTRL_CLIPBOARD_SET, &payload);
+        }
+    }
+
+    fn handle_ctrl_readable(&mut self, revents: i16) {
+        if (revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+            self.stop = true;
+            return;
+        }
+        let mut tmp = [0u8; 4096];
+        let n = unsafe {
+            libc::recv(
+                self.ctrl_fd,
+                tmp.as_mut_ptr().cast(),
+                tmp.len(),
+                libc::MSG_DONTWAIT,
+            )
+        };
+        if n == 0 {
+            self.stop = true;
+            return;
+        }
+        if n < 0 {
+            let e = last_errno();
+            if e == libc::EAGAIN || e == libc::EWOULDBLOCK || e == libc::EINTR {
+                return;
+            }
+            self.stop = true;
+            return;
+        }
+        if self.ctrl_rx.len() + (n as usize) > RX_BUF_CAP {
+            self.stop = true;
+            return;
+        }
+        self.ctrl_rx.extend_from_slice(&tmp[..n as usize]);
+
+        let mut off = 0usize;
+        while self.ctrl_rx.len() - off >= size_of::<MsgHdr>() {
+            let hdr = from_bytes_copy::<MsgHdr>(&self.ctrl_rx[off..]).unwrap();
+            if validate_hdr(&hdr, MAGIC_CTRL, CTRL_MAX_CLIP_BYTES).is_err() {
+                eprintln!("caracal-compositor: invalid ctrl header");
+                self.stop = true;
+                return;
+            }
+            let total = size_of::<MsgHdr>() + hdr.payload_len as usize;
+            if self.ctrl_rx.len() - off < total {
+                break;
+            }
+            let payload = self.ctrl_rx[off + size_of::<MsgHdr>()..off + total].to_vec();
+            self.handle_ctrl_msg(hdr.msg_type, &payload);
+            off += total;
+        }
+        if off > 0 {
+            self.ctrl_rx.drain(..off);
+        }
+    }
+
+    fn handle_ctrl_msg(&mut self, msg_type: u16, payload: &[u8]) {
+        match msg_type {
+            CTRL_WINDOW_RESIZE => {
+                if let Some(r) = from_bytes_copy::<CtrlWindowResize>(payload) {
+                    if let Some(win_id) = self.find_win_id_by_token(r.window_token) {
+                        self.send_toplevel_configure(win_id, r.width as i32, r.height as i32);
+                    }
+                }
+            }
+            CTRL_WINDOW_ACTIVATE => {
+                if let Some(wid) = from_bytes_copy::<CtrlWindowId>(payload) {
+                    if let Some(win_id) = self.find_win_id_by_token(wid.window_token) {
+                        self.set_focus(Some(win_id));
+                    }
+                }
+            }
+            CTRL_DISPLAY_METRICS => {
+                if payload.len() == size_of::<CtrlDisplayMetrics>() {
+                    if let Some(m) = from_bytes_copy::<CtrlDisplayMetrics>(payload) {
+                        if m.width > 0 && m.height > 0 {
+                            self.display_metrics = m;
+                            for out in &self.outputs {
+                                send_output_metrics(out, &self.display_metrics, false);
+                            }
+                        }
+                    }
+                }
+            }
+            CTRL_CLIPBOARD_SET => {
+                if let Some(sel) = ClipboardState::parse_ctrl_clipboard(payload) {
+                    let focused_cid = self
+                        .focused_win
+                        .and_then(|wid| self.windows.get(&wid))
+                        .map(|w| w.client_id.clone());
+                    for dev in &self.clipboard.devices {
+                        let should_send =
+                            focused_cid.as_ref().is_none_or(|cid| &dev.client_id == cid);
+                        if should_send {
+                            ClipboardState::send_selection_to_device(&self.dh, &dev.resource, &sel);
+                        }
+                    }
+                    self.clipboard.current_selection = Some(sel);
+                }
+            }
+            CTRL_IME_COMMIT => {
+                if let Some(text) = ImeState::parse_ctrl_ime_commit(payload) {
+                    self.ime.forward_commit_string(&text);
+                    self.xwayland.forward_ime_commit(&text);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn close_input(&mut self) {
+        if self.input_fd >= 0 {
+            unsafe { libc::close(self.input_fd) };
+            self.input_fd = -1;
+        }
+    }
+
+    fn handle_input_readable(&mut self, revents: i16) {
+        if (revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+            self.close_input();
+            return;
+        }
+        let mut tmp = [0u8; 4096];
+        let n = unsafe {
+            libc::recv(
+                self.input_fd,
+                tmp.as_mut_ptr().cast(),
+                tmp.len(),
+                libc::MSG_DONTWAIT,
+            )
+        };
+        if n == 0 {
+            self.close_input();
+            return;
+        }
+        if n < 0 {
+            let e = last_errno();
+            if e == libc::EAGAIN || e == libc::EWOULDBLOCK || e == libc::EINTR {
+                return;
+            }
+            self.close_input();
+            return;
+        }
+        if self.input_rx.len() + (n as usize) <= RX_BUF_CAP {
+            self.input_rx.extend_from_slice(&tmp[..n as usize]);
+        }
+
+        let mut off = 0usize;
+        while self.input_rx.len() - off >= size_of::<InputMsg>() {
+            let msg = from_bytes_copy::<InputMsg>(&self.input_rx[off..]).unwrap();
+            self.dispatch_input_msg(&msg);
+            off += size_of::<InputMsg>();
+        }
+        if off > 0 {
+            self.input_rx.drain(..off);
+        }
+    }
+
+    fn dispatch_input_msg(&mut self, msg: &InputMsg) {
+        if msg.magic != MAGIC_INPUT || msg.version != PROTO_VERSION {
+            return;
+        }
+        let mut win_id = self.focused_win;
+        if win_id.is_none() {
+            if let Some(&first) = self.window_order.first() {
+                self.set_focus(Some(first));
+                win_id = Some(first);
+            }
+        }
+        let Some(win_id) = win_id else {
+            return;
+        };
+        let Some((cid, surf)) = self
+            .windows
+            .get(&win_id)
+            .map(|w| (w.client_id.clone(), w.surface.clone()))
+        else {
+            return;
+        };
+
+        let tms = if msg.time_ms != 0 {
+            msg.time_ms
+        } else {
+            self.now_msec()
+        };
+
+        match msg.input_type {
+            INPUT_KEY => {
+                let state = if msg.value_x != 0 {
+                    wl_keyboard::KeyState::Pressed
+                } else {
+                    wl_keyboard::KeyState::Released
+                };
+                let serial = self.next_serial();
+                for kb in &self.keyboards {
+                    if kb.client_id == cid {
+                        kb.resource.key(serial, tms, msg.code, state);
+                    }
+                }
+            }
+            INPUT_PTR_MOTION => {
+                self.ptr_x = msg.value_x;
+                self.ptr_y = msg.value_y;
+                for ptr in &self.pointers {
+                    if ptr.client_id == cid {
+                        ptr.resource
+                            .motion(tms, msg.value_x as f64, msg.value_y as f64);
+                        if ptr.resource.version() >= 5 {
+                            ptr.resource.frame();
+                        }
+                    }
+                }
+            }
+            INPUT_PTR_BUTTON => {
+                let is_tap = (msg.code & INPUT_BTN_TAP) != 0;
+                let btn = msg.code & !INPUT_BTN_TAP;
+                let state = if msg.value_x != 0 {
+                    wl_pointer::ButtonState::Pressed
+                } else {
+                    wl_pointer::ButtonState::Released
+                };
+                self.send_ptr_button_to_focus(win_id, tms, btn, state);
+                if is_tap && state == wl_pointer::ButtonState::Pressed {
+                    self.tap_timers.push(TapTimer {
+                        deadline: Instant::now() + Duration::from_millis(TAP_RELEASE_MS),
+                        win_id,
+                        button: btn,
+                    });
+                }
+            }
+            INPUT_PTR_AXIS => {
+                let defer = (msg.flags & INPUT_AXIS_DEFER_FRAME) != 0;
+                for ptr in &self.pointers {
+                    if ptr.client_id == cid {
+                        if msg.value_y != 0 {
+                            ptr.resource.axis(
+                                tms,
+                                wl_pointer::Axis::VerticalScroll,
+                                msg.value_y as f64,
+                            );
+                        }
+                        if msg.value_x != 0 {
+                            ptr.resource.axis(
+                                tms,
+                                wl_pointer::Axis::HorizontalScroll,
+                                msg.value_x as f64,
+                            );
+                        }
+                        if !defer && ptr.resource.version() >= 5 {
+                            ptr.resource.frame();
+                        }
+                    }
+                }
+            }
+            INPUT_TOUCH_DOWN => {
+                let serial = self.next_serial();
+                for t in &self.touches {
+                    if t.client_id == cid {
+                        t.resource.down(
+                            serial,
+                            tms,
+                            &surf,
+                            msg.code as i32,
+                            msg.value_x as f64,
+                            msg.value_y as f64,
+                        );
+                    }
+                }
+            }
+            INPUT_TOUCH_UP => {
+                let serial = self.next_serial();
+                for t in &self.touches {
+                    if t.client_id == cid {
+                        t.resource.up(serial, tms, msg.code as i32);
+                    }
+                }
+            }
+            INPUT_TOUCH_MOTION => {
+                for t in &self.touches {
+                    if t.client_id == cid {
+                        t.resource.motion(
+                            tms,
+                            msg.code as i32,
+                            msg.value_x as f64,
+                            msg.value_y as f64,
+                        );
+                    }
+                }
+            }
+            INPUT_TOUCH_CANCEL => {
+                for t in &self.touches {
+                    if t.client_id == cid {
+                        t.resource.cancel();
+                    }
+                }
+            }
+            INPUT_TOUCH_FRAME => {
+                for t in &self.touches {
+                    if t.client_id == cid {
+                        t.resource.frame();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+// ---- wl_compositor / wl_surface / wl_region / wl_callback ----
+impl GlobalDispatch<wl_compositor::WlCompositor, ()> for CompState {
+    fn bind(
+        _state: &mut Self,
+        _dh: &DisplayHandle,
+        _client: &Client,
+        resource: New<wl_compositor::WlCompositor>,
+        _global_data: &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        data_init.init(resource, ());
+    }
+}
+
+impl Dispatch<wl_compositor::WlCompositor, ()> for CompState {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        _resource: &wl_compositor::WlCompositor,
+        request: wl_compositor::Request,
+        _data: &(),
+        _dh: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            wl_compositor::Request::CreateSurface { id } => {
+                let win_id = state.next_win_id;
+                state.next_win_id += 1;
+                let surf = data_init.init(id, win_id);
+                let win = WindowState::new(client.id(), surf);
+                state.windows.insert(win_id, win);
+                state.window_order.push(win_id);
+            }
+            wl_compositor::Request::CreateRegion { id } => {
+                data_init.init(id, ());
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_region::WlRegion, ()> for CompState {
+    fn request(
+        _state: &mut Self,
+        _client: &Client,
+        _resource: &wl_region::WlRegion,
+        _request: wl_region::Request,
+        _data: &(),
+        _dh: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, ()> for CompState {
+    fn request(
+        _state: &mut Self,
+        _client: &Client,
+        _resource: &wl_callback::WlCallback,
+        _request: wl_callback::Request,
+        _data: &(),
+        _dh: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wl_surface::WlSurface, u64> for CompState {
+    fn request(
+        state: &mut Self,
+        _client: &Client,
+        _resource: &wl_surface::WlSurface,
+        request: wl_surface::Request,
+        &win_id: &u64,
+        _dh: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            wl_surface::Request::Attach { buffer, .. } => {
+                if let Some(win) = state.windows.get_mut(&win_id) {
+                    win.pending_buffer = Some(buffer);
+                }
+            }
+            wl_surface::Request::Frame { callback } => {
+                let cb = data_init.init(callback, ());
+                if let Some(win) = state.windows.get_mut(&win_id) {
+                    win.pending_callbacks.push(cb);
+                } else {
+                    cb.done(state.now_msec());
+                }
+            }
+            wl_surface::Request::Commit => {
+                let now_ms = state.now_msec();
+                let (pending_buf, should_send_init_cfg, should_fire_empty) = {
+                    let Some(win) = state.windows.get_mut(&win_id) else {
+                        return;
+                    };
+                    let mut p = std::mem::take(&mut win.pending_callbacks);
+                    win.active_callbacks.append(&mut p);
+                    let pb = win.pending_buffer.take();
+                    match pb {
+                        None => (
+                            None,
+                            !win.initial_configure_sent && win.xdg_toplevel.is_some(),
+                            win.present_ready,
+                        ),
+                        Some(b) => (Some(b), false, false),
+                    }
+                };
+
+                if pending_buf.is_none() {
+                    if should_send_init_cfg {
+                        state.send_toplevel_configure(win_id, 0, 0);
+                    }
+                    if should_fire_empty {
+                        if let Some(win) = state.windows.get_mut(&win_id) {
+                            win.fire_active_callbacks(now_ms);
+                        }
+                    }
+                    return;
+                }
+
+                let Some(buffer) = pending_buf.unwrap() else {
+                    if let Some(win) = state.windows.get_mut(&win_id) {
+                        win.fire_active_callbacks(now_ms);
+                    }
+                    return;
+                };
+
+                let Some(shm_data) = buffer.data::<Arc<ShmBufferData>>().cloned() else {
+                    buffer.release();
+                    if let Some(win) = state.windows.get_mut(&win_id) {
+                        win.fire_active_callbacks(now_ms);
+                    }
+                    return;
+                };
+
+                let w = shm_data.width;
+                let h = shm_data.height;
+                let need_create = state
+                    .windows
+                    .get(&win_id)
+                    .is_some_and(|win| !win.created && win.xdg_toplevel.is_some());
+                if need_create {
+                    state.send_window_create(win_id, w, h);
+                }
+
+                let mut should_set_focus = false;
+                if let Some(win) = state.windows.get_mut(&win_id) {
+                    let pool_guard = shm_data.pool.lock().unwrap();
+                    let min_end = shm_data
+                        .offset
+                        .saturating_add(shm_data.stride.saturating_mul(h as usize - 1))
+                        .saturating_add((w as usize) * 4);
+                    if min_end <= pool_guard.len {
+                        let src_slice = unsafe {
+                            std::slice::from_raw_parts(
+                                pool_guard.map.add(shm_data.offset),
+                                pool_guard.len - shm_data.offset,
+                            )
+                        };
+                        if win.present_ready
+                            && !win.swapchain_mode
+                            && !win.present_map.is_null()
+                            && !win.trailer.is_null()
+                        {
+                            let copy_w = w.min(win.meta.width);
+                            let copy_h = h.min(win.meta.height);
+                            let dst_stride = win.meta.stride_bytes as usize;
+                            let dst_len = dst_stride * (win.meta.height as usize);
+                            unsafe {
+                                let _ = trailer_write_lock(win.trailer);
+                                let dst_slice =
+                                    std::slice::from_raw_parts_mut(win.present_map, dst_len);
+                                convert_bgra_to_rgba(
+                                    src_slice,
+                                    shm_data.stride,
+                                    dst_slice,
+                                    dst_stride,
+                                    copy_w as usize,
+                                    copy_h as usize,
+                                    shm_data.force_opaque,
+                                );
+                                (*win.trailer).magic = MAGIC_TRLR;
+                                (*win.trailer).content_width = copy_w;
+                                (*win.trailer).content_height = copy_h;
+                                let seq = core::sync::atomic::AtomicU32::from_ptr(
+                                    ptr::addr_of_mut!((*win.trailer).compositor_seq),
+                                );
+                                seq.fetch_add(1, Ordering::Release);
+                                trailer_write_unlock(win.trailer);
+
+                                if win.present_fd >= 0 {
+                                    let ack = PRESENT_ACK;
+                                    let _ = libc::send(
+                                        win.present_fd,
+                                        (&ack as *const u8).cast(),
+                                        1,
+                                        libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+                                    );
+                                }
+                            }
+                            buffer.release();
+                            win.fire_active_callbacks(now_ms);
+                        } else if win.present_ready && win.swapchain_mode {
+                            if let Some(slot) = win.acquire_free_swap_slot() {
+                                let copy_w = w.min(win.meta.width);
+                                let copy_h = h.min(win.meta.height);
+                                let dst_stride = win.meta.stride_bytes as usize;
+                                let dst_len = win.swap_slots[slot].size;
+                                let dst_ptr = win.swap_slots[slot].map;
+                                if !dst_ptr.is_null() && dst_stride * (copy_h as usize) <= dst_len {
+                                    let dst_slice =
+                                        unsafe { std::slice::from_raw_parts_mut(dst_ptr, dst_len) };
+                                    convert_bgra_to_rgba(
+                                        src_slice,
+                                        shm_data.stride,
+                                        dst_slice,
+                                        dst_stride,
+                                        copy_w as usize,
+                                        copy_h as usize,
+                                        shm_data.force_opaque,
+                                    );
+                                    let _ = win.send_present_frame(slot);
+                                }
+                            } else {
+                                win.stage_bgra_frame(
+                                    src_slice,
+                                    shm_data.stride,
+                                    w,
+                                    h,
+                                    shm_data.force_opaque,
+                                );
+                            }
+                            buffer.release();
+                            win.fire_active_callbacks(now_ms);
+                        } else {
+                            win.stage_bgra_frame(
+                                src_slice,
+                                shm_data.stride,
+                                w,
+                                h,
+                                shm_data.force_opaque,
+                            );
+                            buffer.release();
+                            if win.present_fd < 0 {
+                                win.fire_active_callbacks(now_ms);
+                            }
+                        }
+                        should_set_focus = true;
+                    } else {
+                        buffer.release();
+                        win.fire_active_callbacks(now_ms);
+                    }
+                    drop(pool_guard);
+                    win.width = w;
+                    win.height = h;
+                }
+
+                if should_set_focus && state.focused_win.is_none() {
+                    state.set_focus(Some(win_id));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn destroyed(
+        state: &mut Self,
+        _client: ClientId,
+        _resource: &wl_surface::WlSurface,
+        &win_id: &u64,
+    ) {
+        state.cleanup_window(win_id);
+    }
+}
+
+// ---- wl_shm / wl_shm_pool / wl_buffer ----
+impl GlobalDispatch<wl_shm::WlShm, ()> for CompState {
+    fn bind(
+        _state: &mut Self,
+        _dh: &DisplayHandle,
+        _client: &Client,
+        resource: New<wl_shm::WlShm>,
+        _global_data: &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        let shm = data_init.init(resource, ());
+        shm.format(wl_shm::Format::Argb8888);
+        shm.format(wl_shm::Format::Xrgb8888);
+    }
+}
+
+impl Dispatch<wl_shm::WlShm, ()> for CompState {
+    fn request(
+        _state: &mut Self,
+        _client: &Client,
+        shm: &wl_shm::WlShm,
+        request: wl_shm::Request,
+        _data: &(),
+        _dh: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        if let wl_shm::Request::CreatePool { id, fd, size } = request {
+            match ShmPoolData::new(fd, size) {
+                Ok(pool) => {
+                    data_init.init(id, Arc::new(Mutex::new(pool)));
+                }
+                Err(()) => {
+                    shm.post_error(wl_shm::Error::InvalidFd, "invalid shm pool fd or size");
+                }
+            }
+        }
+    }
+}
+
+impl Dispatch<wl_shm_pool::WlShmPool, Arc<Mutex<ShmPoolData>>> for CompState {
+    fn request(
+        _state: &mut Self,
+        _client: &Client,
+        pool_res: &wl_shm_pool::WlShmPool,
+        request: wl_shm_pool::Request,
+        pool_arc: &Arc<Mutex<ShmPoolData>>,
+        _dh: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            wl_shm_pool::Request::CreateBuffer {
+                id,
+                offset,
+                width,
+                height,
+                stride,
+                format,
+            } => {
+                let fmt = match format {
+                    WEnum::Value(f @ (wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888)) => f,
+                    _ => {
+                        pool_res
+                            .post_error(wl_shm::Error::InvalidFormat, "unsupported wl_shm format");
+                        return;
+                    }
+                };
+                if width <= 0 || height <= 0 || offset < 0 || stride < width * 4 {
+                    pool_res.post_error(wl_shm::Error::InvalidStride, "invalid buffer geometry");
+                    return;
+                }
+                let off_u = offset as usize;
+                let w_u = width as usize;
+                let h_u = height as usize;
+                let s_u = stride as usize;
+                let min_end = s_u
+                    .checked_mul(h_u - 1)
+                    .and_then(|v| v.checked_add(w_u.checked_mul(4)?))
+                    .and_then(|v| v.checked_add(off_u));
+                let pool_len = pool_arc.lock().unwrap().len;
+                let Some(end) = min_end else {
+                    pool_res.post_error(wl_shm::Error::InvalidStride, "buffer size overflow");
+                    return;
+                };
+                if end > pool_len {
+                    pool_res
+                        .post_error(wl_shm::Error::InvalidStride, "buffer exceeds shm pool size");
+                    return;
+                }
+                let buf_data = Arc::new(ShmBufferData {
+                    pool: Arc::clone(pool_arc),
+                    offset: off_u,
+                    width: width as u32,
+                    height: height as u32,
+                    stride: s_u,
+                    force_opaque: fmt == wl_shm::Format::Xrgb8888,
+                });
+                data_init.init(id, buf_data);
+            }
+            wl_shm_pool::Request::Resize { size } => {
+                if pool_arc.lock().unwrap().resize(size).is_err() {
+                    pool_res.post_error(wl_shm::Error::InvalidFd, "invalid shm pool resize");
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_buffer::WlBuffer, Arc<ShmBufferData>> for CompState {
+    fn request(
+        _state: &mut Self,
+        _client: &Client,
+        _resource: &wl_buffer::WlBuffer,
+        _request: wl_buffer::Request,
+        _data: &Arc<ShmBufferData>,
+        _dh: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+    }
+}
+
+// ---- xdg_wm_base / xdg_positioner / xdg_surface / xdg_toplevel ----
+impl GlobalDispatch<xdg_wm_base::XdgWmBase, ()> for CompState {
+    fn bind(
+        _state: &mut Self,
+        _dh: &DisplayHandle,
+        _client: &Client,
+        resource: New<xdg_wm_base::XdgWmBase>,
+        _global_data: &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        data_init.init(resource, ());
+    }
+}
+
+impl Dispatch<xdg_wm_base::XdgWmBase, ()> for CompState {
+    fn request(
+        state: &mut Self,
+        _client: &Client,
+        _resource: &xdg_wm_base::XdgWmBase,
+        request: xdg_wm_base::Request,
+        _data: &(),
+        _dh: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            xdg_wm_base::Request::CreatePositioner { id } => {
+                data_init.init(id, ());
+            }
+            xdg_wm_base::Request::GetXdgSurface { id, surface } => {
+                let win_id = surface.data::<u64>().copied().unwrap_or(0);
+                let xs = data_init.init(id, win_id);
+                if let Some(win) = state.windows.get_mut(&win_id) {
+                    win.xdg_surface = Some(xs);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<xdg_positioner::XdgPositioner, ()> for CompState {
+    fn request(
+        _state: &mut Self,
+        _client: &Client,
+        _resource: &xdg_positioner::XdgPositioner,
+        _request: xdg_positioner::Request,
+        _data: &(),
+        _dh: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+    }
+}
+
+impl Dispatch<xdg_surface::XdgSurface, u64> for CompState {
+    fn request(
+        state: &mut Self,
+        _client: &Client,
+        _resource: &xdg_surface::XdgSurface,
+        request: xdg_surface::Request,
+        &win_id: &u64,
+        _dh: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        if let xdg_surface::Request::GetToplevel { id } = request {
+            let tl = data_init.init(id, win_id);
+            if let Some(win) = state.windows.get_mut(&win_id) {
+                win.xdg_toplevel = Some(tl);
+            }
+        }
+    }
+
+    fn destroyed(
+        state: &mut Self,
+        _client: ClientId,
+        _resource: &xdg_surface::XdgSurface,
+        &win_id: &u64,
+    ) {
+        if let Some(win) = state.windows.get_mut(&win_id) {
+            win.xdg_surface = None;
+        }
+    }
+}
+
+impl Dispatch<xdg_toplevel::XdgToplevel, u64> for CompState {
+    fn request(
+        state: &mut Self,
+        _client: &Client,
+        _resource: &xdg_toplevel::XdgToplevel,
+        request: xdg_toplevel::Request,
+        &win_id: &u64,
+        _dh: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+        if let xdg_toplevel::Request::SetTitle { title } = request {
+            if let Some(win) = state.windows.get_mut(&win_id) {
+                win.title = title;
+            }
+            state.send_window_title(win_id);
+        }
+    }
+
+    fn destroyed(
+        state: &mut Self,
+        _client: ClientId,
+        _resource: &xdg_toplevel::XdgToplevel,
+        &win_id: &u64,
+    ) {
+        if let Some(win) = state.windows.get_mut(&win_id) {
+            win.xdg_toplevel = None;
+            win.close_present();
+        }
+        state.send_window_destroy(win_id);
+    }
+}
+
+// ---- wl_seat / wl_keyboard / wl_pointer / wl_touch ----
+impl GlobalDispatch<wl_seat::WlSeat, ()> for CompState {
+    fn bind(
+        _state: &mut Self,
+        _dh: &DisplayHandle,
+        _client: &Client,
+        resource: New<wl_seat::WlSeat>,
+        _global_data: &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        let seat = data_init.init(resource, ());
+        seat.capabilities(
+            wl_seat::Capability::Pointer
+                | wl_seat::Capability::Keyboard
+                | wl_seat::Capability::Touch,
+        );
+        if seat.version() >= 2 {
+            seat.name("seat0".to_string());
+        }
+    }
+}
+
+impl Dispatch<wl_seat::WlSeat, ()> for CompState {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        _resource: &wl_seat::WlSeat,
+        request: wl_seat::Request,
+        _data: &(),
+        _dh: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        let cid = client.id();
+        match request {
+            wl_seat::Request::GetPointer { id } => {
+                let pr = data_init.init(id, ());
+                let focus_surf = state.focused_win.and_then(|wid| {
+                    state
+                        .windows
+                        .get(&wid)
+                        .filter(|w| w.client_id == cid)
+                        .map(|w| w.surface.clone())
+                });
+                if let Some(surf) = focus_surf {
+                    let serial = state.next_serial();
+                    pr.enter(serial, &surf, state.ptr_x as f64, state.ptr_y as f64);
+                    if pr.version() >= 5 {
+                        pr.frame();
+                    }
+                }
+                state.pointers.push(SeatPointer {
+                    obj_id: pr.id(),
+                    client_id: cid,
+                    resource: pr,
+                });
+            }
+            wl_seat::Request::GetKeyboard { id } => {
+                let kr = data_init.init(id, ());
+                Self::send_keymap_to(&kr);
+                let focus_surf = state.focused_win.and_then(|wid| {
+                    state
+                        .windows
+                        .get(&wid)
+                        .filter(|w| w.client_id == cid)
+                        .map(|w| w.surface.clone())
+                });
+                if let Some(surf) = focus_surf {
+                    let serial = state.next_serial();
+                    kr.enter(serial, &surf, Vec::new());
+                }
+                state.keyboards.push(SeatKeyboard {
+                    obj_id: kr.id(),
+                    client_id: cid,
+                    resource: kr,
+                });
+            }
+            wl_seat::Request::GetTouch { id } => {
+                let tr = data_init.init(id, ());
+                state.touches.push(SeatTouch {
+                    obj_id: tr.id(),
+                    client_id: cid,
+                    resource: tr,
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for CompState {
+    fn request(
+        _state: &mut Self,
+        _client: &Client,
+        _resource: &wl_keyboard::WlKeyboard,
+        _request: wl_keyboard::Request,
+        _data: &(),
+        _dh: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+    }
+
+    fn destroyed(
+        state: &mut Self,
+        _client: ClientId,
+        resource: &wl_keyboard::WlKeyboard,
+        _data: &(),
+    ) {
+        let oid = resource.id();
+        state.keyboards.retain(|k| k.obj_id != oid);
+    }
+}
+
+impl Dispatch<wl_pointer::WlPointer, ()> for CompState {
+    fn request(
+        _state: &mut Self,
+        _client: &Client,
+        _resource: &wl_pointer::WlPointer,
+        _request: wl_pointer::Request,
+        _data: &(),
+        _dh: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+    }
+
+    fn destroyed(
+        state: &mut Self,
+        _client: ClientId,
+        resource: &wl_pointer::WlPointer,
+        _data: &(),
+    ) {
+        let oid = resource.id();
+        state.pointers.retain(|p| p.obj_id != oid);
+    }
+}
+
+impl Dispatch<wl_touch::WlTouch, ()> for CompState {
+    fn request(
+        _state: &mut Self,
+        _client: &Client,
+        _resource: &wl_touch::WlTouch,
+        _request: wl_touch::Request,
+        _data: &(),
+        _dh: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+    }
+
+    fn destroyed(state: &mut Self, _client: ClientId, resource: &wl_touch::WlTouch, _data: &()) {
+        let oid = resource.id();
+        state.touches.retain(|t| t.obj_id != oid);
+    }
+}
+
+// ---- wl_output v4 ----
+impl GlobalDispatch<wl_output::WlOutput, ()> for CompState {
+    fn bind(
+        state: &mut Self,
+        _dh: &DisplayHandle,
+        _client: &Client,
+        resource: New<wl_output::WlOutput>,
+        _global_data: &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        let out = data_init.init(resource, ());
+        send_output_metrics(&out, &state.display_metrics, true);
+        state.outputs.push(out);
+    }
+}
+
+impl Dispatch<wl_output::WlOutput, ()> for CompState {
+    fn request(
+        _state: &mut Self,
+        _client: &Client,
+        _resource: &wl_output::WlOutput,
+        _request: wl_output::Request,
+        _data: &(),
+        _dh: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+    }
+
+    fn destroyed(state: &mut Self, _client: ClientId, resource: &wl_output::WlOutput, _data: &()) {
+        let oid = resource.id();
+        state.outputs.retain(|o| o.id() != oid);
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() >= 2 {
+        match args[1].as_str() {
+            "--list-quirks" => {
+                quirks::print_all_quirks();
+                return;
+            }
+            "--quirk-env" => {
+                let Some(app) = args.get(2) else {
+                    eprintln!("usage: caracal-compositor --quirk-env <app>");
+                    std::process::exit(1);
+                };
+                if !quirks::print_quirk_env(app) {
+                    eprintln!("caracal-compositor: unknown quirk profile '{app}'");
+                    std::process::exit(1);
+                }
+                return;
+            }
+            _ => {}
+        }
+    }
+
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
+
+    let mut sig_pipe = [-1 as RawFd; 2];
+    if unsafe { libc::pipe2(sig_pipe.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) } != 0 {
+        eprintln!("caracal-compositor: pipe2 failed");
+        std::process::exit(1);
+    }
+    SIG_PIPE_WR.store(sig_pipe[1], Ordering::Relaxed);
+    unsafe {
+        libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
+    }
+
+    let host_dir = env_or("CARACAL_HOST_DIR", "/run/caracal-host/session");
+    let xdg_dir = env_or("XDG_RUNTIME_DIR", "/run/xdg");
+    let wayland_display = env_or("WAYLAND_DISPLAY", "wayland-0");
+    let use_swapchain = std::env::var("CARACAL_PRESENT_SWAPCHAIN").is_ok_and(|v| v == "1");
+
+    if let Ok(c_xdg) = CString::new(Path::new(&xdg_dir).as_os_str().as_bytes()) {
+        unsafe {
+            let _ = libc::mkdir(c_xdg.as_ptr(), 0o700);
+        }
+    }
+    std::env::set_var("XDG_RUNTIME_DIR", &xdg_dir);
+
+    let mut display: Display<CompState> = match Display::new() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("caracal-compositor: Display::new failed: {e}");
+            std::process::exit(1);
+        }
+    };
+    let mut dh = display.handle();
+
+    dh.create_global::<CompState, wl_compositor::WlCompositor, ()>(4, ());
+    dh.create_global::<CompState, wl_shm::WlShm, ()>(1, ());
+    dh.create_global::<CompState, xdg_wm_base::XdgWmBase, ()>(3, ());
+    dh.create_global::<CompState, wl_seat::WlSeat, ()>(5, ());
+    dh.create_global::<CompState, wl_output::WlOutput, ()>(4, ());
+    dh.create_global::<CompState, wl_data_device_manager::WlDataDeviceManager, ()>(3, ());
+    dh.create_global::<CompState, zwp_text_input_manager_v3::ZwpTextInputManagerV3, ()>(1, ());
+
+    let listener = match ListeningSocket::bind(&wayland_display) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!(
+                "caracal-compositor: ListeningSocket::bind({xdg_dir}/{wayland_display}) failed: {e}"
+            );
+            std::process::exit(1);
+        }
+    };
+
+    let ctrl_fd = match connect_unix_sock(&host_dir, "ctrl.sock") {
+        Some(fd) => {
+            set_nonblock(fd);
+            fd
+        }
+        None => {
+            eprintln!("caracal-compositor: warning: ctrl.sock unavailable at {host_dir}");
+            -1
+        }
+    };
+    let input_fd = match connect_unix_sock(&host_dir, "input.sock") {
+        Some(fd) => {
+            set_nonblock(fd);
+            fd
+        }
+        None => {
+            eprintln!("caracal-compositor: warning: input.sock unavailable at {host_dir}");
+            -1
+        }
+    };
+
+    let xwayland = XwaylandManager::start(&host_dir, &wayland_display);
+
+    let mut state = CompState {
+        dh: dh.clone(),
+        start: Instant::now(),
+        host_dir,
+        use_swapchain,
+        ctrl_fd,
+        input_fd,
+        ctrl_rx: Vec::with_capacity(4096),
+        input_rx: Vec::with_capacity(4096),
+        serial: 0,
+        next_win_id: 1,
+        next_token: 1,
+        display_metrics: CtrlDisplayMetrics {
+            width: 1280,
+            height: 720,
+            dpi: 160,
+            scale_fixed16: 0x10000,
+            refresh_mhz: 60_000,
+            display_id: 0,
+        },
+        outputs: Vec::new(),
+        windows: HashMap::new(),
+        window_order: Vec::new(),
+        keyboards: Vec::new(),
+        pointers: Vec::new(),
+        touches: Vec::new(),
+        tap_timers: Vec::new(),
+        clipboard: ClipboardState::new(),
+        ime: ImeState::new(),
+        xwayland,
+        focused_win: None,
+        input_ready_sent_for_focus: false,
+        ptr_x: 0,
+        ptr_y: 0,
+        stop: false,
+    };
+
+    let wl_backend_fd =
+        unsafe { BorrowedFd::borrow_raw(display.backend().poll_fd().as_raw_fd()) }.as_raw_fd();
+    let listener_fd = listener.as_raw_fd();
+    let sig_rd = sig_pipe[0];
+
+    let mut pfds: Vec<libc::pollfd> = Vec::with_capacity(24);
+    let mut present_poll_ids: Vec<(usize, u64)> = Vec::new();
+    let mut clip_poll_fds: Vec<(usize, RawFd)> = Vec::new();
+    let mut x11_ime_poll_fds: Vec<(usize, RawFd)> = Vec::new();
+
+    while !state.stop {
+        let _ = display.flush_clients();
+        state.process_tap_timers();
+        state.clipboard.reap_expired_reads();
+
+        pfds.clear();
+        present_poll_ids.clear();
+        clip_poll_fds.clear();
+        x11_ime_poll_fds.clear();
+
+        let idx_sig = pfds.len();
+        pfds.push(libc::pollfd {
+            fd: sig_rd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+
+        let idx_listen = pfds.len();
+        pfds.push(libc::pollfd {
+            fd: listener_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+
+        let idx_wl = pfds.len();
+        pfds.push(libc::pollfd {
+            fd: wl_backend_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+
+        let idx_ctrl = if state.ctrl_fd >= 0 {
+            let idx = pfds.len();
+            pfds.push(libc::pollfd {
+                fd: state.ctrl_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            Some(idx)
+        } else {
+            None
+        };
+
+        let idx_input = if state.input_fd >= 0 {
+            let idx = pfds.len();
+            pfds.push(libc::pollfd {
+                fd: state.input_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            Some(idx)
+        } else {
+            None
+        };
+
+        let idx_x11_ime_listen = if state.xwayland.ime_listen_fd() >= 0 {
+            let idx = pfds.len();
+            pfds.push(libc::pollfd {
+                fd: state.xwayland.ime_listen_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            Some(idx)
+        } else {
+            None
+        };
+
+        for &cfd in state.xwayland.ime_clients() {
+            let idx = pfds.len();
+            pfds.push(libc::pollfd {
+                fd: cfd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            x11_ime_poll_fds.push((idx, cfd));
+        }
+
+        for r in &state.clipboard.pending_reads {
+            if r.fd >= 0 {
+                let idx = pfds.len();
+                pfds.push(libc::pollfd {
+                    fd: r.fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
+                clip_poll_fds.push((idx, r.fd));
+            }
+        }
+
+        for (&win_id, win) in &state.windows {
+            if win.present_fd >= 0 {
+                let idx = pfds.len();
+                pfds.push(libc::pollfd {
+                    fd: win.present_fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
+                present_poll_ids.push((idx, win_id));
+            }
+        }
+
+        let timeout_ms = state.next_timeout_ms();
+        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, timeout_ms) };
+        if rc < 0 {
+            if last_errno() == libc::EINTR {
+                continue;
+            }
+            break;
+        }
+
+        if (pfds[idx_sig].revents & libc::POLLIN) != 0 {
+            break;
+        }
+
+        if (pfds[idx_listen].revents & libc::POLLIN) != 0 {
+            while let Ok(Some(stream)) = listener.accept() {
+                let _ = dh.insert_client(stream, Arc::new(CompClientData));
+            }
+        }
+
+        if (pfds[idx_wl].revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP)) != 0 {
+            let _ = display.dispatch_clients(&mut state);
+        }
+
+        if let Some(i) = idx_x11_ime_listen {
+            if (pfds[i].revents & libc::POLLIN) != 0 {
+                state.xwayland.accept_ime_clients();
+            }
+        }
+
+        if let Some(i) = idx_ctrl {
+            let re = pfds[i].revents;
+            if re != 0 {
+                state.handle_ctrl_readable(re);
+            }
+        }
+
+        if let Some(i) = idx_input {
+            let re = pfds[i].revents;
+            if re != 0 {
+                state.handle_input_readable(re);
+            }
+        }
+
+        for (idx, cfd) in x11_ime_poll_fds.drain(..) {
+            let re = pfds[idx].revents;
+            if re != 0 {
+                state.xwayland.handle_ime_client_event(cfd, re);
+            }
+        }
+
+        for (idx, rfd) in clip_poll_fds.drain(..) {
+            let re = pfds[idx].revents;
+            if re != 0 {
+                state.handle_clipboard_read_readable(rfd);
+            }
+        }
+
+        for (idx, win_id) in present_poll_ids.drain(..) {
+            let re = pfds[idx].revents;
+            if re != 0 {
+                state.handle_present_readable(win_id, re);
+            }
+        }
+    }
+
+    state.tap_timers.clear();
+    let remaining: Vec<u64> = state.windows.keys().copied().collect();
+    for win_id in remaining {
+        state.cleanup_window(win_id);
+    }
+
+    state.close_input();
+    if state.ctrl_fd >= 0 {
+        unsafe { libc::close(state.ctrl_fd) };
+        state.ctrl_fd = -1;
+    }
+
+    SIG_PIPE_WR.store(-1, Ordering::Relaxed);
+    unsafe {
+        libc::close(sig_pipe[0]);
+        libc::close(sig_pipe[1]);
+    }
+}

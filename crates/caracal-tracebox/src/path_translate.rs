@@ -1,0 +1,437 @@
+use std::ffi::CString;
+
+pub const MAX_BINDS: usize = 32;
+pub const PATH_MAX: usize = 4096;
+const NAME_MAX: usize = 255;
+const MAX_SYMLINK_DEPTH: usize = 40;
+
+struct BindEntry {
+    host: Vec<u8>,
+    guest: Vec<u8>,
+    readonly: bool,
+}
+
+pub struct PathCtx {
+    pub rootfs: Vec<u8>,
+    binds: Vec<BindEntry>,
+}
+
+fn starts_with_dir(path: &[u8], prefix: &[u8]) -> bool {
+    if prefix == b"/" {
+        return path.first() == Some(&b'/');
+    }
+    if !path.starts_with(prefix) {
+        return false;
+    }
+    path.len() == prefix.len() || path.get(prefix.len()) == Some(&b'/')
+}
+
+pub fn path_normalize(input: &[u8]) -> Result<Vec<u8>, i32> {
+    let mut segs: Vec<&[u8]> = Vec::new();
+    let mut i = 0usize;
+    while i < input.len() {
+        while i < input.len() && input[i] == b'/' {
+            i += 1;
+        }
+        if i >= input.len() {
+            break;
+        }
+        let start = i;
+        while i < input.len() && input[i] != b'/' {
+            i += 1;
+        }
+        let seg = &input[start..i];
+        if seg == b"." {
+            continue;
+        }
+        if seg == b".." {
+            segs.pop();
+            continue;
+        }
+        if segs.len() >= 256 {
+            return Err(-libc::ENAMETOOLONG);
+        }
+        segs.push(seg);
+    }
+
+    let mut out = Vec::with_capacity(input.len().max(1) + 1);
+    out.push(b'/');
+    for (idx, seg) in segs.iter().enumerate() {
+        if idx > 0 {
+            if out.len() + 1 >= PATH_MAX {
+                return Err(-libc::ENAMETOOLONG);
+            }
+            out.push(b'/');
+        }
+        if out.len() + seg.len() >= PATH_MAX {
+            return Err(-libc::ENAMETOOLONG);
+        }
+        out.extend_from_slice(seg);
+    }
+    Ok(out)
+}
+
+fn read_proc_link(pid: libc::pid_t, sub: &str) -> Result<Vec<u8>, i32> {
+    let p = CString::new(format!("/proc/{pid}/{sub}")).map_err(|_| -libc::EINVAL)?;
+    let mut buf = [0u8; PATH_MAX];
+    let n = unsafe { libc::readlink(p.as_ptr(), buf.as_mut_ptr().cast(), buf.len() - 1) };
+    if n < 0 {
+        return Err(-crate::mem_io::errno());
+    }
+    Ok(buf[..n as usize].to_vec())
+}
+
+fn readlink_host(path: &[u8]) -> Option<Vec<u8>> {
+    let cpath = CString::new(path).ok()?;
+    let mut buf = [0u8; PATH_MAX];
+    let n = unsafe { libc::readlink(cpath.as_ptr(), buf.as_mut_ptr().cast(), buf.len() - 1) };
+    if n > 0 {
+        Some(buf[..n as usize].to_vec())
+    } else {
+        None
+    }
+}
+
+impl PathCtx {
+    pub fn new(rootfs: &[u8]) -> Result<Self, i32> {
+        let crootfs = CString::new(rootfs).map_err(|_| -libc::EINVAL)?;
+        let mut resolved = [0u8; PATH_MAX];
+        let ptr = unsafe { libc::realpath(crootfs.as_ptr(), resolved.as_mut_ptr().cast()) };
+        if ptr.is_null() {
+            return Err(-crate::mem_io::errno());
+        }
+        let len = unsafe { libc::strlen(resolved.as_ptr().cast()) };
+        let mut r = resolved[..len].to_vec();
+        while r.len() > 1 && r.last() == Some(&b'/') {
+            r.pop();
+        }
+        Ok(Self {
+            rootfs: r,
+            binds: Vec::new(),
+        })
+    }
+
+    pub fn add_bind(&mut self, host: &[u8], guest: &[u8]) -> Result<(), i32> {
+        self.add_bind_with_flags(host, guest, false)
+    }
+
+    pub fn add_bind_with_flags(
+        &mut self,
+        host: &[u8],
+        guest: &[u8],
+        readonly: bool,
+    ) -> Result<(), i32> {
+        let hnorm = path_normalize(host).map_err(|_| -libc::EINVAL)?;
+        let gnorm = path_normalize(guest).map_err(|_| -libc::EINVAL)?;
+        if let Some(existing) = self.binds.iter_mut().find(|b| b.guest == gnorm) {
+            existing.host = hnorm;
+            existing.readonly = readonly;
+            return Ok(());
+        }
+        if self.binds.len() >= MAX_BINDS {
+            return Err(-libc::ENOSPC);
+        }
+        self.binds.push(BindEntry {
+            host: hnorm,
+            guest: gnorm,
+            readonly,
+        });
+        Ok(())
+    }
+
+    pub fn remove_bind(&mut self, guest: &[u8]) -> Result<(), i32> {
+        let gnorm = path_normalize(guest).map_err(|_| -libc::EINVAL)?;
+        if gnorm == b"/" {
+            return Err(-libc::EINVAL);
+        }
+        if let Some(idx) = self.binds.iter().position(|b| b.guest == gnorm) {
+            self.binds.remove(idx);
+            Ok(())
+        } else {
+            Err(-libc::ENOENT)
+        }
+    }
+
+    pub fn add_default_binds(&mut self) {
+        let _ = self.add_bind(b"/proc", b"/proc");
+        let _ = self.add_bind(b"/dev", b"/dev");
+        let _ = self.add_bind(b"/sys", b"/sys");
+    }
+
+    /// Reverse-translates a host path back to a guest path.
+    pub fn host_to_guest(&self, host_path: &[u8]) -> Vec<u8> {
+        if host_path.first() != Some(&b'/') {
+            return host_path.to_vec();
+        }
+
+        // Check longest matching bind mount first.
+        let mut best: Option<usize> = None;
+        let mut best_len = 0usize;
+        for (i, b) in self.binds.iter().enumerate() {
+            if starts_with_dir(host_path, &b.host) && b.host.len() > best_len {
+                best = Some(i);
+                best_len = b.host.len();
+            }
+        }
+        if let Some(idx) = best {
+            let b = &self.binds[idx];
+            let rest = &host_path[best_len..];
+            if b.guest == b"/" {
+                return if rest.is_empty() {
+                    b"/".to_vec()
+                } else {
+                    rest.to_vec()
+                };
+            }
+            let mut out = Vec::with_capacity(b.guest.len() + rest.len());
+            out.extend_from_slice(&b.guest);
+            out.extend_from_slice(rest);
+            return out;
+        }
+
+        if starts_with_dir(host_path, &self.rootfs) {
+            let rest = &host_path[self.rootfs.len()..];
+            return if rest.is_empty() {
+                b"/".to_vec()
+            } else {
+                rest.to_vec()
+            };
+        }
+
+        host_path.to_vec()
+    }
+
+    fn map_abs_guest_to_host(&self, norm_guest: &[u8]) -> Result<(Vec<u8>, bool, bool), i32> {
+        let mut best: Option<usize> = None;
+        let mut best_len = 0usize;
+        for (i, b) in self.binds.iter().enumerate() {
+            if starts_with_dir(norm_guest, &b.guest) && b.guest.len() > best_len {
+                best = Some(i);
+                best_len = b.guest.len();
+            }
+        }
+        if let Some(idx) = best {
+            let b = &self.binds[idx];
+            let rest = &norm_guest[b.guest.len()..];
+            let out = if b.host == b"/" {
+                if rest.is_empty() {
+                    b"/".to_vec()
+                } else {
+                    rest.to_vec()
+                }
+            } else {
+                let mut v = Vec::with_capacity(b.host.len() + rest.len());
+                v.extend_from_slice(&b.host);
+                v.extend_from_slice(rest);
+                v
+            };
+            return Ok((out, true, b.readonly));
+        }
+
+        if norm_guest == b"/" {
+            return Ok((self.rootfs.clone(), false, false));
+        }
+        if self.rootfs.len() + norm_guest.len() >= PATH_MAX {
+            return Err(-libc::ENAMETOOLONG);
+        }
+        let mut out = Vec::with_capacity(self.rootfs.len() + norm_guest.len());
+        out.extend_from_slice(&self.rootfs);
+        out.extend_from_slice(norm_guest);
+        Ok((out, false, false))
+    }
+
+    /// Translates a guest path (relative to dirfd or AT_FDCWD) to a host path.
+    pub fn guest_to_host(
+        &self,
+        pid: libc::pid_t,
+        dirfd: libc::c_int,
+        guest_path: &[u8],
+        follow_last_symlink: bool,
+    ) -> Result<Vec<u8>, i32> {
+        self.guest_to_host_ex(pid, dirfd, guest_path, follow_last_symlink)
+            .map(|(p, _)| p)
+    }
+
+    /// Translates a guest path to `(host_path, is_readonly_bind)`.
+    pub fn guest_to_host_ex(
+        &self,
+        pid: libc::pid_t,
+        dirfd: libc::c_int,
+        guest_path: &[u8],
+        follow_last_symlink: bool,
+    ) -> Result<(Vec<u8>, bool), i32> {
+        if guest_path.is_empty() {
+            return Err(-libc::ENOENT);
+        }
+
+        let mut pending = if guest_path[0] == b'/' {
+            guest_path.to_vec()
+        } else {
+            let base_host = if dirfd == libc::AT_FDCWD {
+                read_proc_link(pid, "cwd")?
+            } else {
+                read_proc_link(pid, &format!("fd/{dirfd}"))?
+            };
+            let base_guest = self.host_to_guest(&base_host);
+            if base_guest.len() + 1 + guest_path.len() >= PATH_MAX {
+                return Err(-libc::ENAMETOOLONG);
+            }
+            let mut joined = Vec::with_capacity(base_guest.len() + 1 + guest_path.len());
+            joined.extend_from_slice(&base_guest);
+            joined.push(b'/');
+            joined.extend_from_slice(guest_path);
+            joined
+        };
+
+        // Walk components resolving guest symlinks inside rootfs.
+        let mut resolved_guest: Vec<u8> = b"/".to_vec();
+        let mut sym_depth = 0usize;
+        let mut pos = 0usize;
+
+        while pos < pending.len() {
+            while pos < pending.len() && pending[pos] == b'/' {
+                pos += 1;
+            }
+            if pos >= pending.len() {
+                break;
+            }
+            let start = pos;
+            while pos < pending.len() && pending[pos] != b'/' {
+                pos += 1;
+            }
+            let comp = &pending[start..pos];
+
+            let mut look = pos;
+            while look < pending.len() && pending[look] == b'/' {
+                look += 1;
+            }
+            let is_last = look >= pending.len();
+
+            if comp == b"." {
+                continue;
+            }
+            if comp == b".." {
+                if resolved_guest != b"/" {
+                    if let Some(sl) = resolved_guest.iter().rposition(|&b| b == b'/') {
+                        if sl == 0 {
+                            resolved_guest.truncate(1);
+                        } else {
+                            resolved_guest.truncate(sl);
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if comp.len() > NAME_MAX {
+                return Err(-libc::ENAMETOOLONG);
+            }
+
+            let mut next_guest = Vec::with_capacity(resolved_guest.len() + 1 + comp.len());
+            if resolved_guest == b"/" {
+                next_guest.push(b'/');
+                next_guest.extend_from_slice(comp);
+            } else {
+                if resolved_guest.len() + 1 + comp.len() >= PATH_MAX {
+                    return Err(-libc::ENAMETOOLONG);
+                }
+                next_guest.extend_from_slice(&resolved_guest);
+                next_guest.push(b'/');
+                next_guest.extend_from_slice(comp);
+            }
+
+            let (candidate_host, is_bind, readonly) = self.map_abs_guest_to_host(&next_guest)?;
+
+            // Do not rewrite symlinks inside bind mounts (/proc, /dev, /sys).
+            if is_bind {
+                if is_last {
+                    return Ok((candidate_host, readonly));
+                }
+                resolved_guest = next_guest;
+                continue;
+            }
+
+            if !is_last || follow_last_symlink {
+                if let Some(link_target) = readlink_host(&candidate_host) {
+                    sym_depth += 1;
+                    if sym_depth > MAX_SYMLINK_DEPTH {
+                        return Err(-libc::ELOOP);
+                    }
+                    let rem = &pending[pos..];
+                    if link_target.len() + rem.len() >= PATH_MAX {
+                        return Err(-libc::ENAMETOOLONG);
+                    }
+                    if link_target.first() == Some(&b'/') {
+                        resolved_guest.clear();
+                        resolved_guest.push(b'/');
+                    }
+                    let mut new_pending = Vec::with_capacity(link_target.len() + rem.len());
+                    new_pending.extend_from_slice(&link_target);
+                    new_pending.extend_from_slice(rem);
+                    pending = new_pending;
+                    pos = 0;
+                    continue;
+                }
+            }
+
+            resolved_guest = next_guest;
+        }
+
+        let (out_host, _, readonly) = self.map_abs_guest_to_host(&resolved_guest)?;
+        Ok((out_host, readonly))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn add_replace_remove_bind_and_readonly() {
+        let mut ctx = PathCtx::new(b"/tmp").expect("PathCtx::new(/tmp)");
+        let pid = unsafe { libc::getpid() };
+
+        assert_eq!(ctx.add_bind(b"/var/tmp", b"/mnt/shared"), Ok(()));
+        assert_eq!(
+            ctx.guest_to_host_ex(pid, libc::AT_FDCWD, b"/mnt/shared/a.txt", false),
+            Ok((b"/var/tmp/a.txt".to_vec(), false))
+        );
+        assert_eq!(ctx.host_to_guest(b"/var/tmp/a.txt"), b"/mnt/shared/a.txt");
+
+        // Replacing an existing guest mount updates host path and readonly flag in place.
+        assert_eq!(
+            ctx.add_bind_with_flags(b"/etc", b"/mnt/shared/", true),
+            Ok(())
+        );
+        assert_eq!(
+            ctx.guest_to_host_ex(pid, libc::AT_FDCWD, b"/mnt/shared/hosts", false),
+            Ok((b"/etc/hosts".to_vec(), true))
+        );
+
+        // Removing root is rejected.
+        assert_eq!(ctx.remove_bind(b"/"), Err(-libc::EINVAL));
+
+        // Removing the bind restores rootfs translation.
+        assert_eq!(ctx.remove_bind(b"/mnt/shared"), Ok(()));
+        assert_eq!(ctx.remove_bind(b"/mnt/shared"), Err(-libc::ENOENT));
+        let (mapped, ro) = ctx
+            .guest_to_host_ex(pid, libc::AT_FDCWD, b"/mnt/shared/hosts", false)
+            .expect("fallback translation");
+        assert!(!ro);
+        assert!(mapped.ends_with(b"/mnt/shared/hosts"));
+    }
+
+    #[test]
+    fn add_bind_enforces_max_binds() {
+        let mut ctx = PathCtx::new(b"/tmp").expect("PathCtx::new(/tmp)");
+        for i in 0..MAX_BINDS {
+            let g = format!("/mnt/b{i}");
+            let h = format!("/tmp/h{i}");
+            assert_eq!(ctx.add_bind(h.as_bytes(), g.as_bytes()), Ok(()));
+        }
+        assert_eq!(
+            ctx.add_bind(b"/tmp/overflow", b"/mnt/overflow"),
+            Err(-libc::ENOSPC)
+        );
+    }
+}

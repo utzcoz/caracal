@@ -1,0 +1,21 @@
+[package]
+name = "caracal-gpu"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[lib]
+name = "caracal_gpu"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "caracal-gpu-probe"
+path = "src/bin/caracal-gpu-probe.rs"
+
+[[bin]]
+name = "test_gpu_host"
+path = "src/bin/test_gpu_host.rs"
+
+[dependencies]
+caracal-proto.workspace = true
+libc.workspace = true
