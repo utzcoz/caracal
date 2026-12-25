@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="1024" height="1024">
+  <defs>
+    <radialGradient id="bgGrad" cx="50%" cy="46%" r="54%">
+      <stop offset="0%" stop-color="#313E54" />
+      <stop offset="52%" stop-color="#19202C" />
+      <stop offset="100%" stop-color="#0E1219" />
+    </radialGradient>
+  </defs>
+
+  <!-- Full-bleed background -->
+  <rect x="0" y="0" width="108" height="108" fill="url(#bgGrad)" />
+
+  <!-- Iconic Caracal black ear tufts with slate rim (generous clearance inside r=33 safe circle) -->
+  <path d="M 41.2 35.6 C 39.6 31.0, 37.8 29.0, 35.2 28.4 C 37.4 30.4, 38.6 32.8, 39.0 36.2 Z" fill="#0B0E14" stroke="#5A6C8A" stroke-width="0.65" stroke-linejoin="round" />
+  <path d="M 41.6 35.8 C 41.2 31.4, 40.2 28.8, 38.8 27.4 C 39.8 29.6, 40.2 32.2, 40.2 35.8 Z" fill="#0D1118" stroke="#475670" stroke-width="0.45" stroke-linejoin="round" />
+
+  <path d="M 66.8 35.6 C 68.4 31.0, 70.2 29.0, 72.8 28.4 C 70.6 30.4, 69.4 32.8, 69.0 36.2 Z" fill="#0B0E14" stroke="#5A6C8A" stroke-width="0.65" stroke-linejoin="round" />
+  <path d="M 66.4 35.8 C 66.8 31.4, 67.8 28.8, 69.2 27.4 C 68.2 29.6, 67.8 32.2, 67.8 35.8 Z" fill="#0D1118" stroke="#475670" stroke-width="0.45" stroke-linejoin="round" />
+
+  <!-- Tall pointed ears: crisp dark outer shell with subtle slate rim -->
+  <path d="M 31.2 52.6 L 40.2 31.6 L 47.2 45.6 Z" fill="#0E1219" stroke="#3E4C63" stroke-width="0.55" stroke-linejoin="round" />
+  <path d="M 76.8 52.6 L 67.8 31.6 L 60.8 45.6 Z" fill="#0E1219" stroke="#3E4C63" stroke-width="0.55" stroke-linejoin="round" />
+
+  <!-- Inner ear dark rim bevel -->
+  <path d="M 32.8 51.8 L 40.2 33.8 L 38.0 49.4 Z" fill="#1D2636" />
+  <path d="M 75.2 51.8 L 67.8 33.8 L 70.0 49.4 Z" fill="#1D2636" />
+
+  <!-- Inner ears: warm terracotta facets -->
+  <path d="M 34.8 50.8 L 40.4 36.4 L 45.4 46.6 Z" fill="#C9521E" />
+  <path d="M 36.6 50.0 L 40.6 38.8 L 44.4 46.8 Z" fill="#F2914F" />
+  <path d="M 73.2 50.8 L 67.6 36.4 L 62.6 46.6 Z" fill="#B54618" />
+  <path d="M 71.4 50.0 L 67.4 38.8 L 63.6 46.8 Z" fill="#E37C3B" />
+
+  <!-- Head silhouette base -->
+  <path d="M 46.0 45.0 L 54 43.4 L 62.0 45.0 L 76.8 51.4 L 81.2 61.2 L 74.8 71.2 L 64.6 77.6 L 54 81.6 L 43.4 77.6 L 33.2 71.2 L 26.8 61.2 L 31.2 51.4 Z" fill="#D96228" />
+
+  <!-- Forehead crown facets -->
+  <path d="M 54 43.4 L 46.0 45.0 L 41.8 53.6 L 54 58.0 Z" fill="#F08744" />
+  <path d="M 54 43.4 L 62.0 45.0 L 66.2 53.6 L 54 58.0 Z" fill="#E27333" />
+  <path d="M 54 43.4 L 49.0 51.2 L 54 58.0 L 59.0 51.2 Z" fill="#F7A15B" />
+
+  <!-- Upper temple planes -->
+  <path d="M 31.2 51.4 L 46.0 45.0 L 41.8 53.6 L 26.8 61.2 Z" fill="#C44E1A" />
+  <path d="M 76.8 51.4 L 62.0 45.0 L 66.2 53.6 L 81.2 61.2 Z" fill="#AD4114" />
+
+  <!-- Sunlit cheek facets -->
+  <path d="M 26.8 61.2 L 41.8 53.6 L 44.8 64.2 L 33.2 71.2 Z" fill="#F49A52" />
+  <path d="M 81.2 61.2 L 66.2 53.6 L 63.2 64.2 L 74.8 71.2 Z" fill="#DE7634" />
+
+  <!-- Cheek-tuft lower jaw facets -->
+  <path d="M 33.2 71.2 L 44.8 64.2 L 46.2 72.8 L 43.4 77.6 Z" fill="#B84A1B" />
+  <path d="M 74.8 71.2 L 63.2 64.2 L 61.8 72.8 L 64.6 77.6 Z" fill="#9B3911" />
+
+  <!-- Nasal bridge -->
+  <path d="M 54 58.0 L 48.8 60.0 L 50.4 66.8 L 54 68.0 Z" fill="#F8AC68" />
+  <path d="M 54 58.0 L 59.2 60.0 L 57.6 66.8 L 54 68.0 Z" fill="#E88743" />
+
+  <!-- Subtle caracal forehead crown mark -->
+  <path d="M 54 47.0 L 52.8 50.2 L 54 52.4 L 55.2 50.2 Z" fill="#141820" />
+
+  <!-- Sleek tapered brow lines + inner tear markings -->
+  <path d="M 38.4 55.6 L 49.4 57.8 L 48.9 59.0 L 39.8 57.0 Z" fill="#141820" />
+  <path d="M 69.6 55.6 L 58.6 57.8 L 59.1 59.0 L 68.2 57.0 Z" fill="#141820" />
+
+  <path d="M 47.4 61.0 L 49.3 60.5 L 48.4 67.2 L 45.4 69.6 L 44.4 68.5 L 46.8 66.0 Z" fill="#141820" />
+  <path d="M 60.6 61.0 L 58.7 60.5 L 59.6 67.2 L 62.6 69.6 L 63.6 68.5 L 61.2 66.0 Z" fill="#141820" />
+
+  <!-- Dark eye sockets + glowing amber slanted eyes -->
+  <path d="M 38.0 57.4 L 49.2 59.4 L 47.6 63.0 L 40.2 61.4 Z" fill="#0F131A" />
+  <path d="M 70.0 57.4 L 58.8 59.4 L 60.4 63.0 L 67.8 61.4 Z" fill="#0F131A" />
+
+  <path d="M 40.0 58.4 L 47.8 59.8 L 46.5 62.0 L 41.3 60.8 Z" fill="#FFD166" />
+  <path d="M 68.0 58.4 L 60.2 59.8 L 61.5 62.0 L 66.7 60.8 Z" fill="#FFD166" />
+
+  <!-- Slit pupils + bright catchlights -->
+  <path d="M 43.8 59.0 L 45.1 59.3 L 44.6 61.5 L 43.4 61.2 Z" fill="#12161E" />
+  <path d="M 64.2 59.0 L 62.9 59.3 L 63.4 61.5 L 64.6 61.2 Z" fill="#12161E" />
+  <path d="M 42.0 59.1 L 42.9 59.3 L 42.6 60.1 L 41.7 59.9 Z" fill="#FFF8DC" />
+  <path d="M 62.0 59.6 L 62.9 59.4 L 62.7 60.2 L 61.8 60.4 Z" fill="#FFF8DC" />
+
+  <!-- Cream-ivory geometric muzzle & chin -->
+  <path d="M 54 66.6 L 45.4 69.6 L 43.4 77.6 L 54 80.6 Z" fill="#F7E5CF" />
+  <path d="M 54 66.6 L 62.6 69.6 L 64.6 77.6 L 54 80.6 Z" fill="#E4C39D" />
+
+  <!-- Subtle chin lower bevel -->
+  <path d="M 43.4 77.6 L 54 80.6 L 54 81.8 L 46.6 79.0 Z" fill="#C79F78" />
+  <path d="M 64.6 77.6 L 54 80.6 L 54 81.8 L 61.4 79.0 Z" fill="#B18962" />
+
+  <!-- Minimalist feline mouth line -->
+  <path d="M 53.5 70.8 L 54.5 70.8 L 54.5 73.2 L 53.5 73.2 Z" fill="#151922" />
+  <path d="M 50.8 73.8 L 54 73.0 L 57.2 73.8 L 56.6 74.6 L 54 73.9 L 51.4 74.6 Z" fill="#151922" />
+  <path d="M 52.0 75.8 L 54 76.7 L 56.0 75.8 L 54 77.6 Z" fill="#D5AD84" />
+
+  <!-- Crisp obsidian nose with subtle bevel -->
+  <path d="M 49.2 67.2 L 54 66.0 L 58.8 67.2 L 54 71.6 Z" fill="#12161E" />
+  <path d="M 50.8 67.6 L 54 66.8 L 57.2 67.6 L 54 68.7 Z" fill="#323C50" />
+</svg>

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/caracal-icon.png" alt="Caracal" width="128" />
+</p>
+
 # Caracal
 
 Caracal is a clean-room, open-source runtime for running GPU-accelerated Debian 13 (`trixie/slim`) desktop applications as native multi-window tasks on unmodified Android 14-17 tablets and desktop modes (Android Desktop Mode, Samsung DeX, and external USB-C/HDMI displays).
