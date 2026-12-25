@@ -187,6 +187,30 @@ fn is_write_open_flags(flags: u64) -> bool {
         || (flags & ((libc::O_CREAT | libc::O_TRUNC | libc::O_APPEND) as u64)) != 0
 }
 
+fn is_open_nofollow(flags: u64) -> bool {
+    let excl = (libc::O_CREAT | libc::O_EXCL) as u64;
+    (flags & (libc::O_NOFOLLOW as u64)) != 0 || (flags & excl) == excl
+}
+
+fn single_at_follow_symlink(
+    nr: libc::c_long,
+    open2_flags: u64,
+    arg2: u64,
+    arg3: u64,
+    arg4: u64,
+) -> bool {
+    let nofollow = libc::AT_SYMLINK_NOFOLLOW as u64;
+    match nr {
+        libc::SYS_unlinkat | libc::SYS_mkdirat => false,
+        libc::SYS_openat => !is_open_nofollow(arg2),
+        SYS_OPENAT2 => !is_open_nofollow(open2_flags),
+        libc::SYS_newfstatat | libc::SYS_utimensat | SYS_FACCESSAT2 => (arg3 & nofollow) == 0,
+        SYS_STATX => (arg2 & nofollow) == 0,
+        libc::SYS_fchownat => (arg4 & nofollow) == 0,
+        _ => true,
+    }
+}
+
 fn align_up_u64(v: u64, pg: u64) -> u64 {
     (v.wrapping_add(pg - 1)) & !(pg - 1)
 }
@@ -1112,25 +1136,23 @@ fn handle_seccomp_stop(cfg: &RunnerCfg, ps: &mut ProcState) {
             | SYS_STATX
     ) {
         let dirfd = regs_get_arg(&cr, 0) as libc::c_int;
-        let follow = match nr {
-            libc::SYS_unlinkat => false,
-            libc::SYS_newfstatat => {
-                (regs_get_arg(&cr, 3) & (libc::AT_SYMLINK_NOFOLLOW as u64)) == 0
+        let arg2 = regs_get_arg(&cr, 2);
+        let arg3 = regs_get_arg(&cr, 3);
+        let arg4 = regs_get_arg(&cr, 4);
+        let open2_flags = if nr == SYS_OPENAT2 {
+            let mut fbytes = [0u8; 8];
+            if arg2 != 0 && mem_read(ps.pid, arg2, &mut fbytes).is_ok() {
+                u64::from_ne_bytes(fbytes)
+            } else {
+                0
             }
-            libc::SYS_fchownat => (regs_get_arg(&cr, 4) & (libc::AT_SYMLINK_NOFOLLOW as u64)) == 0,
-            _ => true,
+        } else {
+            0
         };
+        let follow = single_at_follow_symlink(nr, open2_flags, arg2, arg3, arg4);
         let deny_ro = match nr {
-            libc::SYS_openat => is_write_open_flags(regs_get_arg(&cr, 2)),
-            SYS_OPENAT2 => {
-                let how_ptr = regs_get_arg(&cr, 2);
-                let mut fbytes = [0u8; 8];
-                if how_ptr != 0 && mem_read(ps.pid, how_ptr, &mut fbytes).is_ok() {
-                    is_write_open_flags(u64::from_ne_bytes(fbytes))
-                } else {
-                    false
-                }
-            }
+            libc::SYS_openat => is_write_open_flags(arg2),
+            SYS_OPENAT2 => is_write_open_flags(open2_flags),
             libc::SYS_mkdirat
             | libc::SYS_unlinkat
             | libc::SYS_fchmodat
@@ -1138,10 +1160,15 @@ fn handle_seccomp_stop(cfg: &RunnerCfg, ps: &mut ProcState) {
             | libc::SYS_utimensat => true,
             _ => false,
         };
-        let chown_fallback = nr == libc::SYS_fchownat
-            && should_emulate_chown_eperm(&cfg.cred, regs_get_arg(&cr, 2), regs_get_arg(&cr, 3));
-        let skip_rewrite = nr == libc::SYS_fchownat
-            && (regs_get_arg(&cr, 4) & (libc::AT_EMPTY_PATH as u64)) != 0
+        let chown_fallback =
+            nr == libc::SYS_fchownat && should_emulate_chown_eperm(&cfg.cred, arg2, arg3);
+        let allow_empty_path = match nr {
+            libc::SYS_newfstatat => (arg3 & (libc::AT_EMPTY_PATH as u64)) != 0,
+            SYS_STATX => (arg2 & (libc::AT_EMPTY_PATH as u64)) != 0,
+            libc::SYS_fchownat => (arg4 & (libc::AT_EMPTY_PATH as u64)) != 0,
+            _ => false,
+        };
+        let skip_rewrite = allow_empty_path
             && mem_read_cstr(ps.pid, regs_get_arg(&cr, 1), PATH_MAX)
                 .map(|p| p.is_empty())
                 .unwrap_or(false);
@@ -1253,11 +1280,15 @@ fn handle_seccomp_stop(cfg: &RunnerCfg, ps: &mut ProcState) {
         libc::SYS_chdir | libc::SYS_statfs => (true, true, false),
         libc::SYS_truncate => (true, true, true),
         #[cfg(target_arch = "x86_64")]
-        libc::SYS_open => (true, true, is_write_open_flags(regs_get_arg(&cr, 1))),
+        libc::SYS_open => (
+            true,
+            !is_open_nofollow(regs_get_arg(&cr, 1)),
+            is_write_open_flags(regs_get_arg(&cr, 1)),
+        ),
         #[cfg(target_arch = "x86_64")]
-        libc::SYS_creat | libc::SYS_mkdir | libc::SYS_rmdir | libc::SYS_chmod | libc::SYS_chown => {
-            (true, true, true)
-        }
+        libc::SYS_mkdir | libc::SYS_rmdir => (true, false, true),
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_creat | libc::SYS_chmod | libc::SYS_chown => (true, true, true),
         #[cfg(target_arch = "x86_64")]
         libc::SYS_stat | libc::SYS_access => (true, true, false),
         #[cfg(target_arch = "x86_64")]
@@ -2286,5 +2317,75 @@ mod tests {
         assert!(should_emulate_chown_eperm(&user, 1000, u64::from(u32::MAX)));
         assert!(should_emulate_chown_eperm(&user, u64::from(u32::MAX), 1000));
         assert!(!should_emulate_chown_eperm(&user, 0, 0));
+    }
+
+    #[test]
+    fn at_syscall_symlink_follow_policy() {
+        let nofollow = libc::AT_SYMLINK_NOFOLLOW as u64;
+        assert!(!single_at_follow_symlink(libc::SYS_unlinkat, 0, 0, 0, 0));
+        assert!(!single_at_follow_symlink(libc::SYS_mkdirat, 0, 0, 0, 0));
+        assert!(single_at_follow_symlink(libc::SYS_utimensat, 0, 0, 0, 0));
+        assert!(!single_at_follow_symlink(
+            libc::SYS_utimensat,
+            0,
+            0,
+            nofollow,
+            0
+        ));
+        assert!(single_at_follow_symlink(SYS_STATX, 0, 0, 0, 0));
+        assert!(!single_at_follow_symlink(SYS_STATX, 0, nofollow, 0, 0));
+        assert!(single_at_follow_symlink(SYS_FACCESSAT2, 0, 0, 0, 0));
+        assert!(!single_at_follow_symlink(SYS_FACCESSAT2, 0, 0, nofollow, 0));
+        assert!(single_at_follow_symlink(libc::SYS_newfstatat, 0, 0, 0, 0));
+        assert!(!single_at_follow_symlink(
+            libc::SYS_newfstatat,
+            0,
+            0,
+            nofollow,
+            0
+        ));
+        assert!(single_at_follow_symlink(libc::SYS_fchownat, 0, 0, 0, 0));
+        assert!(!single_at_follow_symlink(
+            libc::SYS_fchownat,
+            0,
+            0,
+            0,
+            nofollow
+        ));
+        assert!(single_at_follow_symlink(
+            libc::SYS_openat,
+            0,
+            libc::O_RDONLY as u64,
+            0,
+            0
+        ));
+        assert!(!single_at_follow_symlink(
+            libc::SYS_openat,
+            0,
+            libc::O_NOFOLLOW as u64,
+            0,
+            0
+        ));
+        assert!(!single_at_follow_symlink(
+            libc::SYS_openat,
+            0,
+            (libc::O_CREAT | libc::O_EXCL) as u64,
+            0,
+            0
+        ));
+        assert!(single_at_follow_symlink(
+            libc::SYS_openat,
+            0,
+            libc::O_CREAT as u64,
+            0,
+            0
+        ));
+        assert!(!single_at_follow_symlink(
+            SYS_OPENAT2,
+            libc::O_NOFOLLOW as u64,
+            0,
+            0,
+            0
+        ));
     }
 }
