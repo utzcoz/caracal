@@ -1,0 +1,314 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Verifies installation of every arm64-compatible app in catalog/catalog.json
+# inside Caracal's live Debian 13 rootfs on a connected Pixel / Android device.
+#
+# Usage:
+#   scripts/test-catalog-pixel.sh [options]
+#
+# Options:
+#   --serial <adb-serial>   ADB device serial (or ANDROID_SERIAL env var)
+#   --pkg <android-pkg>     Android package name (default: dev.caracal.app.play)
+#   --only <id1,id2,...>    Test only the listed catalog app IDs
+#   --from <id>             Start from the given catalog app ID
+#   --resume                Skip apps already recorded as PASS in the report
+#   --report <path>         JSON report path (default: build/catalog-pixel-report.json)
+#   --no-clean-cache        Skip apt-get clean between apps
+#   -h, --help              Show this help
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CATALOG_FILE="${ROOT}/catalog/catalog.json"
+SERIAL="${ANDROID_SERIAL:-}"
+APP_PKG="dev.caracal.app.play"
+ONLY_IDS=""
+FROM_ID=""
+RESUME=0
+CLEAN_CACHE=1
+REPORT_JSON="${ROOT}/build/catalog-pixel-report.json"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --serial) SERIAL="$2"; shift 2 ;;
+    --pkg) APP_PKG="$2"; shift 2 ;;
+    --only) ONLY_IDS="$2"; shift 2 ;;
+    --from) FROM_ID="$2"; shift 2 ;;
+    --resume) RESUME=1; shift ;;
+    --report) REPORT_JSON="$2"; shift 2 ;;
+    --no-clean-cache) CLEAN_CACHE=0; shift ;;
+    -h|--help) sed -n '3,18p' "$0"; exit 0 ;;
+    *) echo "error: unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+
+if [[ -z "${SERIAL}" ]]; then
+  echo "error: --serial <adb-serial> (or ANDROID_SERIAL) is required" >&2
+  exit 2
+fi
+
+if [[ "$(adb -s "${SERIAL}" get-state 2>/dev/null || true)" != "device" ]]; then
+  echo "error: device '${SERIAL}' is not in 'device' state" >&2
+  exit 1
+fi
+
+mkdir -p "$(dirname "${REPORT_JSON}")"
+REPORT_MD="${REPORT_JSON%.json}.md"
+LOG_DIR="${ROOT}/build/catalog-pixel-logs"
+mkdir -p "${LOG_DIR}"
+
+APK_PATH="$(adb -s "${SERIAL}" shell pm path "${APP_PKG}" | tr -d '\r' | sed 's/^package://' | head -n 1)"
+if [[ -z "${APK_PATH}" ]]; then
+  echo "error: package ${APP_PKG} not installed on ${SERIAL}" >&2
+  exit 1
+fi
+NATIVE_LIB_DIR="$(dirname "${APK_PATH}")/lib/arm64"
+
+echo "=== Caracal Pixel Catalog Install Suite ==="
+echo "Serial: ${SERIAL}"
+echo "App:    ${APP_PKG}"
+echo "Native: ${NATIVE_LIB_DIR}"
+echo "Report: ${REPORT_JSON}"
+
+python3 - <<'PY' "${CATALOG_FILE}" "${SERIAL}" "${APP_PKG}" "${NATIVE_LIB_DIR}" "${REPORT_JSON}" "${REPORT_MD}" "${LOG_DIR}" "${ONLY_IDS}" "${FROM_ID}" "${RESUME}" "${CLEAN_CACHE}"
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+
+(
+    catalog_file,
+    serial,
+    app_pkg,
+    native_lib_dir,
+    report_json,
+    report_md,
+    log_dir,
+    only_ids_raw,
+    from_id,
+    resume_raw,
+    clean_cache_raw,
+) = sys.argv[1:12]
+
+resume = resume_raw == "1"
+clean_cache = clean_cache_raw == "1"
+only_ids = {x.strip() for x in only_ids_raw.split(",") if x.strip()} if only_ids_raw else None
+
+with open(catalog_file, "r", encoding="utf-8") as f:
+    catalog = json.load(f)
+
+apps = [a for a in catalog["apps"] if "arm64" in a.get("architectures", [])]
+if only_ids is not None:
+    apps = [a for a in apps if a["id"] in only_ids]
+elif from_id:
+    idx = next((i for i, a in enumerate(apps) if a["id"] == from_id), None)
+    if idx is None:
+        print(f"error: --from id '{from_id}' not found among arm64 catalog apps", file=sys.stderr)
+        sys.exit(2)
+    apps = apps[idx:]
+
+results = {}
+if resume and os.path.exists(report_json):
+    try:
+        with open(report_json, "r", encoding="utf-8") as f:
+            prev = json.load(f)
+            for item in prev.get("results", []):
+                results[item["id"]] = item
+    except (OSError, json.JSONDecodeError):
+        pass
+
+def save_report():
+    items = list(results.values())
+    passed = sum(1 for r in items if r["status"] == "PASS")
+    failed = sum(1 for r in items if r["status"] == "FAIL")
+    skipped = sum(1 for r in items if r["status"] == "SKIP")
+    payload = {
+        "updatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "serial": serial,
+        "package": app_pkg,
+        "totalTracked": len(items),
+        "passed": passed,
+        "failed": failed,
+        "skipped": skipped,
+        "results": items,
+    }
+    with open(report_json, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
+        f.write("\n")
+    lines = [
+        "# Pixel 8 Catalog Install Verification Report",
+        "",
+        f"- Updated: `{payload['updatedAt']}`",
+        f"- Summary: **{passed} PASS**, **{failed} FAIL**, **{skipped} SKIP** ({len(items)} tracked)",
+        "",
+        "| App ID | Status | Seconds | Free MB | Note |",
+        "| --- | --- | ---: | ---: | --- |",
+    ]
+    for r in items:
+        note = r.get("error", "").replace("\n", " ").replace("|", "/")[:120]
+        lines.append(
+            f"| `{r['id']}` | **{r['status']}** | {r.get('seconds', 0):.1f} | {r.get('freeMb', -1)} | {note} |"
+        )
+    with open(report_md, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+
+def adb_shell(cmd, timeout=1800):
+    proc = subprocess.run(
+        ["adb", "-s", serial, "shell", cmd],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+
+def free_data_mb():
+    rc, out = adb_shell("df -m /data | tail -n 1", timeout=20)
+    if rc == 0:
+        parts = out.split()
+        if len(parts) >= 4:
+            try:
+                return int(parts[3])
+            except ValueError:
+                pass
+    return -1
+
+def run_guest(guest_cmd, timeout=1800):
+    inner_cmd = (
+        f'FILES="$(pwd)/files"; '
+        f'mkdir -p "$FILES/run"; '
+        f'[ -s "$FILES/run/proc-version" ] || '
+        f'  (printf "Linux version %s-caracal (caracal@android) #1 SMP PREEMPT\\n" "$(uname -r)" > "$FILES/run/proc-version" && chmod 644 "$FILES/run/proc-version"); '
+        f'[ -s "$FILES/run/resolv.conf" ] || '
+        f'  cp "$FILES/rootfs/etc/resolv.conf" "$FILES/run/resolv.conf" 2>/dev/null || '
+        f'  printf "nameserver 8.8.8.8\\n" > "$FILES/run/resolv.conf"; '
+        f'exec env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin '
+        f'HOME=/root TERM=xterm-256color LANG=C.UTF-8 DEBIAN_FRONTEND=noninteractive '
+        f'APT_LISTCHANGES_FRONTEND=none '
+        f'{native_lib_dir}/libcaracal_tracebox.so '
+        f'-r "$FILES/rootfs" -l {native_lib_dir}/libcaracal_loader.so '
+        f'-0 --landlock-profile admin --anon-exec '
+        f'-b "$FILES/run/resolv.conf:/etc/resolv.conf" '
+        f'-b "$FILES/run/proc-version:/proc/version" '
+        f'-- /bin/sh -c {shlex.quote(guest_cmd)}'
+    )
+    return adb_shell(f"run-as {app_pkg} sh -c {shlex.quote(inner_cmd)}", timeout=timeout)
+
+print("Updating APT package lists inside rootfs...")
+rc, out = run_guest("apt-get update -o Acquire::Retries=3", timeout=300)
+if rc != 0:
+    print(f"error: apt-get update failed (rc={rc}):\n{out[-1500:]}", file=sys.stderr)
+    sys.exit(1)
+
+KEEP_IDS = {"kde-plasma-desktop", "konsole", "dolphin", "kate", "foot", "libreoffice", "box64"}
+
+total = len(apps)
+any_fail = False
+for i, app in enumerate(apps, 1):
+    app_id = app["id"]
+    if resume and results.get(app_id, {}).get("status") == "PASS":
+        print(f"[{i}/{total}] SKIP {app_id} (already PASS)")
+        continue
+
+    ovr = app.get("archOverrides", {}).get("arm64", {})
+    pkgs = ovr.get("packages") or app["packages"]
+    exec_cmd = ovr.get("exec") or app["exec"]
+    deb_url = ovr.get("debUrl")
+
+    # Resolve primary binary name from exec string (skip "foot -e <cmd>" wrapper)
+    tokens = shlex.split(exec_cmd)
+    if len(tokens) >= 3 and tokens[0] == "foot" and tokens[1] == "-e":
+        bin_name = tokens[2]
+    else:
+        bin_name = tokens[0]
+
+    pkgs_quoted = " ".join(shlex.quote(p) for p in pkgs)
+    dpkg_checks = " && ".join(
+        f"dpkg-query -W -f='${{Status}}' {shlex.quote(p)} 2>/dev/null | grep -qx 'install ok installed'"
+        for p in pkgs
+    )
+
+    if deb_url:
+        deb_tmp = f"/tmp/caracal-{app_id}.deb"
+        install_step = (
+            f"set -e; "
+            f"if ! ({dpkg_checks}); then "
+            f"  apt-get install -y --no-install-recommends curl ca-certificates >/dev/null 2>&1 || true; "
+            f"  curl -fsSL -L --retry 3 -o {shlex.quote(deb_tmp)} {shlex.quote(deb_url)}; "
+            f"  dpkg -i {shlex.quote(deb_tmp)} || apt-get install -f -y --no-install-recommends; "
+            f"  rm -f {shlex.quote(deb_tmp)}; "
+            f"fi"
+        )
+    else:
+        install_step = (
+            f"set -e; "
+            f"if ! ({dpkg_checks}); then "
+            f"  apt-get install -y --no-install-recommends {pkgs_quoted}; "
+            f"fi"
+        )
+
+    bin_check = (
+        f"command -v {shlex.quote(bin_name)} >/dev/null 2>&1 || "
+        f"[ -x /usr/local/bin/{shlex.quote(bin_name)} ] || "
+        f"[ -x /usr/bin/{shlex.quote(bin_name)} ]"
+    )
+    if app_id == "kde-plasma-desktop":
+        # Session launcher lives in overlay; verify startplasma-wayland or plasmashell installed.
+        bin_check = "command -v startplasma-wayland >/dev/null 2>&1 || command -v plasmashell >/dev/null 2>&1 || command -v kwin_wayland >/dev/null 2>&1"
+
+    cleanup_step = "apt-get clean" if clean_cache else "true"
+    full_cmd = (
+        f"{install_step}; "
+        f"echo '=== VERIFY_DPKG ==='; ({dpkg_checks}); "
+        f"echo '=== VERIFY_BIN ==='; ({bin_check}); "
+        f"{cleanup_step}; "
+        f"echo '=== CARACAL_APP_PASS ==='"
+    )
+
+    t0 = time.monotonic()
+    print(f"[{i}/{total}] INSTALL {app_id} ({', '.join(pkgs)}) ...", flush=True)
+    try:
+        rc, out = run_guest(full_cmd, timeout=1800)
+    except subprocess.TimeoutExpired:
+        rc, out = 124, "TIMEOUT after 1800s"
+    dt = time.monotonic() - t0
+    free_mb = free_data_mb()
+
+    log_path = os.path.join(log_dir, f"{app_id}.log")
+    with open(log_path, "w", encoding="utf-8") as lf:
+        lf.write(out)
+
+    passed = rc == 0 and "=== CARACAL_APP_PASS ===" in out
+    if passed:
+        status = "PASS"
+        err_line = ""
+        print(f"  -> PASS in {dt:.1f}s (free {free_mb} MB)", flush=True)
+    else:
+        status = "FAIL"
+        any_fail = True
+        tail = [l.strip() for l in out.splitlines() if l.strip()][-6:]
+        err_line = f"rc={rc}: " + " | ".join(tail)
+        print(f"  -> FAIL in {dt:.1f}s: {err_line[:180]}", flush=True)
+
+    results[app_id] = {
+        "id": app_id,
+        "packages": pkgs,
+        "status": status,
+        "exitCode": rc,
+        "seconds": round(dt, 2),
+        "freeMb": free_mb,
+        "error": err_line,
+        "log": log_path,
+    }
+    save_report()
+
+    # Keep Pixel 8 storage healthy (> 3 GB free) during huge 101-app runs
+    if passed and app_id not in KEEP_IDS and 0 <= free_mb < 3072:
+        print(f"  -> free space {free_mb} MB < 3072 MB; pruning {app_id} after PASS", flush=True)
+        run_guest(f"apt-get purge -y {pkgs_quoted} && apt-get autoremove -y && apt-get clean", timeout=300)
+
+save_report()
+print(f"\nReport written to {report_json} and {report_md}")
+sys.exit(1 if any_fail else 0)
+PY
