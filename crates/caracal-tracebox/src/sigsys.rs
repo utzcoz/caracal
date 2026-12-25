@@ -16,6 +16,7 @@ pub enum Pend {
     RestoreTwo,
     LinkFallback,
     ChownFallback,
+    StatNlink,
 }
 
 pub struct ProcState {
@@ -49,6 +50,11 @@ pub struct ProcState {
     pub link_old_host: Vec<u8>,
     pub link_new_host: Vec<u8>,
     pub link_follow: bool,
+
+    // For patching st_nlink/stx_nlink after fallback-copied hardlinks.
+    pub stat_buf_addr: u64,
+    pub stat_is_statx: bool,
+    pub stat_nlink: u32,
 }
 
 impl ProcState {
@@ -75,6 +81,9 @@ impl ProcState {
             link_old_host: Vec::new(),
             link_new_host: Vec::new(),
             link_follow: false,
+            stat_buf_addr: 0,
+            stat_is_statx: false,
+            stat_nlink: 0,
         }
     }
 

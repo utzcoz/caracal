@@ -162,8 +162,124 @@ fn is_protected_system_path(guest_path: &[u8]) -> bool {
     })
 }
 
+#[derive(Default)]
+struct VirtualLinks {
+    path_to_group: HashMap<Vec<u8>, u64>,
+    groups: HashMap<u64, Vec<Vec<u8>>>,
+    next_group: u64,
+}
+
+impl VirtualLinks {
+    fn is_empty(&self) -> bool {
+        self.path_to_group.is_empty()
+    }
+
+    fn remove_from_group(&mut self, path: &[u8]) {
+        let Some(gid) = self.path_to_group.remove(path) else {
+            return;
+        };
+        let mut dissolve = false;
+        if let Some(members) = self.groups.get_mut(&gid) {
+            members.retain(|p| p.as_slice() != path);
+            if members.len() < 2 {
+                dissolve = true;
+            }
+        }
+        if dissolve {
+            if let Some(remaining) = self.groups.remove(&gid) {
+                for p in remaining {
+                    self.path_to_group.remove(&p);
+                }
+            }
+        }
+    }
+
+    fn prune_stale(&mut self) {
+        let gids: Vec<u64> = self.groups.keys().copied().collect();
+        for gid in gids {
+            let mut dissolve = false;
+            if let Some(members) = self.groups.get_mut(&gid) {
+                let mut kept = Vec::with_capacity(members.len());
+                for p in members.drain(..) {
+                    if std::fs::symlink_metadata(std::ffi::OsStr::from_bytes(&p)).is_ok() {
+                        kept.push(p);
+                    } else {
+                        self.path_to_group.remove(&p);
+                    }
+                }
+                if kept.len() < 2 {
+                    dissolve = true;
+                }
+                *members = kept;
+            }
+            if dissolve {
+                if let Some(remaining) = self.groups.remove(&gid) {
+                    for p in remaining {
+                        self.path_to_group.remove(&p);
+                    }
+                }
+            }
+        }
+    }
+
+    fn record_link(&mut self, old_host: &[u8], new_host: &[u8]) {
+        if old_host.is_empty() || new_host.is_empty() || old_host == new_host {
+            return;
+        }
+        if self.groups.len() >= 32 {
+            self.prune_stale();
+        }
+        self.remove_from_group(new_host);
+        if let Some(&gid) = self.path_to_group.get(old_host) {
+            if let Some(members) = self.groups.get_mut(&gid) {
+                members.push(new_host.to_vec());
+            }
+            self.path_to_group.insert(new_host.to_vec(), gid);
+        } else {
+            let gid = self.next_group;
+            self.next_group = self.next_group.wrapping_add(1);
+            self.groups
+                .insert(gid, vec![old_host.to_vec(), new_host.to_vec()]);
+            self.path_to_group.insert(old_host.to_vec(), gid);
+            self.path_to_group.insert(new_host.to_vec(), gid);
+        }
+    }
+
+    fn live_nlink(&mut self, host: &[u8]) -> Option<u32> {
+        let gid = *self.path_to_group.get(host)?;
+        let mut live_len = 0usize;
+        let mut contains_host = false;
+        if let Some(members) = self.groups.get_mut(&gid) {
+            let mut kept = Vec::with_capacity(members.len());
+            for p in members.drain(..) {
+                if std::fs::symlink_metadata(std::ffi::OsStr::from_bytes(&p)).is_ok() {
+                    if p.as_slice() == host {
+                        contains_host = true;
+                    }
+                    kept.push(p);
+                } else {
+                    self.path_to_group.remove(&p);
+                }
+            }
+            live_len = kept.len();
+            *members = kept;
+        }
+        if live_len >= 2 && contains_host {
+            Some(live_len as u32)
+        } else {
+            if let Some(remaining) = self.groups.remove(&gid) {
+                for p in remaining {
+                    self.path_to_group.remove(&p);
+                }
+            }
+            None
+        }
+    }
+}
+
 struct RunnerCfg {
     paths: Arc<Mutex<PathCtx>>,
+    vlinks: Mutex<VirtualLinks>,
     loader_path: Vec<u8>,
     _cwd: Vec<u8>,
     cred: VirtCred,
@@ -175,6 +291,45 @@ struct RunnerCfg {
 impl RunnerCfg {
     fn lock_paths(&self) -> MutexGuard<'_, PathCtx> {
         self.paths.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn vlinks_is_empty(&self) -> bool {
+        self.vlinks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    }
+
+    fn vlinks_record(&self, old_host: &[u8], new_host: &[u8]) {
+        self.vlinks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .record_link(old_host, new_host);
+    }
+
+    fn vlinks_live_nlink(&self, host: &[u8]) -> Option<u32> {
+        self.vlinks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .live_nlink(host)
+    }
+}
+
+fn patch_stat_nlink(pid: libc::pid_t, buf_addr: u64, is_statx: bool, nlink: u32) {
+    if is_statx {
+        // struct statx: stx_mask(0..4), stx_blksize(4..8), stx_attributes(8..16), stx_nlink(16..20).
+        let _ = mem_write(pid, buf_addr + 16, &nlink.to_ne_bytes());
+    } else {
+        #[cfg(target_arch = "aarch64")]
+        {
+            // asm-generic/stat.h: st_dev(0..8), st_ino(8..16), st_mode(16..20), st_nlink(20..24).
+            let _ = mem_write(pid, buf_addr + 20, &nlink.to_ne_bytes());
+        }
+        #[cfg(target_arch = "x86_64")]
+        {
+            // x86_64 struct stat: st_dev(0..8), st_ino(8..16), st_nlink(16..24).
+            let _ = mem_write(pid, buf_addr + 16, &u64::from(nlink).to_ne_bytes());
+        }
     }
 }
 
@@ -1168,6 +1323,14 @@ fn handle_seccomp_stop(cfg: &RunnerCfg, ps: &mut ProcState) {
             libc::SYS_fchownat => (arg4 & (libc::AT_EMPTY_PATH as u64)) != 0,
             _ => false,
         };
+        let stat_nlink = if matches!(nr, libc::SYS_newfstatat | SYS_STATX) && !cfg.vlinks_is_empty()
+        {
+            resolve_host_path_for_arg(cfg, ps.pid, &cr, 1, dirfd, follow, allow_empty_path)
+                .as_deref()
+                .and_then(|h| cfg.vlinks_live_nlink(h))
+        } else {
+            None
+        };
         let skip_rewrite = allow_empty_path
             && mem_read_cstr(ps.pid, regs_get_arg(&cr, 1), PATH_MAX)
                 .map(|p| p.is_empty())
@@ -1177,6 +1340,13 @@ fn handle_seccomp_stop(cfg: &RunnerCfg, ps: &mut ProcState) {
                 ps.restore_arg0_idx = None;
                 ps.restore_arg0_val = 0;
                 ps.pend = Pend::ChownFallback;
+            } else if let Some(nlink) = stat_nlink {
+                ps.restore_arg0_idx = None;
+                ps.restore_arg0_val = 0;
+                ps.stat_buf_addr = if nr == SYS_STATX { arg4 } else { arg2 };
+                ps.stat_is_statx = nr == SYS_STATX;
+                ps.stat_nlink = nlink;
+                ps.pend = Pend::StatNlink;
             }
             return;
         }
@@ -1187,6 +1357,11 @@ fn handle_seccomp_stop(cfg: &RunnerCfg, ps: &mut ProcState) {
                 ps.restore_arg0_val = orig0;
                 ps.pend = if chown_fallback {
                     Pend::ChownFallback
+                } else if let Some(nlink) = stat_nlink {
+                    ps.stat_buf_addr = if nr == SYS_STATX { arg4 } else { arg2 };
+                    ps.stat_is_statx = nr == SYS_STATX;
+                    ps.stat_nlink = nlink;
+                    Pend::StatNlink
                 } else {
                     Pend::RestoreOne
                 };
@@ -1196,6 +1371,13 @@ fn handle_seccomp_stop(cfg: &RunnerCfg, ps: &mut ProcState) {
                     ps.restore_arg0_idx = None;
                     ps.restore_arg0_val = 0;
                     ps.pend = Pend::ChownFallback;
+                } else if let Some(nlink) = stat_nlink {
+                    ps.restore_arg0_idx = None;
+                    ps.restore_arg0_val = 0;
+                    ps.stat_buf_addr = if nr == SYS_STATX { arg4 } else { arg2 };
+                    ps.stat_is_statx = nr == SYS_STATX;
+                    ps.stat_nlink = nlink;
+                    ps.pend = Pend::StatNlink;
                 }
             }
             Err(e) => handle_emulate_ret(ps, &mut cr, e as i64),
@@ -1303,6 +1485,17 @@ fn handle_seccomp_stop(cfg: &RunnerCfg, ps: &mut ProcState) {
             && should_emulate_chown_eperm(&cfg.cred, regs_get_arg(&cr, 1), regs_get_arg(&cr, 2));
         #[cfg(not(target_arch = "x86_64"))]
         let chown_fallback = false;
+        #[cfg(target_arch = "x86_64")]
+        let stat_nlink = if matches!(nr, libc::SYS_stat | libc::SYS_lstat) && !cfg.vlinks_is_empty()
+        {
+            resolve_host_path_for_arg(cfg, ps.pid, &cr, 0, libc::AT_FDCWD, follow_arg0, false)
+                .as_deref()
+                .and_then(|h| cfg.vlinks_live_nlink(h))
+        } else {
+            None
+        };
+        #[cfg(not(target_arch = "x86_64"))]
+        let stat_nlink: Option<u32> = None;
         match rewrite_path_arg(
             cfg,
             ps.pid,
@@ -1319,6 +1512,11 @@ fn handle_seccomp_stop(cfg: &RunnerCfg, ps: &mut ProcState) {
                 ps.restore_arg0_val = orig0;
                 ps.pend = if chown_fallback {
                     Pend::ChownFallback
+                } else if let Some(nlink) = stat_nlink {
+                    ps.stat_buf_addr = regs_get_arg(&cr, 1);
+                    ps.stat_is_statx = false;
+                    ps.stat_nlink = nlink;
+                    Pend::StatNlink
                 } else {
                     Pend::RestoreOne
                 };
@@ -1328,6 +1526,13 @@ fn handle_seccomp_stop(cfg: &RunnerCfg, ps: &mut ProcState) {
                     ps.restore_arg0_idx = None;
                     ps.restore_arg0_val = 0;
                     ps.pend = Pend::ChownFallback;
+                } else if let Some(nlink) = stat_nlink {
+                    ps.restore_arg0_idx = None;
+                    ps.restore_arg0_val = 0;
+                    ps.stat_buf_addr = regs_get_arg(&cr, 1);
+                    ps.stat_is_statx = false;
+                    ps.stat_nlink = nlink;
+                    ps.pend = Pend::StatNlink;
                 }
             }
             Err(e) => handle_emulate_ret(ps, &mut cr, e as i64),
@@ -1562,6 +1767,9 @@ fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
             {
                 let fallback =
                     emulate_hardlink_fallback(&ps.link_old_host, &ps.link_new_host, ps.link_follow);
+                if fallback == 0 {
+                    cfg.vlinks_record(&ps.link_old_host, &ps.link_new_host);
+                }
                 regs_set_ret(&mut cr, fallback);
                 dirty = true;
             }
@@ -1585,6 +1793,26 @@ fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
                 regs_set_ret(&mut cr, 0);
                 dirty = true;
             }
+            if dirty {
+                let _ = regs_set(ps.pid, &cr);
+            }
+            false
+        }
+        Pend::StatNlink => {
+            let mut dirty = false;
+            if let Some(idx) = ps.restore_arg0_idx.take() {
+                if !(cfg!(target_arch = "aarch64") && idx == 0) {
+                    regs_set_arg(&mut cr, idx, ps.restore_arg0_val);
+                    dirty = true;
+                }
+                ps.restore_arg0_val = 0;
+            }
+            if regs_get_ret(&cr) == 0 && ps.stat_buf_addr != 0 && ps.stat_nlink >= 2 {
+                patch_stat_nlink(ps.pid, ps.stat_buf_addr, ps.stat_is_statx, ps.stat_nlink);
+            }
+            ps.stat_buf_addr = 0;
+            ps.stat_is_statx = false;
+            ps.stat_nlink = 0;
             if dirty {
                 let _ = regs_set(ps.pid, &cr);
             }
@@ -1755,6 +1983,7 @@ fn main() -> ExitCode {
     let paths = Arc::new(Mutex::new(paths));
     let cfg = RunnerCfg {
         paths,
+        vlinks: Mutex::new(VirtualLinks::default()),
         loader_path,
         _cwd: cwd,
         cred,
@@ -2387,5 +2616,42 @@ mod tests {
             0,
             0
         ));
+    }
+
+    #[test]
+    fn virtual_links_tracks_nlink_and_prunes_unlinked() {
+        let base = std::env::temp_dir().join(format!("caracal-vlinks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let a = base.join("a");
+        let b = base.join("b");
+        let c = base.join("c");
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        std::fs::write(&c, b"c").unwrap();
+        let ab = a.as_os_str().as_bytes();
+        let bb = b.as_os_str().as_bytes();
+        let cb = c.as_os_str().as_bytes();
+
+        let mut vl = VirtualLinks::default();
+        assert!(vl.is_empty());
+        vl.record_link(ab, bb);
+        assert_eq!(vl.live_nlink(ab), Some(2));
+        assert_eq!(vl.live_nlink(bb), Some(2));
+
+        vl.record_link(ab, cb);
+        assert_eq!(vl.live_nlink(ab), Some(3));
+        assert_eq!(vl.live_nlink(bb), Some(3));
+        assert_eq!(vl.live_nlink(cb), Some(3));
+
+        std::fs::remove_file(&c).unwrap();
+        assert_eq!(vl.live_nlink(ab), Some(2));
+        assert_eq!(vl.live_nlink(bb), Some(2));
+
+        std::fs::remove_file(&b).unwrap();
+        assert_eq!(vl.live_nlink(ab), None);
+        assert!(vl.is_empty());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
