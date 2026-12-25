@@ -502,14 +502,31 @@ private object StorePackages {
         return info
     }
 
+    private fun needsDpkgRecovery(rootfsDir: File): Boolean {
+        val hasUpdates = File(rootfsDir, "var/lib/dpkg/updates").listFiles().orEmpty().isNotEmpty()
+        val statusFile = File(rootfsDir, "var/lib/dpkg/status")
+        return when {
+            hasUpdates -> true
+            !statusFile.isFile -> false
+            else -> {
+                val statusText = runCatching { statusFile.readText(Charsets.UTF_8) }.getOrDefault("")
+                statusText.contains("Status: install ok unpacked") ||
+                    statusText.contains("Status: install ok half-configured") ||
+                    statusText.contains("Status: install ok half-installed") ||
+                    statusText.contains("reinstreq")
+            }
+        }
+    }
+
     private fun recoverInterruptedDpkg(
         env: StoreEnvironment,
         onOutput: (String) -> Unit,
     ): StoreOpResult? {
-        val dpkgUpdates = File(env.rootfsDir, "var/lib/dpkg/updates").listFiles().orEmpty()
-        if (dpkgUpdates.isEmpty()) return null
+        if (!needsDpkgRecovery(env.rootfsDir)) return null
         onOutput("Recovering interrupted dpkg transaction...")
-        val recoverCmd = "DEBIAN_FRONTEND=noninteractive /usr/bin/dpkg --configure -a"
+        val recoverCmd =
+            "DEBIAN_FRONTEND=noninteractive /usr/bin/dpkg --configure -a || " +
+                "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get install -f -y"
         val recoverExit = StoreRuntime.runRootfsShell(env, ShellLaunchSpec(recoverCmd), onOutput)
         return if (recoverExit != 0) {
             StoreOpResult(

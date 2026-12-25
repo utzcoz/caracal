@@ -8,6 +8,7 @@ const BPF_JSET: u16 = 0x40;
 const BPF_K: u16 = 0x00;
 
 const SECCOMP_RET_TRACE: u32 = 0x7ff0_0000;
+const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
 const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
 
 const SECCOMP_MODE_FILTER: libc::c_int = 2;
@@ -16,8 +17,11 @@ const PR_SET_SECCOMP: libc::c_int = 22;
 
 // struct seccomp_data { int nr; __u32 arch; __u64 ip; __u64 args[6]; }
 const OFF_NR: u32 = 0;
+const OFF_ARGS_0: u32 = 16;
 const OFF_ARGS_2: u32 = 16 + 2 * 8;
 const OFF_ARGS_3: u32 = 16 + 3 * 8;
+
+const NETLINK_AUDIT: u32 = 9;
 
 // Syscall numbers that older NDK/libc headers may omit.
 #[cfg(target_arch = "x86_64")]
@@ -149,7 +153,7 @@ fn build_seccomp_filter(cred_enabled: bool, anon_exec: bool) -> Vec<SockFilter> 
             &mut f,
             BPF_JMP | BPF_JEQ | BPF_K,
             0,
-            5,
+            6,
             libc::SYS_mmap as u32,
         );
         // args[2] = prot
@@ -171,7 +175,36 @@ fn build_seccomp_filter(cred_enabled: bool, anon_exec: bool) -> Vec<SockFilter> 
             libc::MAP_ANONYMOUS as u32,
         );
         emit(&mut f, BPF_RET | BPF_K, 0, 0, SECCOMP_RET_TRACE);
+        emit(&mut f, BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW);
     }
+
+    // Android SELinux denies NETLINK_AUDIT with EACCES, causing Debian's libaudit
+    // (used by groupadd/useradd) to abort. Return EPROTONOSUPPORT directly with no
+    // ptrace overhead so libaudit treats audit as unavailable and continues.
+    emit(
+        &mut f,
+        BPF_JMP | BPF_JEQ | BPF_K,
+        0,
+        5,
+        libc::SYS_socket as u32,
+    );
+    emit(&mut f, BPF_LD | BPF_W | BPF_ABS, 0, 0, OFF_ARGS_0);
+    emit(
+        &mut f,
+        BPF_JMP | BPF_JEQ | BPF_K,
+        0,
+        3,
+        libc::AF_NETLINK as u32,
+    );
+    emit(&mut f, BPF_LD | BPF_W | BPF_ABS, 0, 0, OFF_ARGS_2);
+    emit(&mut f, BPF_JMP | BPF_JEQ | BPF_K, 0, 1, NETLINK_AUDIT);
+    emit(
+        &mut f,
+        BPF_RET | BPF_K,
+        0,
+        0,
+        SECCOMP_RET_ERRNO | (libc::EPROTONOSUPPORT as u32),
+    );
 
     emit(&mut f, BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW);
     f
@@ -216,6 +249,7 @@ mod tests {
                 c if c == (BPF_LD | BPF_W | BPF_ABS) => {
                     acc = match insn.k {
                         OFF_NR => nr,
+                        OFF_ARGS_0 => args[0] as u32,
                         OFF_ARGS_2 => args[2] as u32,
                         OFF_ARGS_3 => args[3] as u32,
                         other => panic!("unexpected BPF offset {other}"),
@@ -313,5 +347,37 @@ mod tests {
             eval_bpf(&ae, libc::SYS_mmap as u32, exec_file),
             SECCOMP_RET_TRACE
         );
+
+        let audit_args = [
+            libc::AF_NETLINK as u64,
+            libc::SOCK_RAW as u64,
+            u64::from(NETLINK_AUDIT),
+            0,
+            0,
+            0,
+        ];
+        let route_args = [libc::AF_NETLINK as u64, libc::SOCK_RAW as u64, 0, 0, 0, 0];
+        let inet_args = [libc::AF_INET as u64, libc::SOCK_STREAM as u64, 0, 0, 0, 0];
+        let audit_ret = SECCOMP_RET_ERRNO | (libc::EPROTONOSUPPORT as u32);
+        for filter in [&base, &ae] {
+            for (idx, insn) in filter.iter().enumerate() {
+                if (insn.code & 0x07) == BPF_JMP {
+                    assert!(idx + 1 + (insn.jt as usize) < filter.len());
+                    assert!(idx + 1 + (insn.jf as usize) < filter.len());
+                }
+            }
+            assert_eq!(
+                eval_bpf(filter, libc::SYS_socket as u32, audit_args),
+                audit_ret
+            );
+            assert_eq!(
+                eval_bpf(filter, libc::SYS_socket as u32, route_args),
+                SECCOMP_RET_ALLOW
+            );
+            assert_eq!(
+                eval_bpf(filter, libc::SYS_socket as u32, inet_args),
+                SECCOMP_RET_ALLOW
+            );
+        }
     }
 }
