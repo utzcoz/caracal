@@ -1,0 +1,69 @@
+#!/bin/sh
+set -u
+
+STAMP_DIR="/var/lib/caracal/cache-stamps"
+mkdir -p "${STAMP_DIR}" 2>/dev/null || exit 0
+
+needs_refresh() {
+    stamp="$1"
+    target="$2"
+    [ -d "${target}" ] || return 1
+    if [ ! -f "${stamp}" ]; then
+        return 0
+    fi
+    if find "${target}" -maxdepth 3 -newer "${stamp}" -print -quit 2>/dev/null | grep -q .; then
+        return 0
+    fi
+    return 1
+}
+
+touch_stamp() {
+    stamp="$1"
+    touch "${stamp}" 2>/dev/null || true
+}
+
+if command -v glib-compile-schemas >/dev/null 2>&1; then
+    schemas="/usr/share/glib-2.0/schemas"
+    stamp="${STAMP_DIR}/glib-schemas"
+    if needs_refresh "${stamp}" "${schemas}"; then
+        glib-compile-schemas "${schemas}" >/dev/null 2>&1 || true
+        touch_stamp "${stamp}"
+    fi
+fi
+
+if command -v gdk-pixbuf-query-loaders >/dev/null 2>&1; then
+    stamp="${STAMP_DIR}/gdk-pixbuf"
+    if [ ! -f "${stamp}" ] || find /usr/lib -maxdepth 4 -path '*gdk-pixbuf-2.0/*/loaders*' -newer "${stamp}" -print -quit 2>/dev/null | grep -q .; then
+        gdk-pixbuf-query-loaders --update-cache >/dev/null 2>&1 || true
+        touch_stamp "${stamp}"
+    fi
+fi
+
+if command -v update-mime-database >/dev/null 2>&1; then
+    mime_dir="/usr/share/mime"
+    stamp="${STAMP_DIR}/mime-db"
+    if needs_refresh "${stamp}" "${mime_dir}/packages"; then
+        update-mime-database "${mime_dir}" >/dev/null 2>&1 || true
+        touch_stamp "${stamp}"
+    fi
+fi
+
+if command -v update-desktop-database >/dev/null 2>&1; then
+    apps_dir="/usr/share/applications"
+    stamp="${STAMP_DIR}/desktop-db"
+    if needs_refresh "${stamp}" "${apps_dir}"; then
+        update-desktop-database "${apps_dir}" >/dev/null 2>&1 || true
+        touch_stamp "${stamp}"
+    fi
+fi
+
+if command -v fc-cache >/dev/null 2>&1; then
+    fonts_dir="/usr/share/fonts"
+    stamp="${STAMP_DIR}/fontconfig"
+    if needs_refresh "${stamp}" "${fonts_dir}"; then
+        fc-cache -s >/dev/null 2>&1 || true
+        touch_stamp "${stamp}"
+    fi
+fi
+
+exit 0

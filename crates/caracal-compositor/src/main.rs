@@ -2482,6 +2482,19 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() >= 2 {
         match args[1].as_str() {
+            "--version-json" => {
+                let abi = if cfg!(target_arch = "aarch64") {
+                    "arm64"
+                } else if cfg!(target_arch = "x86_64") {
+                    "amd64"
+                } else {
+                    "other"
+                };
+                println!(
+                    "{{\"component\":\"caracal-compositor\",\"protoVersion\":{PROTO_VERSION},\"minProtoVersion\":{PROTO_VERSION},\"maxProtoVersion\":{PROTO_VERSION},\"abi\":\"{abi}\"}}"
+                );
+                return;
+            }
             "--list-quirks" => {
                 quirks::print_all_quirks();
                 return;

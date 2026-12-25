@@ -64,7 +64,7 @@ fn trace_sys(f: &mut Vec<SockFilter>, nr: u32) {
     emit(f, BPF_RET | BPF_K, 0, 0, SECCOMP_RET_TRACE);
 }
 
-fn build_seccomp_filter(fake_root: bool, anon_exec: bool) -> Vec<SockFilter> {
+fn build_seccomp_filter(cred_enabled: bool, anon_exec: bool) -> Vec<SockFilter> {
     let mut f = Vec::with_capacity(128);
 
     // Load syscall number.
@@ -120,7 +120,7 @@ fn build_seccomp_filter(fake_root: bool, anon_exec: bool) -> Vec<SockFilter> {
         trace_sys(&mut f, libc::SYS_lchown as u32);
     }
 
-    if fake_root {
+    if cred_enabled {
         trace_sys(&mut f, libc::SYS_getuid as u32);
         trace_sys(&mut f, libc::SYS_geteuid as u32);
         trace_sys(&mut f, libc::SYS_getgid as u32);
@@ -177,8 +177,8 @@ fn build_seccomp_filter(fake_root: bool, anon_exec: bool) -> Vec<SockFilter> {
     f
 }
 
-pub fn install_seccomp(fake_root: bool, anon_exec: bool) -> Result<(), i32> {
-    let f = build_seccomp_filter(fake_root, anon_exec);
+pub fn install_seccomp(cred_enabled: bool, anon_exec: bool) -> Result<(), i32> {
+    let f = build_seccomp_filter(cred_enabled, anon_exec);
 
     let prog = SockFprog {
         len: f.len() as libc::c_ushort,
@@ -276,9 +276,21 @@ mod tests {
             assert_eq!(eval_bpf(&base, nr as u32, [0; 6]), SECCOMP_RET_ALLOW);
         }
 
-        let fr = build_seccomp_filter(true, false);
-        for nr in [libc::SYS_getuid, libc::SYS_geteuid, libc::SYS_capget] {
-            assert_eq!(eval_bpf(&fr, nr as u32, [0; 6]), SECCOMP_RET_TRACE);
+        let cred = build_seccomp_filter(true, false);
+        for nr in [
+            libc::SYS_getuid,
+            libc::SYS_geteuid,
+            libc::SYS_getgid,
+            libc::SYS_getegid,
+            libc::SYS_getgroups,
+            libc::SYS_setuid,
+            libc::SYS_setgid,
+            libc::SYS_setgroups,
+            libc::SYS_fchown,
+            libc::SYS_capget,
+            libc::SYS_capset,
+        ] {
+            assert_eq!(eval_bpf(&cred, nr as u32, [0; 6]), SECCOMP_RET_TRACE);
         }
 
         let ae = build_seccomp_filter(false, true);

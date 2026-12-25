@@ -64,7 +64,7 @@ fi
 BUILD_DIR="${WORK_DIR}/build"
 MESON_ARGS=(
     --buildtype=release
-    --prefix=/usr
+    --prefix=/usr/local/lib/caracal/mesa
     -Dplatforms=wayland,x11
     -Dgallium-drivers=zink,swrast
     -Dvulkan-drivers=freedreno,virtio

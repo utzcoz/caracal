@@ -2,6 +2,10 @@
 // Avoid dropping privileges to _apt inside an unprivileged Android app UID.
 APT::Sandbox::User "root";
 Dir::Log::Terminal "";
+DPkg::Lock::Timeout "120";
+Acquire::Retries "3";
+Acquire::http::Timeout "30";
+Acquire::https::Timeout "30";
 Dpkg::Options {
    "--force-not-root";
    "--force-bad-path";

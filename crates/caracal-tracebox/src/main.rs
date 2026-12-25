@@ -90,11 +90,70 @@ extern "C" {
     static environ: *const *const libc::c_char;
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VirtCred {
+    enabled: bool,
+    uid: u32,
+    gid: u32,
+    groups: Vec<u32>,
+}
+
+impl VirtCred {
+    fn disabled() -> Self {
+        Self {
+            enabled: false,
+            uid: 0,
+            gid: 0,
+            groups: Vec::new(),
+        }
+    }
+
+    fn fake_root() -> Self {
+        Self {
+            enabled: true,
+            uid: 0,
+            gid: 0,
+            groups: vec![0],
+        }
+    }
+
+    fn is_fake_root(&self) -> bool {
+        self.enabled && self.uid == 0
+    }
+
+    fn is_virt_user(&self) -> bool {
+        self.enabled && self.uid != 0
+    }
+}
+
+const PROTECTED_SYSTEM_PREFIXES: &[&[u8]] = &[
+    b"/etc",
+    b"/usr",
+    b"/bin",
+    b"/sbin",
+    b"/lib",
+    b"/lib64",
+    b"/var/lib/dpkg",
+    b"/var/lib/apt",
+    b"/root",
+];
+
+fn is_protected_system_path(guest_path: &[u8]) -> bool {
+    let Ok(norm) = path_translate::path_normalize(guest_path) else {
+        return false;
+    };
+    PROTECTED_SYSTEM_PREFIXES.iter().any(|prefix| {
+        norm.starts_with(prefix)
+            && (norm.len() == prefix.len() || norm.get(prefix.len()) == Some(&b'/'))
+    })
+}
+
 struct RunnerCfg {
     paths: Arc<Mutex<PathCtx>>,
     loader_path: Vec<u8>,
     _cwd: Vec<u8>,
-    fake_root: bool,
+    cred: VirtCred,
+    landlock_profile: landlock::LandlockProfile,
     anon_exec: bool,
     verbose: bool,
 }
@@ -110,7 +169,8 @@ fn is_write_open_flags(flags: u64) -> bool {
         return false;
     }
     let acc = flags & (libc::O_ACCMODE as u64);
-    acc != (libc::O_RDONLY as u64) || (flags & ((libc::O_CREAT | libc::O_TRUNC) as u64)) != 0
+    acc != (libc::O_RDONLY as u64)
+        || (flags & ((libc::O_CREAT | libc::O_TRUNC | libc::O_APPEND) as u64)) != 0
 }
 
 fn align_up_u64(v: u64, pg: u64) -> u64 {
@@ -299,14 +359,19 @@ fn rewrite_path_arg(
     let Ok(guest_path) = mem_read_cstr(pid, orig_ptr, PATH_MAX) else {
         return Ok(None);
     };
-    let Ok((host_path, is_ro)) =
-        cfg.lock_paths()
-            .guest_to_host_ex(pid, dirfd, &guest_path, follow_last)
-    else {
-        return Ok(None);
+    let (host_path, is_ro, resolved_guest) = {
+        let paths = cfg.lock_paths();
+        let Ok((hp, ro)) = paths.guest_to_host_ex(pid, dirfd, &guest_path, follow_last) else {
+            return Ok(None);
+        };
+        let rg = paths.host_to_guest(&hp);
+        (hp, ro, rg)
     };
     if deny_readonly && is_ro {
         return Err(-libc::EROFS);
+    }
+    if deny_readonly && cfg.cred.is_virt_user() && is_protected_system_path(&resolved_guest) {
+        return Err(-libc::EACCES);
     }
     if guest_path == host_path {
         return Ok(None);
@@ -672,13 +737,59 @@ fn handle_seccomp_stop(cfg: &RunnerCfg, ps: &mut ProcState) {
         return;
     }
 
-    if cfg.fake_root {
+    if cfg.cred.enabled {
         match nr {
-            libc::SYS_getuid
-            | libc::SYS_geteuid
-            | libc::SYS_getgid
-            | libc::SYS_getegid
-            | libc::SYS_setuid
+            libc::SYS_getuid | libc::SYS_geteuid => {
+                handle_emulate_ret(ps, &mut cr, cfg.cred.uid as i64);
+                return;
+            }
+            libc::SYS_getgid | libc::SYS_getegid => {
+                handle_emulate_ret(ps, &mut cr, cfg.cred.gid as i64);
+                return;
+            }
+            libc::SYS_getresuid => {
+                let uid_bytes = cfg.cred.uid.to_ne_bytes();
+                for idx in 0..3 {
+                    let a = regs_get_arg(&cr, idx);
+                    if a != 0 {
+                        let _ = mem_write(ps.pid, a, &uid_bytes);
+                    }
+                }
+                handle_emulate_ret(ps, &mut cr, 0);
+                return;
+            }
+            libc::SYS_getresgid => {
+                let gid_bytes = cfg.cred.gid.to_ne_bytes();
+                for idx in 0..3 {
+                    let a = regs_get_arg(&cr, idx);
+                    if a != 0 {
+                        let _ = mem_write(ps.pid, a, &gid_bytes);
+                    }
+                }
+                handle_emulate_ret(ps, &mut cr, 0);
+                return;
+            }
+            libc::SYS_getgroups => {
+                let sz = regs_get_arg(&cr, 0) as libc::c_int;
+                let list = regs_get_arg(&cr, 1);
+                let len = cfg.cred.groups.len();
+                if sz == 0 {
+                    handle_emulate_ret(ps, &mut cr, len as i64);
+                    return;
+                }
+                if sz < 0 || (sz as usize) < len {
+                    handle_emulate_ret(ps, &mut cr, -(libc::EINVAL as i64));
+                    return;
+                }
+                if list != 0 {
+                    for (idx, &gid) in cfg.cred.groups.iter().enumerate() {
+                        let _ = mem_write(ps.pid, list + (idx as u64) * 4, &gid.to_ne_bytes());
+                    }
+                }
+                handle_emulate_ret(ps, &mut cr, len as i64);
+                return;
+            }
+            libc::SYS_setuid
             | libc::SYS_setgid
             | libc::SYS_setreuid
             | libc::SYS_setregid
@@ -690,28 +801,83 @@ fn handle_seccomp_stop(cfg: &RunnerCfg, ps: &mut ProcState) {
             | libc::SYS_fchown
             | libc::SYS_capset
             | libc::SYS_capget => {
-                handle_emulate_ret(ps, &mut cr, 0);
-                return;
-            }
-            libc::SYS_getresuid | libc::SYS_getresgid => {
-                let zero = 0u32.to_ne_bytes();
-                for idx in 0..3 {
-                    let a = regs_get_arg(&cr, idx);
-                    if a != 0 {
-                        let _ = mem_write(ps.pid, a, &zero);
+                let ret = if cfg.cred.is_fake_root() {
+                    0
+                } else {
+                    let own_uid = cfg.cred.uid;
+                    let own_gid = cfg.cred.gid;
+                    let id_ok = |val: u64, own: u32| {
+                        let v = val as u32;
+                        v == own || v == u32::MAX
+                    };
+                    match nr {
+                        libc::SYS_capget => 0,
+                        libc::SYS_setgroups | libc::SYS_capset => -(libc::EPERM as i64),
+                        libc::SYS_setuid | libc::SYS_setfsuid => {
+                            if (regs_get_arg(&cr, 0) as u32) == own_uid {
+                                0
+                            } else {
+                                -(libc::EPERM as i64)
+                            }
+                        }
+                        libc::SYS_setgid | libc::SYS_setfsgid => {
+                            if (regs_get_arg(&cr, 0) as u32) == own_gid {
+                                0
+                            } else {
+                                -(libc::EPERM as i64)
+                            }
+                        }
+                        libc::SYS_setreuid => {
+                            if id_ok(regs_get_arg(&cr, 0), own_uid)
+                                && id_ok(regs_get_arg(&cr, 1), own_uid)
+                            {
+                                0
+                            } else {
+                                -(libc::EPERM as i64)
+                            }
+                        }
+                        libc::SYS_setregid => {
+                            if id_ok(regs_get_arg(&cr, 0), own_gid)
+                                && id_ok(regs_get_arg(&cr, 1), own_gid)
+                            {
+                                0
+                            } else {
+                                -(libc::EPERM as i64)
+                            }
+                        }
+                        libc::SYS_setresuid => {
+                            if id_ok(regs_get_arg(&cr, 0), own_uid)
+                                && id_ok(regs_get_arg(&cr, 1), own_uid)
+                                && id_ok(regs_get_arg(&cr, 2), own_uid)
+                            {
+                                0
+                            } else {
+                                -(libc::EPERM as i64)
+                            }
+                        }
+                        libc::SYS_setresgid => {
+                            if id_ok(regs_get_arg(&cr, 0), own_gid)
+                                && id_ok(regs_get_arg(&cr, 1), own_gid)
+                                && id_ok(regs_get_arg(&cr, 2), own_gid)
+                            {
+                                0
+                            } else {
+                                -(libc::EPERM as i64)
+                            }
+                        }
+                        libc::SYS_fchown => {
+                            if id_ok(regs_get_arg(&cr, 1), own_uid)
+                                && id_ok(regs_get_arg(&cr, 2), own_gid)
+                            {
+                                0
+                            } else {
+                                -(libc::EPERM as i64)
+                            }
+                        }
+                        _ => -(libc::EPERM as i64),
                     }
-                }
-                handle_emulate_ret(ps, &mut cr, 0);
-                return;
-            }
-            libc::SYS_getgroups => {
-                let sz = regs_get_arg(&cr, 0) as libc::c_int;
-                let list = regs_get_arg(&cr, 1);
-                if sz > 0 && list != 0 {
-                    let zero = 0u32.to_ne_bytes();
-                    let _ = mem_write(ps.pid, list, &zero);
-                }
-                handle_emulate_ret(ps, &mut cr, 1);
+                };
+                handle_emulate_ret(ps, &mut cr, ret);
                 return;
             }
             _ => {}
@@ -1179,8 +1345,20 @@ fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
 
 fn usage(prog: &str) {
     eprintln!(
-        "Usage: {prog} -r <rootfs> -l <loader> [-0] [-w <cwd>] [-b host:guest] [--late-binds-sock <path>] [--anon-exec] [-v] [--probe] -- <cmd> [args...]"
+        "Usage: {prog} -r <rootfs> -l <loader> [-0] [--uid <u32>] [--gid <u32>] [--groups <g1,g2,...>] [--landlock-profile <none|user|compositor|admin>] [-w <cwd>] [-b host:guest] [--late-binds-sock <path>] [--anon-exec] [-v] [--probe] -- <cmd> [args...]"
     );
+}
+
+fn parse_groups(spec: &str) -> Result<Vec<u32>, ()> {
+    if spec.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for part in spec.split(',') {
+        let g = part.parse::<u32>().map_err(|_| ())?;
+        out.push(g);
+    }
+    Ok(out)
 }
 
 fn main() -> ExitCode {
@@ -1197,7 +1375,8 @@ fn main() -> ExitCode {
     let mut late_binds_sock: Option<PathBuf> = std::env::var_os("CARACAL_LATE_BINDS_SOCK")
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
-    let mut fake_root = false;
+    let mut cred = VirtCred::disabled();
+    let mut landlock_profile = landlock::LandlockProfile::None;
     let mut anon_exec = false;
     let mut verbose = false;
     let mut print_probe = false;
@@ -1227,7 +1406,44 @@ fn main() -> ExitCode {
             i += 1;
             late_binds_sock = Some(PathBuf::from(&args[i]));
         } else if a == b"-0" {
-            fake_root = true;
+            cred = VirtCred::fake_root();
+        } else if a == b"--uid" && i + 1 < args.len() {
+            i += 1;
+            let s = args[i].to_string_lossy();
+            let Ok(uid) = s.parse::<u32>() else {
+                eprintln!("caracal-tracebox: invalid --uid '{s}'");
+                return ExitCode::from(2);
+            };
+            cred.enabled = true;
+            cred.uid = uid;
+        } else if a == b"--gid" && i + 1 < args.len() {
+            i += 1;
+            let s = args[i].to_string_lossy();
+            let Ok(gid) = s.parse::<u32>() else {
+                eprintln!("caracal-tracebox: invalid --gid '{s}'");
+                return ExitCode::from(2);
+            };
+            cred.enabled = true;
+            cred.gid = gid;
+        } else if a == b"--groups" && i + 1 < args.len() {
+            i += 1;
+            let s = args[i].to_string_lossy();
+            let Ok(groups) = parse_groups(&s) else {
+                eprintln!("caracal-tracebox: invalid --groups '{s}'");
+                return ExitCode::from(2);
+            };
+            cred.enabled = true;
+            cred.groups = groups;
+        } else if a == b"--landlock-profile" && i + 1 < args.len() {
+            i += 1;
+            let s = args[i].to_string_lossy();
+            let Ok(profile) = landlock::LandlockProfile::parse(&s) else {
+                eprintln!(
+                    "caracal-tracebox: invalid --landlock-profile '{s}' (expected none|user|compositor|admin)"
+                );
+                return ExitCode::from(2);
+            };
+            landlock_profile = profile;
         } else if a == b"--anon-exec" {
             anon_exec = true;
         } else if a == b"-v" {
@@ -1291,7 +1507,8 @@ fn main() -> ExitCode {
         paths,
         loader_path,
         _cwd: cwd,
-        fake_root,
+        cred,
+        landlock_profile,
         anon_exec,
         verbose,
     };
@@ -1299,16 +1516,33 @@ fn main() -> ExitCode {
     if cfg.verbose {
         let rootfs_str = String::from_utf8_lossy(&cfg.lock_paths().rootfs).into_owned();
         eprintln!(
-            "caracal-tracebox: rootfs={} loader={} landlock_abi={} fake_root={} anon_exec={}",
+            "caracal-tracebox: rootfs={} loader={} landlock_abi={} landlock_profile={:?} cred_enabled={} uid={} gid={} anon_exec={}",
             rootfs_str,
             String::from_utf8_lossy(&cfg.loader_path),
             landlock::landlock_abi(),
-            i32::from(cfg.fake_root),
+            cfg.landlock_profile,
+            i32::from(cfg.cred.enabled),
+            cfg.cred.uid,
+            cfg.cred.gid,
             i32::from(cfg.anon_exec),
         );
     }
 
-    // Prepare child execve arguments before fork() so the child avoids heap allocation.
+    // Prepare child execve arguments and Landlock paths before fork()
+    // so the child avoids heap allocation.
+    let rootfs_for_ll = cfg.lock_paths().rootfs.clone();
+    let loader_dir_for_ll: Vec<u8> = PathBuf::from(std::ffi::OsStr::from_bytes(&cfg.loader_path))
+        .parent()
+        .map(|p| p.as_os_str().as_bytes().to_vec())
+        .unwrap_or_else(|| b"/".to_vec());
+    let rw_binds_for_ll: Vec<Vec<u8>> = binds
+        .iter()
+        .filter_map(|spec| {
+            spec.iter()
+                .position(|&b| b == b':')
+                .map(|colon| spec[..colon].to_vec())
+        })
+        .collect();
     let mut cmd_cstrings: Vec<CString> = Vec::with_capacity(args.len() - cmd_start);
     for a in &args[cmd_start..] {
         match CString::new(a.as_bytes()) {
@@ -1345,7 +1579,18 @@ fn main() -> ExitCode {
             }
             libc::close(sync_pipe[0]);
 
-            if let Err(e) = seccomp::install_seccomp(cfg.fake_root, cfg.anon_exec) {
+            if let Err(e) = landlock::apply_profile(
+                cfg.landlock_profile,
+                &rootfs_for_ll,
+                &loader_dir_for_ll,
+                &rw_binds_for_ll,
+            ) {
+                let msg = format!("caracal-tracebox: landlock failed: errno={}\n", -e);
+                libc::write(2, msg.as_ptr().cast(), msg.len());
+                libc::_exit(127);
+            }
+
+            if let Err(e) = seccomp::install_seccomp(cfg.cred.enabled, cfg.anon_exec) {
                 let msg = format!("caracal-tracebox: seccomp failed: errno={}\n", -e);
                 libc::write(2, msg.as_ptr().cast(), msg.len());
                 libc::_exit(127);
@@ -1574,7 +1819,7 @@ fn main() -> ExitCode {
         if sig == libc::SIGSYS {
             let need_more = {
                 let ps = procs.get_mut(&pid).expect("proc entry exists");
-                handle_sigsys(ps, cfg.fake_root, cfg.verbose)
+                handle_sigsys(ps, cfg.cred.is_fake_root(), cfg.verbose)
             };
             let req = if need_more {
                 libc::PTRACE_SYSCALL
@@ -1606,4 +1851,95 @@ fn main() -> ExitCode {
         eprintln!("caracal-tracebox: used PTRACE_PEEKDATA/POKEDATA fallback");
     }
     ExitCode::from((exit_code & 0xff) as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn virt_cred_modes() {
+        let off = VirtCred::disabled();
+        assert!(!off.enabled);
+        assert!(!off.is_fake_root());
+        assert!(!off.is_virt_user());
+
+        let root = VirtCred::fake_root();
+        assert!(root.enabled);
+        assert!(root.is_fake_root());
+        assert!(!root.is_virt_user());
+        assert_eq!(root.uid, 0);
+        assert_eq!(root.gid, 0);
+        assert_eq!(root.groups, vec![0]);
+
+        let user = VirtCred {
+            enabled: true,
+            uid: 1000,
+            gid: 1000,
+            groups: vec![1000, 44],
+        };
+        assert!(user.enabled);
+        assert!(!user.is_fake_root());
+        assert!(user.is_virt_user());
+    }
+
+    #[test]
+    fn protected_system_paths() {
+        for p in [
+            b"/etc".as_slice(),
+            b"/etc/passwd",
+            b"/usr/bin/env",
+            b"/bin/sh",
+            b"/sbin/init",
+            b"/lib/x86_64-linux-gnu/libc.so.6",
+            b"/lib64/ld-linux-x86-64.so.2",
+            b"/var/lib/dpkg/status",
+            b"/var/lib/apt/lists/foo",
+            b"/root",
+            b"/root/.bashrc",
+            b"/home/caracal/../../etc/shadow",
+        ] {
+            assert!(
+                is_protected_system_path(p),
+                "expected protected: {}",
+                String::from_utf8_lossy(p)
+            );
+        }
+        for p in [
+            b"/home/caracal".as_slice(),
+            b"/home/caracal/.config",
+            b"/tmp/foo",
+            b"/var/tmp/bar",
+            b"/var/cache/test",
+            b"/etcetera/file",
+            b"/rootdir/file",
+            b"/usrlocal/bin/app",
+        ] {
+            assert!(
+                !is_protected_system_path(p),
+                "expected unprotected: {}",
+                String::from_utf8_lossy(p)
+            );
+        }
+    }
+
+    #[test]
+    fn write_open_flags_detection() {
+        assert!(!is_write_open_flags(libc::O_RDONLY as u64));
+        assert!(!is_write_open_flags((libc::O_PATH | libc::O_RDWR) as u64));
+        assert!(is_write_open_flags(libc::O_WRONLY as u64));
+        assert!(is_write_open_flags(libc::O_RDWR as u64));
+        assert!(is_write_open_flags(libc::O_CREAT as u64));
+        assert!(is_write_open_flags(libc::O_TRUNC as u64));
+        assert!(is_write_open_flags(libc::O_APPEND as u64));
+    }
+
+    #[test]
+    fn parse_groups_valid_and_invalid() {
+        assert_eq!(parse_groups(""), Ok(vec![]));
+        assert_eq!(parse_groups("0"), Ok(vec![0]));
+        assert_eq!(parse_groups("1000,44,109"), Ok(vec![1000, 44, 109]));
+        assert_eq!(parse_groups("1000,bad"), Err(()));
+        assert_eq!(parse_groups("1000,"), Err(()));
+    }
 }

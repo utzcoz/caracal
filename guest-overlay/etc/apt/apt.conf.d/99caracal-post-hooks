@@ -1,0 +1,2 @@
+// Run deferred desktop cache refreshes after dpkg invocations.
+DPkg::Post-Invoke { "/usr/local/libexec/caracal-post-dpkg || true"; };

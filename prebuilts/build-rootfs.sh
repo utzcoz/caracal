@@ -43,7 +43,7 @@ if [[ "${DEBIAN_IMAGE_REF}" == *REPLACE_WITH_* ]]; then
     exit 1
 fi
 
-mkdir -p "${OUT_DIR}" "${WORK_DIR}/overlay/usr/bin" "${WORK_DIR}/overlay/usr/lib/caracal"
+mkdir -p "${OUT_DIR}" "${WORK_DIR}/overlay/usr/local/bin" "${WORK_DIR}/overlay/usr/local/lib"
 
 echo "Pulling pinned base image (${PLATFORM}): ${DEBIAN_IMAGE_REF}"
 if command -v docker >/dev/null 2>&1; then
@@ -70,7 +70,7 @@ tar -xf "${BASE_TAR}" -C "${ROOTFS_DIR}"
 # Assemble Caracal overlay
 for bin in caracal-compositor caracal-audio-fwd; do
     if [[ -f "${COMPOSITOR_DIR}/${bin}" ]]; then
-        install -m 0755 "${COMPOSITOR_DIR}/${bin}" "${WORK_DIR}/overlay/usr/bin/${bin}"
+        install -m 0755 "${COMPOSITOR_DIR}/${bin}" "${WORK_DIR}/overlay/usr/local/bin/${bin}"
     else
         echo "warning: missing ${COMPOSITOR_DIR}/${bin}; run build-compositor.sh first" >&2
     fi
@@ -78,7 +78,7 @@ done
 
 if [[ -f "${COMPOSITOR_DIR}/libcaracal_shim.so" ]]; then
     install -m 0755 "${COMPOSITOR_DIR}/libcaracal_shim.so" \
-        "${WORK_DIR}/overlay/usr/lib/caracal/libcaracal_shim.so"
+        "${WORK_DIR}/overlay/usr/local/lib/libcaracal_shim.so"
 fi
 
 if [[ -n "${MESA_ARCHIVE:-}" ]]; then
