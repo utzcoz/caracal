@@ -9,6 +9,7 @@ import dev.caracal.backend.tracebox.TraceboxBackend
 import dev.caracal.protocol.CaracalBridgesNative
 import dev.caracal.protocol.CaracalHostNative
 import dev.caracal.protocol.GuestPtyNative
+import dev.caracal.protocol.PtySession
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -345,7 +346,7 @@ class CaracalGuestE2eInstrumentationTest {
         return lastRc
     }
 
-    private fun readPtyOutput(session: dev.caracal.protocol.PtySession): String {
+    private fun readPtyOutput(session: PtySession): String {
         val sb = StringBuilder()
         val buf = ByteArray(4096)
         try {

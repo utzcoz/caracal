@@ -22,6 +22,12 @@ naming:
     excludes: ['**/test/**', '**/androidTest/**']
 
 style:
+  UnnecessaryFullyQualifiedName:
+    active: true
+  UnusedImport:
+    active: true
+  WildcardImport:
+    active: true
   MaxLineLength:
     active: true
     maxLineLength: 120

@@ -34,7 +34,8 @@ class CaracalHostService : Service() {
             override fun onWindowCreated(token: Long, width: Int, height: Int, title: String) {
                 Log.i(
                     TAG,
-                    "onWindowCreated token=0x${java.lang.Long.toHexString(token)} " + "${width}x$height title='$title'",
+                    "onWindowCreated token=0x${token.toULong().toString(HEX_RADIX)} " +
+                        "${width}x$height title='$title'",
                 )
                 activeWindowsMap[token] = WindowInfo(token, width, height, title)
                 mainHandler.post {
@@ -43,7 +44,7 @@ class CaracalHostService : Service() {
             }
 
             override fun onWindowDestroyed(token: Long) {
-                Log.i(TAG, "onWindowDestroyed token=0x${java.lang.Long.toHexString(token)}")
+                Log.i(TAG, "onWindowDestroyed token=0x${token.toULong().toString(HEX_RADIX)}")
                 activeWindowsMap.remove(token)
                 val listener = destroyListeners.remove(token)
                 if (listener != null) {
@@ -152,6 +153,7 @@ class CaracalHostService : Service() {
 
     companion object {
         private const val TAG = "Caracal"
+        private const val HEX_RADIX = 16
         private const val CHANNEL_ID = "caracal_host_channel"
         private const val NOTIFICATION_ID = 1001
         private const val EALREADY_RC = -114

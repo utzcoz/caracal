@@ -1,6 +1,7 @@
 package dev.caracal.app
 
 import android.content.Context
+import android.os.Build
 import android.os.Process
 import android.provider.DocumentsContract
 import android.system.Os
@@ -10,6 +11,7 @@ import dev.caracal.backend.api.BackendTier
 import dev.caracal.backend.tracebox.TraceboxBackend
 import dev.caracal.protocol.CaracalBridgesNative
 import dev.caracal.protocol.GuestPtyNative
+import dev.caracal.protocol.PtySession
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -213,7 +215,7 @@ class CaracalRuntimeInstrumentationTest {
     fun appStoreFiltersCatalogByHostArchitectureAndReadsInstalledDebs() {
         val hostArch = HostArchitecture.detect()
         val expectedFromAbi =
-            if (android.os.Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a") {
+            if (Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a") {
                 HostArchitecture.ARM64
             } else {
                 HostArchitecture.X86_64
@@ -242,7 +244,7 @@ class CaracalRuntimeInstrumentationTest {
         }
     }
 
-    private fun readPtyOutput(session: dev.caracal.protocol.PtySession): String {
+    private fun readPtyOutput(session: PtySession): String {
         val sb = StringBuilder()
         val buf = ByteArray(4096)
         try {

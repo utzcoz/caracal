@@ -21,6 +21,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 /**
  * Simulates a scrcpy-style extended external display using a private [VirtualDisplay] (never mirroring display 0 or
@@ -363,9 +364,9 @@ private object ExternalDisplayHelpers {
     }
 
     fun isBgColor(pixel: Int): Boolean =
-        kotlin.math.abs(Color.red(pixel) - EXPECTED_BG_R) <= CHANNEL_TOL &&
-            kotlin.math.abs(Color.green(pixel) - EXPECTED_BG_G) <= CHANNEL_TOL &&
-            kotlin.math.abs(Color.blue(pixel) - EXPECTED_BG_B) <= CHANNEL_TOL
+        abs(Color.red(pixel) - EXPECTED_BG_R) <= CHANNEL_TOL &&
+            abs(Color.green(pixel) - EXPECTED_BG_G) <= CHANNEL_TOL &&
+            abs(Color.blue(pixel) - EXPECTED_BG_B) <= CHANNEL_TOL
 
     fun countMovingBarPixels(bitmap: Bitmap): Int {
         var count = 0

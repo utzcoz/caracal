@@ -2,6 +2,7 @@ package dev.caracal.bridge
 
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.Signature
@@ -100,7 +101,7 @@ class BridgeApkBuilderAndVerifierTest {
         error("Missing assets/caracal-bridge.json")
     }
 
-    private fun buildMinimalCert(kp: java.security.KeyPair): ByteArray {
+    private fun buildMinimalCert(kp: KeyPair): ByteArray {
         val algId = derTlv(0x30, derTlv(0x06, byteArrayOf(0x2a, 0x86.toByte(), 0x48, 0xce.toByte(), 0x3d, 4, 3, 2)))
         val cn =
             derTlv(

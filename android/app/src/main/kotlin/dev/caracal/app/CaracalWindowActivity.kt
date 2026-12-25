@@ -38,14 +38,14 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
 
         if (windowToken != 0L) {
             CaracalHostService.registerDestroyListener(windowToken) {
-                Log.i(TAG, "Closing CaracalWindowActivity for token=0x${java.lang.Long.toHexString(windowToken)}")
+                Log.i(TAG, "Closing CaracalWindowActivity for token=0x${windowToken.toULong().toString(HEX_RADIX)}")
                 finish()
             }
         }
 
         Log.i(
             TAG,
-            "CaracalWindowActivity created token=0x${java.lang.Long.toHexString(windowToken)} " +
+            "CaracalWindowActivity created token=0x${windowToken.toULong().toString(HEX_RADIX)} " +
                 "${width}x$height title='$title'",
         )
     }
@@ -171,6 +171,7 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
 
     companion object {
         private const val TAG = "Caracal"
+        private const val HEX_RADIX = 16
 
         const val EXTRA_WINDOW_TOKEN = "caracal.window_token"
         const val EXTRA_WINDOW_WIDTH = "caracal.window_width"

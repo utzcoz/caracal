@@ -160,11 +160,12 @@ internal class CompositorDemoRunner(
     private fun verifyFramesAndLifecycle(compProc: Process, clientProc: Process): Boolean {
         val (token, frames, pixel) = awaitWindowFrames()
         val pixelHex = "0x%08x".format(pixel)
-        log("Compositor: observed token=0x${java.lang.Long.toHexString(token)} frames=$frames lastPixelRgba=$pixelHex")
+        val tokenHex = token.toULong().toString(HEX_RADIX)
+        log("Compositor: observed token=0x$tokenHex frames=$frames lastPixelRgba=$pixelHex")
         if (token == 0L || frames < MIN_DEMO_FRAMES || pixel != EXPECTED_TEST_PIXEL_RGBA) {
             log(
                 "CARACAL_COMPOSITOR_FAIL frames=$frames pixel=$pixelHex " +
-                    "windowToken=0x${java.lang.Long.toHexString(token)}",
+                    "windowToken=0x${token.toULong().toString(HEX_RADIX)}",
             )
             return false
         }
@@ -187,7 +188,7 @@ internal class CompositorDemoRunner(
         return if (!ctrlAfterKill && CaracalHostService.isRunning()) {
             log(
                 "CARACAL_COMPOSITOR_PASS frames=$frames pixel=$pixelHex " +
-                    "windowToken=0x${java.lang.Long.toHexString(token)}",
+                    "windowToken=0x${token.toULong().toString(HEX_RADIX)}",
             )
             true
         } else {
@@ -291,6 +292,7 @@ internal class CompositorDemoRunner(
     }
 
     companion object {
+        private const val HEX_RADIX = 16
         private const val BROKER_TIMEOUT_MS = 5_000L
         private const val FRAME_TIMEOUT_MS = 10_000L
         private const val DISCONNECT_TIMEOUT_MS = 3_000L
