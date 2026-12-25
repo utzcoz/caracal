@@ -2,7 +2,31 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-NDK="${ANDROID_NDK_HOME:-/home/dev/Android/Sdk/ndk/28.2.13676358}"
+resolve_ndk() {
+  local sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/home/dev/Android/Sdk}}"
+  local candidates=(
+    "${ANDROID_NDK_HOME:-}"
+    "${ANDROID_NDK_ROOT:-}"
+    "${sdk_root}/ndk/28.2.13676358"
+  )
+  local c
+  for c in "${candidates[@]}"; do
+    if [[ -n "${c}" && -d "${c}/toolchains/llvm/prebuilt/linux-x86_64/bin" ]]; then
+      echo "${c}"
+      return 0
+    fi
+  done
+  if [[ -d "${sdk_root}/ndk" ]]; then
+    local newest
+    newest="$(find "${sdk_root}/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1 || true)"
+    if [[ -n "${newest}" && -d "${newest}/toolchains/llvm/prebuilt/linux-x86_64/bin" ]]; then
+      echo "${newest}"
+      return 0
+    fi
+  fi
+  echo "${sdk_root}/ndk/28.2.13676358"
+}
+NDK="$(resolve_ndk)"
 API=34
 MODE="${1:---host}"
 
