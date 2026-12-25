@@ -35,13 +35,15 @@ Recorded directly from Caracal's Wayland surfaces on a stock **Pixel 8** (`arm64
 
 ## Key Features
 
+- **Material 3 Adaptive & Expressive UI:** Built in Jetpack Compose (`compose-bom:2026.12.00`, `material3:1.5.0`, `material3.adaptive:1.3.0`) with automatic `NavigationBar` (`< 600dp`), `NavigationRail` (`600–839dp`), and `PermanentDrawerSheet` (`>= 840dp`), two-pane Setup, Store, Settings, Diagnostics, and a built-in Open-Source Licenses viewer bundling Apache-2.0 and third-party notices.
 - **Unprivileged Multi-Window Runtime:** Runs inside normal `untrusted_app` using a pure-Rust `ptrace` + `seccomp-BPF` + Landlock + `--anon-exec` supervisor (`caracal-tracebox`) and a zero-`DT_NEEDED` `#![no_std]` static-PIE loader (`caracal-loader`).
-- **Pure-Rust Wayland Compositor & Audio:** `caracal-compositor` exposes `wl_compositor`, `wl_subcompositor`, `wl_shm`, `xdg_wm_base`, `wl_seat`, `wl_output`, `wl_data_device_manager`, and `zwp_text_input_manager_v3`, paired with `caracal-audio-fwd` (AAudio) and app quirk profiles.
+- **Standard User, Landlock & Safe Updates:** Desktop sessions run as standard user `caracal` (`uid 1000`, `/home/caracal`) with ABI-safe kernel Landlock profiles (`none`/`user`/`compositor`/`admin`), dynamic DNS synced from Android `ConnectivityManager` (`HostDnsResolver`), atomic runtime migrations (`SubsystemMigrator`), and independent Debian **Software Updates** in Settings.
+- **Pure-Rust Wayland Compositor, Input & Audio:** `caracal-compositor` exposes `wl_compositor`, `wl_subcompositor`, `wl_shm`, `xdg_wm_base`, `wl_seat`, `wl_output`, `wl_data_device_manager`, and `zwp_text_input_manager_v3`, with full hardware keyboard/IME (`InputEventMapper`, XKB US-QWERTY), mouse hover/chords/wheel, `caracal-audio-fwd` (AAudio), and app quirk profiles.
 - **Isolated `:gpu` Process:** Host Vulkan `gfxstream`/Venus and `AHardwareBuffer` run inside a dedicated `:gpu` service process (`caracal-gpu`) with automatic crash recovery and opt-in (default-off) experimental Turnip/KGSL support.
 - **Architecture-Aware App Store:** Detects the host ABI (`arm64-v8a` → `arm64`, `x86_64` → `amd64`), verifies the Ed25519-signed catalog (`catalog/catalog.json`), hides incompatible apps (e.g., `box64` on `arm64` only, `wine` on `x86_64` only), resolves per-arch `.deb` URLs (e.g., VS Code), reads real `/var/lib/dpkg/status`, supports `Install`/`Launch`/`Pin`/`Uninstall`, and handles `.deb` intents.
-- **Host Bridges & Security:** Scoped `DocumentsProvider`, live read-only/read-write late-bind mounts (`CRLB`), V4L2 camera bridge, Android KeyStore AES-GCM secret store, clipboard/IME sync, and `0700`/`0600` UNIX sockets checked with `SO_PEERCRED`.
+- **Host Bridges & Security:** Scoped `DocumentsProvider` (`/home/caracal` as **Caracal Files**), live read-only/read-write late-bind mounts (`CRLB`), V4L2 camera bridge, Android KeyStore AES-GCM secret store, clipboard/IME sync, and `0700`/`0600` UNIX sockets checked with `SO_PEERCRED`.
 - **Pluggable Backends:** Unified `RuntimeBackend` across Tier 0 (`backend-tracebox`), Tier 1 (`backend-shizuku`), Tier 2 (`backend-avf`), and Tier 3 (`backend-root`).
-- **Strict Code Quality:** 100% pure-Rust native workspace (`0` C/C++ files), Kotlin under `src/main/kotlin`, Spotless (`ktfmt`), zero-baseline Detekt, and automated enforcement of package imports (no inline fully-qualified Kotlin names).
+- **Strict Code Quality & Testing:** 100% pure-Rust native workspace (`0` C/C++ files), Kotlin under `src/main/kotlin`, Spotless (`ktfmt`), zero-baseline Detekt, package-import enforcement, and Robolectric Android UI & logic unit tests (`4.18.1`).
 
 ## Verified Environment & Test Suite
 
@@ -49,7 +51,7 @@ Recorded directly from Caracal's Wayland surfaces on a stock **Pixel 8** (`arm64
 | :--- | :--- | :--- |
 | **Linux Host** | `x86_64` | `cargo fmt`, `clippy -D warnings`, Rust unit tests, 15s proto fuzzing, SysV IPC, compositor/audio, GPU 14-opcode, V4L2, catalog Ed25519 |
 | **Android Device** | **Pixel 8** (`arm64-v8a`), Android 17 (`DP21.261204.009`), kernel `6.1.176`, `Mali-G715 MC7` (Vulkan `1.4.349`, `AHardwareBuffer=true`), SELinux `Enforcing` | **6/6** final-APK showcase stages (including private `VirtualDisplay` render capture), **17/17** instrumentation & Debian 13 guest E2E tests, live `foot 1.21.0` & `Mousepad 0.6.3`, `foss` smoke test |
-| **Android Static/Unit** | Gradle `9.4.1`, NDK `28.2.13676358` | Spotless, zero-baseline Detekt, `checkNoFullyQualifiedNames`, all 7 module unit test suites, `play` & `foss` debug APKs |
+| **Android Static/Unit** | Gradle `9.4.1`, AGP `9.1.1`, `compileSdk 37`, Compose BOM `2026.12.00` / Material 3 `1.5.0`, NDK `28.2.13676358`, Robolectric `4.18.1` | Spotless, zero-baseline Detekt, `checkNoFullyQualifiedNames`, all 7 module unit test suites (**38** `:app` unit & Robolectric tests), `play` & `foss` debug APKs |
 
 ## Quick Start
 
@@ -96,13 +98,13 @@ caracal/
 ├── android/         # Kotlin (src/main/kotlin) host app, play/foss flavors, Spotless + Detekt
 │   ├── core-protocol/      # JNI/Kotlin protocol bindings (CaracalProto, host/bridge/PTY JNI)
 │   ├── backend-api/        # RuntimeBackend interface + capability probing
-│   ├── backend-tracebox/   # Tier 0 TraceboxBackend + SHA-256-pinned RootfsProvisioner
+│   ├── backend-tracebox/   # Tier 0 TraceboxBackend, RootfsProvisioner, SubsystemMigrator, HostDnsResolver
 │   ├── backend-shizuku/    # Tier 1 optional Shizuku / Wireless ADB backend
 │   ├── backend-avf/        # Tier 2 optional AVF Linux Terminal vsock backend
 │   ├── backend-root/       # Tier 3 optional root clone-namespace backend
 │   ├── gpu-host/           # Isolated :gpu CaracalGpuService + JNI bindings
 │   ├── bridge-template/    # Optional foss Bridge APK builder, EC v2 signer, verifier
-│   └── app/                # App Store, :slot_0..15, DocumentsProvider, bridges, showcase, .deb installer
+│   └── app/                # Compose Adaptive UI, LicensesActivity, App Store, :slot_0..15, DocumentsProvider, .deb installer
 ├── crates/          # 100% pure-Rust native workspace (Apache-2.0)
 │   ├── caracal-proto/      # Shared wire protocol, layout asserts, RW-lock, SCM_RIGHTS, fuzzer
 │   ├── caracal-loader/     # #![no_std] static-PIE ELF loader (zero DT_NEEDED, x86_64 + aarch64)
@@ -114,8 +116,8 @@ caracal/
 ├── catalog/         # Ed25519-signed v2 catalog (arm64/x86_64), schema, verify-catalog.sh
 ├── prebuilts/       # Reproducible build scripts for Mesa Zink/Venus, guest bins, and rootfs
 ├── guest-overlay/   # Debian 13 runtime scripts, PulseAudio config, apt/dpkg/sudo/portal wrappers
-├── scripts/         # build-native.sh, build-guest-arm64.sh, test-local.sh, test-device.sh, run-showcase.sh
-└── docs/            # App UI design, architecture, protocol, security docs, icon, and release media
+├── scripts/         # build-native.sh, build-guest-arm64.sh, test-local.sh, test-device.sh, run-showcase.sh, check-commit-msg.sh
+└── docs/            # APP_UI_DESIGN.md, LINUX_SUBSYSTEM_UPDATE_AND_USERS.md, ARCHITECTURE.md, PROTOCOL.md, SECURITY.md, icon, media
 ```
 
 ## Non-Goals

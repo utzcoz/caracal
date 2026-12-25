@@ -19,13 +19,13 @@ Caracal is a clean-room, open-source Linux desktop runtime that runs GPU-acceler
   - `caracal-host`: Android JNI `cdylib` (broker, swapchain, `ANativeWindow`, AAudio, bridges)
   - `caracal-gpu`: isolated `:gpu` `CRGS` Vulkan/`AHardwareBuffer` RPC server and probe
   - `caracal-compositor`: pure-Rust Wayland compositor, quirks, XWayland/IME, clipboard, `caracal-audio-fwd`
-- `android/` — Kotlin Android project (Gradle `9.4.1`, AGP `9.1.1`, Java `21`, NDK `28.2.13676358`, `play` & `foss` flavors):
+- `android/` — Kotlin Android project (Gradle `9.4.1`, AGP `9.1.1`, `compileSdk 37`, Compose BOM `2026.12.00`, Material 3 `1.5.0`, Robolectric `4.18.1`, Java `21`, NDK `28.2.13676358`, `play` & `foss` flavors):
   - `:core-protocol`, `:backend-api`, `:backend-tracebox`, `:backend-shizuku`, `:backend-avf`, `:backend-root`, `:gpu-host`, `:bridge-template`, `:app`
 - `catalog/` — Ed25519-signed v2 app store catalog (`catalog.json`, `schema.json`, `catalog.sig`, `pubkey.ed25519`, `verify-catalog.sh`)
 - `guest-overlay/` — Debian 13 runtime scripts, PulseAudio config, `apt`/`dpkg`/`sudo`/portal wrappers
 - `prebuilts/` — reproducible build scripts for Mesa Zink/Venus, guest binaries, and rootfs
-- `scripts/` — `build-native.sh`, `build-guest-arm64.sh`, `test-local.sh`, `test-device.sh`, `run-showcase.sh`
-- `docs/` — architecture, protocol, security docs, vector icon, and release media
+- `scripts/` — `build-native.sh`, `build-guest-arm64.sh`, `test-local.sh`, `test-device.sh`, `run-showcase.sh`, `check-commit-msg.sh`
+- `docs/` — UI design, subsystem update/user design, architecture, protocol, security docs, vector icon, and release media
 
 ## Hard Rules & Code Conventions
 
@@ -103,6 +103,7 @@ Device rules:
 - **`caracal-loader` (`#![no_std]` static-PIE):** Build and Clippy-check it with `--release`. Keep `extern "C"` `memcpy`, `memmove`, `memset`, and `memcmp` signatures using `*mut core::ffi::c_void` / `*const core::ffi::c_void` to satisfy `suspicious_runtime_symbol_definitions`.
 - **`aarch64` `caracal-tracebox`:** Do not restore syscall `arg0` (`x0`) on syscall exit because `x0` carries the syscall return value.
 - **JVM unit tests and `org.json`:** Android JVM tests run with `isReturnDefaultValues = true` where `org.json` is stubbed; keep catalog parsing in pure-Kotlin `CatalogJson.kt`.
+- **Robolectric Android tests (`:app`):** `:app` enables `unitTests.isIncludeAndroidResources = true` and uses Robolectric `4.18.1` with `@Config(sdk = [35])` for Compose UI (`CaracalScreensRobolectricTest`) and Android logic tests (`CaracalLogicRobolectricTest`).
 - **Wireless ADB instrumentation:** `connectedAndroidTest` can drop split installs over Wi-Fi ADB; `scripts/test-device.sh` installs APKs with `adb install --no-streaming` and runs `am instrument`.
 - **Android 17 `linker64` SELinux noise:** Benign `avc: denied { search }` logs occur for `tcontext=u:object_r:shell_test_data_file:s0` under `/data/local/tests/*`; device scripts filter only that exact context.
 - **Local vs. CI Rust versions:** CI uses `dtolnay/rust-toolchain@stable`, which may be newer than the local host `rustc`. Re-check under the latest stable toolchain/Clippy when touching low-level or `unsafe` Rust code.

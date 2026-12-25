@@ -9,7 +9,7 @@ Caracal runs unmodified Debian 13 (`trixie/slim`) desktop applications inside a 
 | No privileged updater (`INSTALL_PACKAGES`) | Distribute directly via F-Droid, GitHub Releases, or Play Store. |
 | No OEM `vendor_sepolicy.cil` access to `/dev/dri/renderD128` | Run host Vulkan `gfxstream`/Venus in an isolated `:gpu` process over `AF_UNIX` + `AHardwareBuffer` as the primary GPU backend on all SoCs. |
 | No pre-granted `SYSTEM_ALERT_WINDOW` | Core windows are standard `Activity` tasks; request `SYSTEM_ALERT_WINDOW` only for optional background-launch relief or the Dev HUD overlay. |
-| Phantom Process Monitor defaults to 32 child processes | Isolate apps into `:slot_0..15` services, detect kills/limits via `PhantomProcessDetector`, guide users to **Developer Options > Disable child process restrictions**, and offer optional Shizuku/Wireless ADB relief (`backend-shizuku`). |
+| Phantom Process Monitor defaults to 32 child processes | Isolate apps into `:slot_0..15` services, detect active/default monitoring via `PhantomProcessDetector` (refreshing live on `ON_RESUME`), guide users to **Developer Options > Disable child process restrictions**, and offer optional Shizuku/Wireless ADB relief (`backend-shizuku`). |
 | No `proc_mem.force_override=ptrace` kernel cmdline | Use `process_vm_readv`/`process_vm_writev` first; fall back automatically to `PTRACE_PEEKDATA`/`PTRACE_POKEDATA` when denied by vendor kernels. |
 | Varying kernel Landlock ABI across OEM 5.15/6.1/6.18 kernels | Probe Landlock ABI at runtime (`landlock_abi()`) and report/apply the strongest supported rule set (graceful downgrade when ABI is unavailable). |
 | Play Store `REQUEST_INSTALL_PACKAGES` and `MANAGE_EXTERNAL_STORAGE` policy | Default to **Zero-Install Mode** (`documentLaunchMode="always"`, `setLaunchBounds()`, dynamic `TaskDescription`, `ShortcutManager`) + SAF. Keep `REQUEST_INSTALL_PACKAGES`, `MANAGE_EXTERNAL_STORAGE`, and Bridge APKs strictly in `android/app/src/foss/AndroidManifest.xml`. |
@@ -20,7 +20,8 @@ Caracal runs unmodified Debian 13 (`trixie/slim`) desktop applications inside a 
 ```mermaid
 flowchart TB
     subgraph Host["Android 14-17 Host (untrusted_app, Kotlin src/main/kotlin)"]
-        Hub["MainActivity / CaracalHub (UI, catalog, .deb installer)"]
+        Hub["MainActivity (Compose Material 3 Adaptive UI, Store, Settings, Licenses)"]
+        Diag["DiagnosticsActivity & LicensesActivity (non-exported)"]
         Win["CaracalWindowActivity (documentLaunchMode=always, freeform / DeX)"]
         BridgeOpt["Optional Bridge APKs (foss flavor: bridge-template EC v2 signer)"]
         HostSvc["CaracalHostService (FGS, libcaracal_host.so broker, ctrl/input/present/audio/cam/usb/portal)"]
@@ -91,7 +92,7 @@ Android 10+ SELinux blocks `untrusted_app` from calling `execve()` on writable f
 
 | Component | Crate / Location | Role |
 | --- | --- | --- |
-| `libcaracal_tracebox.so` | `crates/caracal-tracebox` (`nativeLibraryDir`) | Pure-Rust supervisor using `ptrace(PTRACE_SEIZE)` and `PTRACE_O_TRACESECCOMP` so only path, `execve`/`execveat`, `bind`/`connect`, optional `--fake-root`, and `--anon-exec` `mmap` syscalls trap. Rewrites paths, emulates UID 0 for `apt`/`dpkg` without changing host UID, rewrites Zygote `SIGSYS` traps on `x86_64`, probes Landlock ABI dynamically, and handles late bind mounts (`BIND_FLAG_READONLY` -> `-EROFS`) over `CARACAL_LATE_BINDS_SOCK`. |
+| `libcaracal_tracebox.so` | `crates/caracal-tracebox` (`nativeLibraryDir`) | Pure-Rust supervisor using `ptrace(PTRACE_SEIZE)` and `PTRACE_O_TRACESECCOMP` so only path, `execve`/`execveat`, `bind`/`connect`, virtual credential syscalls, and `--anon-exec` `mmap` syscalls trap. Generalizes `-0` into `VirtCred` (`--uid`, `--gid`, `--groups`) with virtual DAC `-EACCES` checks for non-root sessions, applies ABI-safe kernel Landlock profiles (`--landlock-profile=none\|user\|compositor\|admin`), rewrites Zygote `SIGSYS` traps on `x86_64`, and handles late bind mounts (`BIND_FLAG_READONLY` -> `-EROFS`) over `CARACAL_LATE_BINDS_SOCK`. |
 | `libcaracal_loader.so` | `crates/caracal-loader` (`nativeLibraryDir`) | `#![no_std]` static-PIE ELF loader with zero `DT_NEEDED` dependencies (`x86_64` and `aarch64`). Intercepted guest `execve`/`execveat` redirects here to map `PT_LOAD` and `PT_INTERP`, construct `auxv`, and jump to the guest dynamic linker. |
 | `libcaracal_shim.so` | `crates/caracal-shim` (`LD_PRELOAD`) | Pure-Rust `cdylib` emulating SysV IPC (`shm*`, `sem*`, `ftok`) via local `/dev/shm/caracal_{shm,sem}_*` files and implementing virtual V4L2 `/dev/video0` camera bridging (`v4l2.rs`). |
 | `CaracalSlot0..15Service` | `android/app` (`:slot_0..15`) | Runs app subtrees in separate Android processes for crash isolation and per-app LMKD `oom_score_adj` priority. Tracked via `SlotManager` with `DeathRecipient` cleanup and crash counts. |
@@ -133,7 +134,7 @@ flowchart TB
 | --- | --- | --- |
 | Primary GPU (`:gpu`) | Default on Adreno, Mali, Xclipse, Intel, AMD | Prebuilt patched Mesa (`prebuilts/build-mesa.sh`, `0001-zink-ubo-workaround.patch`) communicates with `CaracalGpuService` over `run/caps/gpu.sock` (`CRGS`) with `SCM_RIGHTS` dma-buf/memfd and `sync_file` fences. |
 | Experimental Turnip/KGSL | Opt-in toggle (default-off) on Adreno where `/dev/kgsl-3d0` is accessible | Lowers RPC overhead on compatible Snapdragon tablets without weakening SELinux. |
-| Software fallback | Vulkan init failure, `:gpu` crash recovery, or forced software mode | Runs software rendering cleanly without crashing `CaracalHub`. |
+| Software fallback | Vulkan init failure, `:gpu` crash recovery, or forced software mode | Runs software rendering cleanly without crashing `MainActivity`. |
 
 ```mermaid
 sequenceDiagram
@@ -171,15 +172,15 @@ The 64-byte `MEMFD` trailer (`PresentTrailer` / `CRTR`) uses a three-phase bound
 
 - **Zero-Install Mode (default, Play Store safe):** `CaracalWindowActivity` declares `documentLaunchMode="always"`, `resizeableActivity="true"`, full `configChanges`, and desktop default `<layout>` bounds (`960dp` x `640dp`). `ActivityOptions.setLaunchBounds()` places freeform windows on Android Desktop Mode and Samsung DeX. `TaskDescription` sets title and icon dynamically; `ShortcutHelper` pins shortcuts.
 - **Bridge APK Mode (optional, `foss` flavor):** `android/bridge-template/` provides a pure-Kotlin template builder (`BridgeApkBuilder`), APK Signature Scheme v2 ECDSA-SHA256 (`secp256r1`, `0x7109871a`, `0x0201`) signer (`ApkSchemeV2Signer`), and constant-time certificate digest verifier (`BridgeCallerVerifier`).
-- **Pure-Rust compositor (`crates/caracal-compositor/`):** Zero runtime dependency on `libwayland-*`, `libpixman-*`, or `libffi` (enforced by `scripts/test-local.sh`). Includes XWayland support (`xwayland.rs`), per-app quirk profiles (`quirks.rs`), bidirectional clipboard (`clipboard.rs`), IME (`ime.rs`), and the standalone audio forwarder binary (`caracal-audio-fwd`).
-- **Display scaling:** `CtrlDisplayMetrics` pushes live width, height, fractional scale, DPI, and refresh rate over `ctrl.sock`.
-- **Input and IME:** Separate `input.sock` carries fixed 36-byte `InputMsg` records (evdev keys, pointer motion/buttons incl. `INPUT_BTN_TAP`, deferred scroll axes, touch, and pinch gestures).
+- **Pure-Rust compositor (`crates/caracal-compositor/`):** Zero runtime dependency on `libwayland-*`, `libpixman-*`, or `libffi` (enforced by `scripts/test-local.sh`). Includes `--version-json` for startup protocol checks, XWayland support (`xwayland.rs`), per-app quirk profiles (`quirks.rs`), `xkbcomp`-validated keymap (`keymap.rs`), bidirectional clipboard (`clipboard.rs`), IME (`ime.rs`), and the standalone audio forwarder binary (`caracal-audio-fwd`).
+- **Display scaling:** `CtrlDisplayMetrics` pushes live width, height, fractional scale, DPI, and refresh rate over `ctrl.sock`, and `CTRL_WINDOW_ACTIVATE` synchronizes focus.
+- **Input and IME:** Separate `input.sock` carries fixed 36-byte `InputMsg` records driven by `InputEventMapper.kt` (evdev keys with `INPUT_KEY_HAS_MODS` and XKB modifiers, pointer motion/hover leave `INPUT_PTR_LEAVE`, buttons incl. `INPUT_BTN_TAP`, fixed-256 scroll axes `INPUT_AXIS_FIXED256`, touch, and pinch gestures).
 
 ## 6. System bridges and open catalog
 
 | Bridge | Android host | Guest side | Notes |
 | --- | --- | --- | --- |
-| Files | `CaracalDocumentsProvider` + `SafMountManager` (`MANAGE_EXTERNAL_STORAGE` strictly in `foss`) | Late bind mounts (`CRLB`) | Exposes Linux `/home` in the Android Files app; live attach/detach with `BIND_FLAG_READONLY` -> `-EROFS`. |
+| Files | `CaracalDocumentsProvider` + `SafMountManager` (`MANAGE_EXTERNAL_STORAGE` strictly in `foss`) | Late bind mounts (`CRLB`) | Exposes `/home/caracal` as **Caracal Files** in the Android Files app (never `/root`); live attach/detach with `BIND_FLAG_READONLY` -> `-EROFS`. |
 | Audio and mic | `crates/caracal-host/src/audio_aaudio.rs` (`AAudio`) | PulseAudio (`guest-overlay/etc/pulse/caracal.pa`) + `caracal-audio-fwd` | Unframed `s16le` 48 kHz stereo PCM (64 KiB ring buffer); suspends idle mic/sink. |
 | Camera | `Camera2` + `CaracalBridgeManager` | `crates/caracal-shim/src/v4l2.rs` | `YUYV`/`NV12`/`I420` up to `1920x1080@30fps`; closes immediately on EOF via `CameraSessionGuard`. |
 | Screen share | `ScreencastService` (`MediaProjection` FGS) | `portal.sock` (`PORTAL_OP_SCREENCAST_START`/`STOP`) | Implements screencast lifecycle cleanly behind foreground service. |
@@ -219,6 +220,6 @@ caracal/
 ├── catalog/                    # Ed25519-signed catalog.json, catalog.sig, pubkey.ed25519, schema.json, verify-catalog.sh
 ├── prebuilts/                  # Reproducible scripts for Mesa Zink/Venus, compositor/shim, Debian 13 rootfs + patches/
 ├── guest-overlay/              # Debian 13 scripts (apt/dpkg/sudo/notify/open-url/print/secret), PulseAudio, policy-rc.d
-├── scripts/                    # build-native.sh and test-local.sh
-└── docs/                       # ARCHITECTURE.md, PROTOCOL.md, SECURITY.md
+├── scripts/                    # build-native.sh, build-guest-arm64.sh, test-local.sh, test-device.sh, run-showcase.sh, check-commit-msg.sh
+└── docs/                       # APP_UI_DESIGN.md, LINUX_SUBSYSTEM_UPDATE_AND_USERS.md, ARCHITECTURE.md, PROTOCOL.md, SECURITY.md
 ```
