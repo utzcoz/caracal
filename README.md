@@ -115,7 +115,7 @@ caracal/
 ├── prebuilts/       # Reproducible build scripts for Mesa Zink/Venus, guest bins, and rootfs
 ├── guest-overlay/   # Debian 13 runtime scripts, PulseAudio config, apt/dpkg/sudo/portal wrappers
 ├── scripts/         # build-native.sh, build-guest-arm64.sh, test-local.sh, test-device.sh, run-showcase.sh
-└── docs/            # Architecture, protocol, security docs, vector icon, and release media
+└── docs/            # App UI design, architecture, protocol, security docs, icon, and release media
 ```
 
 ## Non-Goals
@@ -126,6 +126,7 @@ caracal/
 
 ## Documentation
 
+- [App Structure & UI Design](docs/APP_UI_DESIGN.md)
 - [Architecture Design](docs/ARCHITECTURE.md)
 - [Wire Protocol Specification (`v1`)](docs/PROTOCOL.md)
 - [Security Architecture & Threat Model](docs/SECURITY.md)
