@@ -30,6 +30,7 @@ class CaracalHostService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var desktopBridgeSync: DesktopBridgeSync
+    private var frameUpscaler: LiteRtFrameUpscaler? = null
 
     private val windowCallback =
         object : CaracalHostNative.WindowCallback {
@@ -65,6 +66,14 @@ class CaracalHostService : Service() {
         super.onCreate()
         activeInstance = this
         desktopBridgeSync = DesktopBridgeSync(applicationContext, mainHandler)
+        val upscaler = LiteRtFrameUpscaler(applicationContext)
+        frameUpscaler = upscaler
+        try {
+            CaracalHostNative.nativeSetFrameUpscaler(upscaler)
+            CaracalHostNative.nativeSetUpscaleEnabled(CaracalPreferences.isUpscaleEnabled(applicationContext))
+        } catch (err: UnsatisfiedLinkError) {
+            Log.w(TAG, "Upscaler native registration skipped: ${err.message}")
+        }
         ensureNotificationChannel()
     }
 
@@ -109,6 +118,13 @@ class CaracalHostService : Service() {
         if (brokerStarted.compareAndSet(true, false)) {
             CaracalHostNative.nativeStopBroker()
         }
+        try {
+            CaracalHostNative.nativeSetFrameUpscaler(null)
+        } catch (_: UnsatisfiedLinkError) {
+            Unit
+        }
+        frameUpscaler?.close()
+        frameUpscaler = null
         super.onDestroy()
     }
 

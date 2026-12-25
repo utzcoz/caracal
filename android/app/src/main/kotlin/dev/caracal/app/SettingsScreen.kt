@@ -102,6 +102,7 @@ internal fun SettingsScreen(
     onResetConfirmed: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     modifier: Modifier = Modifier,
+    onToggleUpscale: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val phantom = rememberPhantomProcessStatus()
@@ -224,7 +225,9 @@ internal fun SettingsScreen(
                             SettingsSection.STORAGE_APPEARANCE -> {
                                 AppearanceCard(
                                     dynamicColorEnabled = state.dynamicColorEnabled,
+                                    upscaleEnabled = state.upscaleEnabled,
                                     onToggleDynamicColor = onToggleDynamicColor,
+                                    onToggleUpscale = onToggleUpscale,
                                 )
                                 FilesAndPackagesCard()
                             }
@@ -260,7 +263,9 @@ internal fun SettingsScreen(
                     item(key = "appearance") {
                         AppearanceCard(
                             dynamicColorEnabled = state.dynamicColorEnabled,
+                            upscaleEnabled = state.upscaleEnabled,
                             onToggleDynamicColor = onToggleDynamicColor,
+                            onToggleUpscale = onToggleUpscale,
                         )
                     }
                     item(key = "input-security") {
@@ -515,7 +520,9 @@ private fun LinuxEnvironmentCard(
 @Composable
 private fun AppearanceCard(
     dynamicColorEnabled: Boolean,
+    upscaleEnabled: Boolean,
     onToggleDynamicColor: (Boolean) -> Unit,
+    onToggleUpscale: (Boolean) -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -552,6 +559,30 @@ private fun AppearanceCard(
                 Switch(
                     checked = dynamicColorEnabled,
                     onCheckedChange = onToggleDynamicColor,
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "On-device AI window upscaling",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text =
+                            "Use LiteRT (QuickSRNet) to upscale Linux windows to native display sharpness.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = upscaleEnabled,
+                    onCheckedChange = onToggleUpscale,
                 )
             }
         }

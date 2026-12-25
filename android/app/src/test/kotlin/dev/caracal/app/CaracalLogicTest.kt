@@ -164,4 +164,29 @@ class CaracalLogicTest {
         assertFalse(withoutShim.contains("LD_PRELOAD"))
         assertTrue(withoutShim.endsWith("; libreoffice"))
     }
+
+    @Test
+    fun upscalePreferenceAndTilePlannerAndLicenses() {
+        assertFalse(CaracalPreferences.isUpscaleEnabled(context))
+        CaracalPreferences.setUpscaleEnabled(context, true)
+        assertTrue(CaracalPreferences.isUpscaleEnabled(context))
+        CaracalPreferences.setUpscaleEnabled(context, false)
+        assertFalse(CaracalPreferences.isUpscaleEnabled(context))
+
+        val tiles = UpscaleTilePlanner.planTiles(300, 200, 600, 400)
+        assertEquals(6, tiles.size)
+        assertEquals(0, tiles.first().srcX0)
+        assertEquals(0, tiles.first().dstY0)
+        assertEquals(600, tiles.last().dstX0 + tiles.last().dstW)
+        assertEquals(400, tiles.last().dstY0 + tiles.last().dstH)
+        assertTrue(UpscaleTilePlanner.planTiles(0, 100, 200, 200).isEmpty())
+
+        val entries = LicenseRepository.allEntries()
+        assertTrue(entries.any { it.id == "google-litert" && it.spdxId == "Apache-2.0" })
+        assertTrue(entries.any { it.id == "quicksrnet-small" && it.spdxId == "BSD-3-Clause" })
+        assertTrue(
+            LicenseRepository.loadLicenseText(context, LicenseTextId.BSD_3_CLAUSE)
+                .contains("BSD 3-Clause License"),
+        )
+    }
 }

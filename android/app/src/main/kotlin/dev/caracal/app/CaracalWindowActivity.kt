@@ -122,16 +122,19 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
         val scale = DisplayScalePolicy.computeScaleFactor(resources.displayMetrics.density)
         val logicalW = DisplayScalePolicy.logicalDimension(width, scale)
         val logicalH = DisplayScalePolicy.logicalDimension(height, scale)
+        val upscaleActive = CaracalPreferences.isUpscaleEnabled(this) && scale > 1
         inputDispatcher.setSurfaceSize(logicalW, logicalH)
         if (windowToken != 0L) {
             CaracalHostNative.nativeSetWindowSurface(windowToken, holder.surface)
+            try {
+                CaracalHostNative.nativeSetWindowOutputSize(windowToken, width, height)
+            } catch (_: UnsatisfiedLinkError) {
+                Unit
+            }
             if (logicalW > 0 && logicalH > 0) {
-                CaracalHostNative.nativeSendResize(
-                    windowToken,
-                    logicalW,
-                    logicalH,
-                    DisplayScalePolicy.scaleFixed16(scale),
-                )
+                val sentScale =
+                    if (upscaleActive) SCALE_1X_FIXED16 else DisplayScalePolicy.scaleFixed16(scale)
+                CaracalHostNative.nativeSendResize(windowToken, logicalW, logicalH, sentScale)
             }
         }
     }

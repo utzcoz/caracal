@@ -1,9 +1,24 @@
 package dev.caracal.protocol
 
 import android.view.Surface
+import java.nio.ByteBuffer
 
 @Suppress("TooManyFunctions")
 object CaracalHostNative {
+    interface FrameUpscaler {
+        @Suppress("LongParameterList")
+        fun upscaleRgba(
+            src: ByteBuffer,
+            srcWidth: Int,
+            srcHeight: Int,
+            srcStrideBytes: Int,
+            dst: ByteBuffer,
+            dstWidth: Int,
+            dstHeight: Int,
+            dstStrideBytes: Int,
+        ): Boolean
+    }
+
     interface WindowCallback {
         fun onWindowCreated(token: Long, width: Int, height: Int, title: String)
 
@@ -62,4 +77,12 @@ object CaracalHostNative {
     @JvmStatic external fun nativeSendImeCommit(text: String): Int
 
     @JvmStatic external fun nativeGetPresentMode(token: Long): Int
+
+    @JvmStatic external fun nativeSetUpscaleEnabled(enabled: Boolean)
+
+    @JvmStatic external fun nativeIsUpscaleEnabled(): Boolean
+
+    @JvmStatic external fun nativeSetWindowOutputSize(token: Long, width: Int, height: Int)
+
+    @JvmStatic external fun nativeSetFrameUpscaler(upscaler: FrameUpscaler?)
 }

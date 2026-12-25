@@ -131,6 +131,7 @@ internal fun formatArchBadge(hostArch: HostArchitecture): String =
 internal object CaracalPreferences {
     private const val PREFS_NAME = "caracal_ui_prefs"
     private const val KEY_DYNAMIC_COLOR = "dynamic_color_enabled"
+    private const val KEY_UPSCALE_ENABLED = "upscale_enabled"
 
     fun isDynamicColorEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_DYNAMIC_COLOR, false)
@@ -140,6 +141,17 @@ internal object CaracalPreferences {
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_DYNAMIC_COLOR, enabled)
+            .apply()
+    }
+
+    fun isUpscaleEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_UPSCALE_ENABLED, false)
+
+    fun setUpscaleEnabled(context: Context, enabled: Boolean) {
+        context
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_UPSCALE_ENABLED, enabled)
             .apply()
     }
 }

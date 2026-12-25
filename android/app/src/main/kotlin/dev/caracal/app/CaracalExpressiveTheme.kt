@@ -228,5 +228,6 @@ internal data class SettingsUiState(
     val isCheckingUpdates: Boolean,
     val appVersionName: String,
     val dynamicColorEnabled: Boolean,
+    val upscaleEnabled: Boolean = false,
     val activeOperation: ActiveAppOperation? = null,
 )

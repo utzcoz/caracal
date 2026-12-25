@@ -179,6 +179,7 @@ class CaracalScreensTest {
         }
         composeRule.onNodeWithText("SOFTWARE UPDATES").assertIsDisplayed()
         composeRule.onNodeWithText("Background Process Limit").assertDoesNotExist()
+        composeRule.onNodeWithText("On-device AI window upscaling").assertExists()
 
         composeRule.onNodeWithText("Open-Source Licenses").performClick()
         composeRule.onNodeWithText("Caracal License").performClick()

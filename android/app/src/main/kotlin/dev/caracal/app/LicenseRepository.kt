@@ -14,6 +14,7 @@ internal enum class LicenseCategory(val label: String) {
 internal enum class LicenseTextId {
     APACHE_2_0,
     MIT,
+    BSD_3_CLAUSE,
     APACHE_OR_MIT,
     UNLICENSE_OR_MIT,
     DEBIAN_NOTICE,
@@ -69,6 +70,28 @@ internal object LicenseRepository {
                 copyright = "The Android Open Source Project",
                 homepageUrl = "https://m3.material.io",
                 licenseTextId = LicenseTextId.APACHE_2_0,
+            ),
+            LicenseEntry(
+                id = "google-litert",
+                name = "Google AI Edge LiteRT",
+                componentSummary =
+                    "On-device machine learning runtime used for optional neural window upscaling.",
+                category = LicenseCategory.ANDROID,
+                spdxId = "Apache-2.0",
+                copyright = "Google LLC",
+                homepageUrl = "https://ai.google.dev/edge/litert",
+                licenseTextId = LicenseTextId.APACHE_2_0,
+            ),
+            LicenseEntry(
+                id = "quicksrnet-small",
+                name = "QuickSRNetSmall Super-Resolution Model",
+                componentSummary =
+                    "Compact 4x single-image super-resolution neural model bundled for window upscaling.",
+                category = LicenseCategory.ANDROID,
+                spdxId = "BSD-3-Clause",
+                copyright = "Qualcomm Innovation Center / AIMET Model Zoo Contributors",
+                homepageUrl = "https://github.com/quic/aimet-model-zoo",
+                licenseTextId = LicenseTextId.BSD_3_CLAUSE,
             ),
             LicenseEntry(
                 id = "kotlin-stdlib",
@@ -193,6 +216,7 @@ internal object LicenseRepository {
         when (textId) {
             LicenseTextId.APACHE_2_0 -> readApacheLicense(context)
             LicenseTextId.MIT -> MIT_LICENSE_TEXT
+            LicenseTextId.BSD_3_CLAUSE -> BSD_3_CLAUSE_LICENSE_TEXT
             LicenseTextId.APACHE_OR_MIT ->
                 "This software is dual-licensed under either the MIT License or the Apache License, " +
                     "Version 2.0, at your option.\n\n" +
@@ -231,6 +255,37 @@ internal object LicenseRepository {
         LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
         OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
         SOFTWARE.
+        """
+            .trimIndent()
+
+    private val BSD_3_CLAUSE_LICENSE_TEXT =
+        """
+        BSD 3-Clause License
+
+        Redistribution and use in source and binary forms, with or without
+        modification, are permitted provided that the following conditions are met:
+
+        1. Redistributions of source code must retain the above copyright notice, this
+           list of conditions and the following disclaimer.
+
+        2. Redistributions in binary form must reproduce the above copyright notice,
+           this list of conditions and the following disclaimer in the documentation
+           and/or other materials provided with the distribution.
+
+        3. Neither the name of the copyright holder nor the names of its
+           contributors may be used to endorse or promote products derived from
+           this software without specific prior written permission.
+
+        THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+        AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+        IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+        DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+        FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+        DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+        SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+        CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+        OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+        OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
         """
             .trimIndent()
 

@@ -64,6 +64,7 @@ import dev.caracal.backend.tracebox.HostDnsResolver
 import dev.caracal.backend.tracebox.RootfsProvisioner
 import dev.caracal.backend.tracebox.SubsystemMigrator
 import dev.caracal.backend.tracebox.TraceboxBackend
+import dev.caracal.protocol.CaracalHostNative
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ExecutorService
@@ -105,6 +106,7 @@ class MainActivity : ComponentActivity() {
     private var isCheckingUpdates by mutableStateOf(false)
     private var activeOperation by mutableStateOf<ActiveAppOperation?>(null)
     private var dynamicColorEnabled by mutableStateOf(false)
+    private var upscaleEnabled by mutableStateOf(false)
     private var appVersionName by mutableStateOf(DEFAULT_APP_VERSION)
     private var pendingSnackbar by mutableStateOf<Pair<Long, String>?>(null)
     private var snackbarSeq = 0L
@@ -118,6 +120,7 @@ class MainActivity : ComponentActivity() {
         hostArch = HostArchitecture.detect()
         storeManager = AppStoreManager(applicationContext, backend)
         dynamicColorEnabled = CaracalPreferences.isDynamicColorEnabled(applicationContext)
+        upscaleEnabled = CaracalPreferences.isUpscaleEnabled(applicationContext)
         appVersionName = readAppVersionName(this)
 
         if (hasAutostartIntent(intent)) {
@@ -270,6 +273,7 @@ class MainActivity : ComponentActivity() {
                                         isCheckingUpdates = isCheckingUpdates,
                                         appVersionName = appVersionName,
                                         dynamicColorEnabled = dynamicColorEnabled,
+                                        upscaleEnabled = upscaleEnabled,
                                         activeOperation = activeOperation,
                                     ),
                                 onCheckUpdates = ::checkSystemUpdates,
@@ -277,6 +281,15 @@ class MainActivity : ComponentActivity() {
                                 onToggleDynamicColor = { enabled ->
                                     dynamicColorEnabled = enabled
                                     CaracalPreferences.setDynamicColorEnabled(applicationContext, enabled)
+                                },
+                                onToggleUpscale = { enabled ->
+                                    upscaleEnabled = enabled
+                                    CaracalPreferences.setUpscaleEnabled(applicationContext, enabled)
+                                    try {
+                                        CaracalHostNative.nativeSetUpscaleEnabled(enabled)
+                                    } catch (_: UnsatisfiedLinkError) {
+                                        Unit
+                                    }
                                 },
                                 onOpenLicenses = { entryId -> openLicenses(this, entryId) },
                                 onResetConfirmed = ::resetEnvironment,
