@@ -3,7 +3,6 @@ package dev.caracal.app
 import android.content.Intent
 import android.os.Bundle
 import android.util.Log
-import android.view.Display
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -185,7 +184,7 @@ class MainActivity : ComponentActivity() {
                     }
                 },
                 onLaunch = { app ->
-                    val starterDisplayId = display?.displayId ?: Display.DEFAULT_DISPLAY
+                    val starterDisplayId = safeDisplayId()
                     runStoreOp(
                         label = "Launching ${app.name}\u2026",
                         appId = app.id,

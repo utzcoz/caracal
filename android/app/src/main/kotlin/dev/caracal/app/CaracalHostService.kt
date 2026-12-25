@@ -1,5 +1,6 @@
 package dev.caracal.app
 
+import android.app.Activity
 import android.app.ActivityOptions
 import android.app.Notification
 import android.app.NotificationChannel
@@ -218,6 +219,13 @@ class CaracalHostService : Service() {
 internal fun resolveLaunchDisplayId(
     explicitDisplayId: Int? = CaracalHostService.activeTargetDisplayId,
 ): Int = explicitDisplayId ?: Display.DEFAULT_DISPLAY
+
+internal fun Activity.safeDisplayId(): Int =
+    try {
+        display?.displayId ?: Display.DEFAULT_DISPLAY
+    } catch (_: UnsupportedOperationException) {
+        Display.DEFAULT_DISPLAY
+    }
 
 internal fun syncHostDisplayMetrics(displayId: Int = resolveLaunchDisplayId()) {
     CaracalHostService.activeInstance?.requestDisplayMetricsSync(displayId)

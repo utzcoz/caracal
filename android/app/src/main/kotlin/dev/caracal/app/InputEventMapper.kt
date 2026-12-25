@@ -282,10 +282,23 @@ internal class CaracalInputDispatcher(
     private var surfaceWidth: Int = 0
     private var surfaceHeight: Int = 0
     private val mouseButtons = MouseButtonTracker()
+    @Volatile
+    var rightClickArmed: Boolean = false
+        private set
+
+    private var activeTouchButton: Int = MouseButtonTracker.BTN_LEFT
+    var onRightClickStateChanged: ((Boolean) -> Unit)? = null
 
     fun setSurfaceSize(width: Int, height: Int) {
         surfaceWidth = width
         surfaceHeight = height
+    }
+
+    fun toggleRightClickArmed(): Boolean {
+        val next = !rightClickArmed
+        rightClickArmed = next
+        onRightClickStateChanged?.invoke(next)
+        return next
     }
 
     fun activateWindow() {
@@ -329,7 +342,7 @@ internal class CaracalInputDispatcher(
         if (InputEventMapper.isMouseEvent(event)) handleMouseEvent(event) else handleTouchEvent(event)
 
     override fun onSurfaceGenericMotionEvent(event: MotionEvent): Boolean {
-        val (sx, sy) = mapEventCoords(event)
+        val (sx, sy) = mapPointerCoords(event, viewSizeProvider(), surfaceWidth, surfaceHeight)
         return when (event.actionMasked) {
             MotionEvent.ACTION_HOVER_ENTER,
             MotionEvent.ACTION_HOVER_MOVE,
@@ -369,7 +382,7 @@ internal class CaracalInputDispatcher(
     }
 
     private fun handleMouseEvent(event: MotionEvent): Boolean {
-        val (sx, sy) = mapEventCoords(event)
+        val (sx, sy) = mapPointerCoords(event, viewSizeProvider(), surfaceWidth, surfaceHeight)
         return when (event.actionMasked) {
             MotionEvent.ACTION_DOWN,
             MotionEvent.ACTION_BUTTON_PRESS -> {
@@ -394,17 +407,19 @@ internal class CaracalInputDispatcher(
     }
 
     private fun handleTouchEvent(event: MotionEvent): Boolean {
-        val (sx, sy) = mapEventCoords(event)
+        val (sx, sy) = mapPointerCoords(event, viewSizeProvider(), surfaceWidth, surfaceHeight)
         val isTouch = (event.source and InputDevice.SOURCE_TOUCHSCREEN) != 0
         val tapFlag = if (isTouch) CaracalProto.INPUT_BTN_TAP else 0
         return when (event.actionMasked) {
             MotionEvent.ACTION_DOWN,
             MotionEvent.ACTION_POINTER_DOWN -> {
                 activateWindow()
+                activeTouchButton =
+                    if (rightClickArmed) MouseButtonTracker.BTN_RIGHT else MouseButtonTracker.BTN_LEFT
                 CaracalHostNative.nativeSendInput(CaracalWindowActivity.INPUT_PTR_MOTION, 0, sx, sy, 0, 0, 0)
                 CaracalHostNative.nativeSendInput(
                     CaracalWindowActivity.INPUT_PTR_BUTTON,
-                    MouseButtonTracker.BTN_LEFT,
+                    activeTouchButton,
                     1,
                     0,
                     tapFlag,
@@ -423,13 +438,18 @@ internal class CaracalInputDispatcher(
                 CaracalHostNative.nativeSendInput(CaracalWindowActivity.INPUT_PTR_MOTION, 0, sx, sy, 0, 0, 0)
                 CaracalHostNative.nativeSendInput(
                     CaracalWindowActivity.INPUT_PTR_BUTTON,
-                    MouseButtonTracker.BTN_LEFT,
+                    activeTouchButton,
                     0,
                     0,
                     tapFlag,
                     0,
                     0,
                 )
+                if (activeTouchButton == MouseButtonTracker.BTN_RIGHT) {
+                    activeTouchButton = MouseButtonTracker.BTN_LEFT
+                    rightClickArmed = false
+                    onRightClickStateChanged?.invoke(false)
+                }
                 true
             }
             else -> false
@@ -449,16 +469,19 @@ internal class CaracalInputDispatcher(
             )
         }
     }
-
-    private fun mapEventCoords(event: MotionEvent): Pair<Int, Int> {
-        val (viewW, viewH) = viewSizeProvider()
-        return InputEventMapper.scaleToSurface(
-            event.x,
-            event.y,
-            viewW,
-            viewH,
-            surfaceWidth,
-            surfaceHeight,
-        )
-    }
 }
+
+private fun mapPointerCoords(
+    event: MotionEvent,
+    viewSize: Pair<Int, Int>,
+    surfaceWidth: Int,
+    surfaceHeight: Int,
+): Pair<Int, Int> =
+    InputEventMapper.scaleToSurface(
+        event.x,
+        event.y,
+        viewSize.first,
+        viewSize.second,
+        surfaceWidth,
+        surfaceHeight,
+    )

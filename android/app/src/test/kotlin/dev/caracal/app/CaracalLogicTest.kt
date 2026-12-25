@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import android.view.Display
+import android.view.View
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -94,6 +96,57 @@ class CaracalLogicTest {
         } finally {
             controller.destroy()
             debFile.delete()
+        }
+    }
+
+    @Test
+    fun displayScalePolicyComputesExpectedHiDpiScaleAndLogicalSize() {
+        assertEquals(1, DisplayScalePolicy.computeScaleFactor(1.0f))
+        assertEquals(1, DisplayScalePolicy.computeScaleFactor(1.5f))
+        assertEquals(2, DisplayScalePolicy.computeScaleFactor(1.75f))
+        assertEquals(2, DisplayScalePolicy.computeScaleFactor(2.625f))
+        assertEquals(2, DisplayScalePolicy.computeScaleFactor(3.0f))
+
+        assertEquals(540, DisplayScalePolicy.logicalDimension(1080, 2))
+        assertEquals(1200, DisplayScalePolicy.logicalDimension(2400, 2))
+        assertEquals(1080, DisplayScalePolicy.logicalDimension(1080, 1))
+        assertEquals(0, DisplayScalePolicy.logicalDimension(0, 2))
+
+        assertEquals(DisplayScalePolicy.SCALE_1X_FIXED16, DisplayScalePolicy.scaleFixed16(1))
+        assertEquals(DisplayScalePolicy.SCALE_1X_FIXED16 * 2, DisplayScalePolicy.scaleFixed16(2))
+    }
+
+    @Test
+    fun resolveLaunchDisplayIdPrefersExplicitThenTargetThenDefault() {
+        val prev = CaracalHostService.activeTargetDisplayId
+        try {
+            CaracalHostService.setTargetDisplayId(null)
+            assertEquals(Display.DEFAULT_DISPLAY, resolveLaunchDisplayId(null))
+            assertEquals(7, resolveLaunchDisplayId(7))
+
+            CaracalHostService.setTargetDisplayId(3)
+            assertEquals(3, resolveLaunchDisplayId())
+            assertEquals(9, resolveLaunchDisplayId(9))
+        } finally {
+            CaracalHostService.setTargetDisplayId(prev)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h914dp-port")
+    fun caracalWindowActivityShowsCompactBarOnPhone() {
+        val intent =
+            Intent(context, CaracalWindowActivity::class.java).apply {
+                putExtra(CaracalWindowActivity.EXTRA_WINDOW_TITLE, "Foot Terminal")
+            }
+        val controller = Robolectric.buildActivity(CaracalWindowActivity::class.java, intent).create()
+        try {
+            val activity = controller.get()
+            val bar = activity.window.decorView.findViewWithTag<View>(PhoneWindowChrome.PHONE_BAR_TAG)
+            assertNotNull(bar)
+            assertEquals(View.VISIBLE, bar.visibility)
+        } finally {
+            controller.destroy()
         }
     }
 }

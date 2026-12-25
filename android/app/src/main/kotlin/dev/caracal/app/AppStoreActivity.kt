@@ -6,7 +6,6 @@ import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.Log
-import android.view.Display
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -210,7 +209,7 @@ class AppStoreActivity : Activity() {
             app = app,
             hostArch = hostArch,
             onOutput = log,
-            launchDisplayId = display?.displayId ?: Display.DEFAULT_DISPLAY,
+            launchDisplayId = safeDisplayId(),
         )
 
     private fun pinShortcut(app: CatalogManager.CatalogApp) {

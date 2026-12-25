@@ -2,17 +2,30 @@ package dev.caracal.app
 
 import android.app.Activity
 import android.app.ActivityManager
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.text.TextUtils
 import android.util.Log
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
+import android.view.View
+import android.view.WindowInsets
+import android.view.inputmethod.InputMethodManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
 import dev.caracal.protocol.CaracalHostNative
 
 class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
     private var windowToken: Long = 0L
     private lateinit var surfaceView: CaracalSurfaceView
     private lateinit var inputDispatcher: CaracalInputDispatcher
+    private lateinit var phoneTopBar: LinearLayout
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -34,8 +47,18 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
                 inputListener = inputDispatcher
                 holder.addCallback(this@CaracalWindowActivity)
             }
-        setContentView(surfaceView)
+        val chrome =
+            PhoneWindowChrome.build(
+                activity = this,
+                title = title,
+                surfaceView = surfaceView,
+                inputDispatcher = inputDispatcher,
+            )
+        phoneTopBar = chrome.topBar
+        phoneTopBar.visibility = if (PhoneWindowChrome.shouldShowCompactBar(this)) View.VISIBLE else View.GONE
+        setContentView(chrome.root)
         surfaceView.requestFocus()
+        syncHostDisplayMetrics(safeDisplayId())
 
         if (windowToken != 0L) {
             CaracalHostService.registerDestroyListener(windowToken) {
@@ -52,6 +75,23 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
             "CaracalWindowActivity created token=0x${windowToken.toULong().toString(HEX_RADIX)} " +
                 "${width}x$height title='$title'",
         )
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::phoneTopBar.isInitialized) {
+            phoneTopBar.visibility =
+                if (PhoneWindowChrome.shouldShowCompactBar(this)) View.VISIBLE else View.GONE
+        }
+        syncHostDisplayMetrics(safeDisplayId())
+    }
+
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        if (::phoneTopBar.isInitialized) {
+            phoneTopBar.visibility =
+                if (PhoneWindowChrome.shouldShowCompactBar(this)) View.VISIBLE else View.GONE
+        }
     }
 
     override fun onDestroy() {
@@ -79,11 +119,19 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        inputDispatcher.setSurfaceSize(width, height)
+        val scale = DisplayScalePolicy.computeScaleFactor(resources.displayMetrics.density)
+        val logicalW = DisplayScalePolicy.logicalDimension(width, scale)
+        val logicalH = DisplayScalePolicy.logicalDimension(height, scale)
+        inputDispatcher.setSurfaceSize(logicalW, logicalH)
         if (windowToken != 0L) {
             CaracalHostNative.nativeSetWindowSurface(windowToken, holder.surface)
-            if (width > 0 && height > 0) {
-                CaracalHostNative.nativeSendResize(windowToken, width, height, SCALE_1X_FIXED16)
+            if (logicalW > 0 && logicalH > 0) {
+                CaracalHostNative.nativeSendResize(
+                    windowToken,
+                    logicalW,
+                    logicalH,
+                    DisplayScalePolicy.scaleFixed16(scale),
+                )
             }
         }
     }
@@ -96,18 +144,8 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
-        if (inputDispatcher.onSurfaceKeyEvent(event)) true else super.onKeyDown(keyCode, event)
-
-    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
-        if (inputDispatcher.onSurfaceKeyEvent(event)) true else super.onKeyUp(keyCode, event)
-
-    override fun onKeyMultiple(keyCode: Int, repeatCount: Int, event: KeyEvent): Boolean =
-        if (inputDispatcher.forwardKeyMultiple(event)) {
-            true
-        } else {
-            super.onKeyMultiple(keyCode, repeatCount, event)
-        }
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        if (inputDispatcher.onSurfaceKeyEvent(event)) true else super.dispatchKeyEvent(event)
 
     override fun onTouchEvent(event: MotionEvent): Boolean =
         if (inputDispatcher.onSurfaceTouchEvent(event)) true else super.onTouchEvent(event)
@@ -134,8 +172,162 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
         const val BTN_LEFT = MouseButtonTracker.BTN_LEFT
         const val BTN_RIGHT = MouseButtonTracker.BTN_RIGHT
         const val BTN_MIDDLE = MouseButtonTracker.BTN_MIDDLE
-        const val SCALE_1X_FIXED16 = 65536
+        const val SCALE_1X_FIXED16 = DisplayScalePolicy.SCALE_1X_FIXED16
 
         fun androidKeyToEvdev(keyCode: Int): Int = InputEventMapper.androidKeyToEvdev(keyCode)
     }
+}
+
+internal data class WindowChromeViews(
+    val root: LinearLayout,
+    val topBar: LinearLayout,
+)
+
+internal object PhoneWindowChrome {
+    const val PHONE_BAR_TAG = "caracal_phone_top_bar"
+    private const val COMPACT_WIDTH_LIMIT_DP = 600
+    private const val BAR_HEIGHT_DP = 44
+    private const val BAR_PAD_H_DP = 10
+    private const val BUTTON_GAP_DP = 6
+    private const val BUTTON_PAD_H_DP = 10
+    private const val BUTTON_HEIGHT_DP = 32
+    private const val BUTTON_RADIUS_DP = 16f
+    private const val TITLE_SP = 14f
+    private const val BUTTON_SP = 12f
+    private const val COLOR_BG = "#141A24"
+    private const val COLOR_BAR = "#18202D"
+    private const val COLOR_BUTTON = "#253044"
+    private const val COLOR_ACCENT = "#E87435"
+    private const val COLOR_TEXT = "#F3F6FA"
+    private const val COLOR_ON_ACCENT = "#1F0E05"
+
+    fun shouldShowCompactBar(activity: Activity): Boolean =
+        !activity.isInMultiWindowMode &&
+            activity.resources.configuration.smallestScreenWidthDp < COMPACT_WIDTH_LIMIT_DP
+
+    fun build(
+        activity: Activity,
+        title: String,
+        surfaceView: CaracalSurfaceView,
+        inputDispatcher: CaracalInputDispatcher,
+    ): WindowChromeViews {
+        val topBar = buildTopBar(activity, title, surfaceView, inputDispatcher)
+        val surfaceLp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+        val root =
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundColor(Color.parseColor(COLOR_BG))
+                setOnApplyWindowInsetsListener { view, insets ->
+                    val safe =
+                        insets.getInsets(
+                            WindowInsets.Type.statusBars() or
+                                WindowInsets.Type.navigationBars() or
+                                WindowInsets.Type.displayCutout() or
+                                WindowInsets.Type.ime(),
+                        )
+                    view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+                    insets
+                }
+                addView(topBar)
+                addView(surfaceView, surfaceLp)
+            }
+        return WindowChromeViews(root = root, topBar = topBar)
+    }
+
+    private fun buildTopBar(
+        activity: Activity,
+        title: String,
+        surfaceView: CaracalSurfaceView,
+        inputDispatcher: CaracalInputDispatcher,
+    ): LinearLayout {
+        val density = activity.resources.displayMetrics.density
+        val titleView =
+            TextView(activity).apply {
+                text = title
+                setTextColor(Color.parseColor(COLOR_TEXT))
+                textSize = TITLE_SP
+                typeface = Typeface.DEFAULT_BOLD
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+        val keysButton =
+            buildActionButton(activity, "Keys", density) {
+                toggleSoftKeyboard(activity, surfaceView)
+            }
+        val rightClickButton =
+            buildActionButton(activity, "R-Click", density) {
+                inputDispatcher.toggleRightClickArmed()
+            }
+        inputDispatcher.onRightClickStateChanged = { armed ->
+            styleActionButton(rightClickButton, density, armed)
+        }
+        val closeButton = buildActionButton(activity, "Close", density) { activity.finish() }
+        val padH = dpToPx(BAR_PAD_H_DP, density)
+        return LinearLayout(activity).apply {
+            tag = PHONE_BAR_TAG
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor(COLOR_BAR))
+            setPadding(padH, 0, padH, 0)
+            layoutParams =
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dpToPx(BAR_HEIGHT_DP, density),
+                )
+            addView(titleView)
+            addView(keysButton, buttonLp(density))
+            addView(rightClickButton, buttonLp(density))
+            addView(closeButton, buttonLp(density))
+        }
+    }
+
+    private fun buildActionButton(
+        activity: Activity,
+        label: String,
+        density: Float,
+        onClick: () -> Unit,
+    ): Button =
+        Button(activity).apply {
+            text = label
+            isAllCaps = false
+            textSize = BUTTON_SP
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            val padH = dpToPx(BUTTON_PAD_H_DP, density)
+            setPadding(padH, 0, padH, 0)
+            styleActionButton(this, density, active = false)
+            setOnClickListener { onClick() }
+        }
+
+    private fun styleActionButton(button: Button, density: Float, active: Boolean) {
+        val bg =
+            GradientDrawable().apply {
+                cornerRadius = BUTTON_RADIUS_DP * density
+                setColor(Color.parseColor(if (active) COLOR_ACCENT else COLOR_BUTTON))
+            }
+        button.background = bg
+        button.setTextColor(Color.parseColor(if (active) COLOR_ON_ACCENT else COLOR_TEXT))
+    }
+
+    private fun buttonLp(density: Float): LinearLayout.LayoutParams =
+        LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dpToPx(BUTTON_HEIGHT_DP, density),
+            )
+            .apply { marginStart = dpToPx(BUTTON_GAP_DP, density) }
+
+    private fun toggleSoftKeyboard(activity: Activity, surfaceView: CaracalSurfaceView) {
+        val imm = activity.getSystemService(InputMethodManager::class.java) ?: return
+        surfaceView.requestFocus()
+        if (imm.isActive(surfaceView)) {
+            imm.hideSoftInputFromWindow(surfaceView.windowToken, 0)
+        } else {
+            imm.showSoftInput(surfaceView, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    private fun dpToPx(dp: Int, density: Float): Int = (dp * density).toInt()
 }
