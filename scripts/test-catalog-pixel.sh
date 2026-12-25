@@ -75,6 +75,7 @@ import os
 import shlex
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 
@@ -175,7 +176,15 @@ def free_data_mb():
     return -1
 
 def refresh_app_network_window():
-    adb_shell(f"cmd deviceidle tempwhitelist -d 600000 {app_pkg}", timeout=15)
+    adb_shell(f"cmd deviceidle tempwhitelist -d 300000 {app_pkg}", timeout=15)
+
+stop_keepalive = threading.Event()
+def keepalive_loop():
+    while not stop_keepalive.wait(45):
+        try:
+            refresh_app_network_window()
+        except Exception:
+            pass
 
 def run_guest(guest_cmd, timeout=1800):
     inner_cmd = (
@@ -200,6 +209,8 @@ def run_guest(guest_cmd, timeout=1800):
     return adb_shell(f"run-as {app_pkg} sh -c {shlex.quote(inner_cmd)}", timeout=timeout)
 
 refresh_app_network_window()
+keepalive_thread = threading.Thread(target=keepalive_loop, daemon=True)
+keepalive_thread.start()
 print("Updating APT package lists inside rootfs...")
 rc, out = run_guest("apt-get update -o Acquire::Retries=3", timeout=300)
 if rc != 0:
@@ -249,7 +260,7 @@ for i, app in enumerate(apps, 1):
         install_step = (
             f"set -e; "
             f"if ! ({dpkg_checks}); then "
-            f"  apt-get install -y --no-install-recommends {pkgs_quoted}; "
+            f"  apt-get install -y --no-install-recommends -o Acquire::Retries=3 -o Acquire::http::Timeout=30 {pkgs_quoted}; "
             f"fi"
         )
 
@@ -271,8 +282,6 @@ for i, app in enumerate(apps, 1):
         f"echo '=== CARACAL_APP_PASS ==='"
     )
 
-    if i % 10 == 1:
-        refresh_app_network_window()
     t0 = time.monotonic()
     print(f"[{i}/{total}] INSTALL {app_id} ({', '.join(pkgs)}) ...", flush=True)
     try:
@@ -315,6 +324,7 @@ for i, app in enumerate(apps, 1):
         print(f"  -> free space {free_mb} MB < 3072 MB; pruning {app_id} after PASS", flush=True)
         run_guest(f"apt-get purge -y {pkgs_quoted} && apt-get autoremove -y && apt-get clean", timeout=300)
 
+stop_keepalive.set()
 save_report()
 print(f"\nReport written to {report_json} and {report_md}")
 sys.exit(1 if any_fail else 0)
