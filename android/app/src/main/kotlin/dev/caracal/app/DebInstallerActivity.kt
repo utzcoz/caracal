@@ -110,7 +110,8 @@ class DebInstallerActivity : Activity() {
     private fun resolveDisplayName(uri: Uri): String {
         val queried =
             try {
-                contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                    cursor ->
                     if (cursor.moveToFirst()) cursor.getString(0) else null
                 }
             } catch (e: SecurityException) {

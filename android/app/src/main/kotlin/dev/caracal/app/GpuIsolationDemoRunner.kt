@@ -90,7 +90,10 @@ internal class GpuIsolationDemoRunner(
         val summary = gpuBridge.getSummary()
         val requests = gpuBridge.getRequestCount()
         val clients = gpuBridge.getActiveClients()
-        log("GpuSlots: :gpu pid=$gpuPid mainPid=$mainPid requests=$requests clients=$clients summary='$summary'")
+        log(
+            "GpuSlots: :gpu pid=$gpuPid mainPid=$mainPid requests=$requests " +
+                "clients=$clients summary='$summary'",
+        )
         return if (gpuPid > 0 && gpuPid != mainPid) {
             verifyGpuCrashRestart(gpuBridge, mainPid, gpuPid, summary)
         } else {
@@ -110,7 +113,10 @@ internal class GpuIsolationDemoRunner(
         gpuBridge.unbind()
         val rebound = gpuBridge.bind() && gpuBridge.awaitConnected(BIND_TIMEOUT_MS)
         val restartedGpuPid = if (rebound) gpuBridge.getPid() else CaracalGpuBridge.INVALID_PID
-        log("GpuSlots: :gpu crash died=$died deathCount=${gpuBridge.deathCount} restartedGpuPid=$restartedGpuPid")
+        log(
+            "GpuSlots: :gpu crash died=$died deathCount=${gpuBridge.deathCount} " +
+                "restartedGpuPid=$restartedGpuPid",
+        )
 
         val isolatedRestart = restartedGpuPid > 0 && restartedGpuPid != gpuPid && restartedGpuPid != mainPid
         return if (died && isolatedRestart) GpuCheckResult(gpuPid, restartedGpuPid, summary) else null
@@ -122,7 +128,8 @@ internal class GpuIsolationDemoRunner(
         val slot0Pid = slotManager.awaitSlotPid(0, BIND_TIMEOUT_MS)
         val slot1Pid = slotManager.awaitSlotPid(1, BIND_TIMEOUT_MS)
         log("GpuSlots: slots slot0Pid=$slot0Pid slot1Pid=$slot1Pid mainPid=$mainPid")
-        val valid = slot0Pid > 0 && slot1Pid > 0 && slot0Pid != slot1Pid && slot0Pid != mainPid && slot1Pid != mainPid
+        val valid =
+            slot0Pid > 0 && slot1Pid > 0 && slot0Pid != slot1Pid && slot0Pid != mainPid && slot1Pid != mainPid
         return if (valid) slot0Pid to slot1Pid else SlotManager.INVALID_PID to SlotManager.INVALID_PID
     }
 
@@ -219,7 +226,9 @@ internal class GpuIsolationDemoRunner(
     }
 
     private fun resolveGuestBinary(rootfs: File, name: String): String? =
-        listOf("/usr/local/bin/$name", "/usr/bin/$name").firstOrNull { File(rootfs, it.removePrefix("/")).exists() }
+        listOf("/usr/local/bin/$name", "/usr/bin/$name").firstOrNull {
+            File(rootfs, it.removePrefix("/")).exists()
+        }
 
     private fun awaitCondition(timeoutMs: Long, predicate: () -> Boolean): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs

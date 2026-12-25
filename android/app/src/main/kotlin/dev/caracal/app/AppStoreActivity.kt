@@ -54,9 +54,11 @@ class AppStoreActivity : Activity() {
             AppStoreViews.buildSearchInput(this).apply {
                 addTextChangedListener(
                     object : TextWatcher {
-                        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) =
+                            Unit
 
-                        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) =
+                            Unit
 
                         override fun afterTextChanged(s: Editable?) {
                             searchQuery = s?.toString().orEmpty().trim()
@@ -107,7 +109,8 @@ class AppStoreActivity : Activity() {
                 allCompatible = catalog.compatibleApps(hostArch)
                 hiddenCount = catalog.incompatibleCount(hostArch)
                 installedPackages = storeManager.detectInstalledPackages(hostArch)
-                val readyMsg = if (storeManager.isRootfsReady()) "rootfs ready" else "bootstrap required to install"
+                val readyMsg =
+                    if (storeManager.isRootfsReady()) "rootfs ready" else "bootstrap required to install"
                 appendLog("Verified catalog v${catalog.version} for ${hostArch.displayLabel} ($readyMsg)")
                 runOnUiThread {
                     renderCategories()
@@ -171,7 +174,9 @@ class AppStoreActivity : Activity() {
             )
         for (app in filtered) {
             val installed = AppStoreManager.isInstalled(app, installedPackages, hostArch)
-            listContainer.addView(AppStoreViews.buildAppCard(this, app, hostArch, installed, isBusy, callbacks))
+            listContainer.addView(
+                AppStoreViews.buildAppCard(this, app, hostArch, installed, isBusy, callbacks),
+            )
         }
     }
 

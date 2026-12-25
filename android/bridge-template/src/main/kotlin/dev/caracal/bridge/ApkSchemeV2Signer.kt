@@ -44,19 +44,27 @@ object ApkSchemeV2Signer {
     }
 
     private fun encodeSignedData(digest: ByteArray, certDer: ByteArray): ByteArray {
-        val digestEntry = ByteBuffer.allocate(ApkV2Codec.UINT32_BYTES * 2 + digest.size).order(ByteOrder.LITTLE_ENDIAN)
+        val digestEntry =
+            ByteBuffer.allocate(ApkV2Codec.UINT32_BYTES * 2 + digest.size).order(ByteOrder.LITTLE_ENDIAN)
         digestEntry.putInt(ApkV2Codec.ALGO_ECDSA_SHA256).putInt(digest.size).put(digest)
         val digestsSeq = ApkV2Codec.lengthPrefixed(ApkV2Codec.lengthPrefixed(digestEntry.array()))
         val certsSeq = ApkV2Codec.lengthPrefixed(ApkV2Codec.lengthPrefixed(certDer))
         val emptyAttrs = ByteArray(ApkV2Codec.UINT32_BYTES)
-        val buf = ByteBuffer.allocate(digestsSeq.size + certsSeq.size + emptyAttrs.size).order(ByteOrder.LITTLE_ENDIAN)
+        val buf =
+            ByteBuffer.allocate(digestsSeq.size + certsSeq.size + emptyAttrs.size)
+                .order(ByteOrder.LITTLE_ENDIAN)
         buf.put(digestsSeq).put(certsSeq).put(emptyAttrs)
         return buf.array()
     }
 
-    private fun encodeV2Block(signedData: ByteArray, sigBytes: ByteArray, publicKeyDer: ByteArray): ByteArray {
+    private fun encodeV2Block(
+        signedData: ByteArray,
+        sigBytes: ByteArray,
+        publicKeyDer: ByteArray,
+    ): ByteArray {
         val signedDataField = ApkV2Codec.lengthPrefixed(signedData)
-        val sigEntry = ByteBuffer.allocate(ApkV2Codec.UINT32_BYTES * 2 + sigBytes.size).order(ByteOrder.LITTLE_ENDIAN)
+        val sigEntry =
+            ByteBuffer.allocate(ApkV2Codec.UINT32_BYTES * 2 + sigBytes.size).order(ByteOrder.LITTLE_ENDIAN)
         sigEntry.putInt(ApkV2Codec.ALGO_ECDSA_SHA256).putInt(sigBytes.size).put(sigBytes)
         val signaturesField = ApkV2Codec.lengthPrefixed(ApkV2Codec.lengthPrefixed(sigEntry.array()))
         val publicKeyField = ApkV2Codec.lengthPrefixed(publicKeyDer)
@@ -70,7 +78,11 @@ object ApkSchemeV2Signer {
         return ApkV2Codec.lengthPrefixed(ApkV2Codec.lengthPrefixed(signer))
     }
 
-    private fun assembleSignedApk(unsignedApk: ByteArray, sections: ZipSections, signingBlock: ByteArray): ByteArray {
+    private fun assembleSignedApk(
+        unsignedApk: ByteArray,
+        sections: ZipSections,
+        signingBlock: ByteArray,
+    ): ByteArray {
         val newCdOffset = sections.cdOffset + signingBlock.size
         val eocd = unsignedApk.copyOfRange(sections.eocdOffset, unsignedApk.size)
         ApkV2Codec.writeLeInt(eocd, ApkV2Codec.EOCD_CD_OFFSET_POS, newCdOffset)

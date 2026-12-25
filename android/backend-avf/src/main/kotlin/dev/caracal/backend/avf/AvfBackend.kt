@@ -136,7 +136,9 @@ object VsockFrameCodec {
     private fun readString(input: DataInputStream): String {
         val length = input.readInt()
         require(length in 0..MAX_FIELD_BYTES) { "Invalid string length: $length" }
-        require(length <= input.available()) { "String length $length exceeds remaining bytes ${input.available()}" }
+        require(length <= input.available()) {
+            "String length $length exceeds remaining bytes ${input.available()}"
+        }
         val payload = ByteArray(length)
         input.readFully(payload)
         return payload.decodeToString()

@@ -22,8 +22,9 @@ import java.util.concurrent.TimeUnit
 import org.json.JSONException
 
 /**
- * Captures strictly app-only screenshots and frame sequences (no Android status bar, navigation bar, launcher, or
- * display 0 mirroring) from either live Debian 13 Wayland app surfaces or the Caracal App Store view hierarchy.
+ * Captures strictly app-only screenshots and frame sequences (no Android status bar, navigation bar,
+ * launcher, or display 0 mirroring) from either live Debian 13 Wayland app surfaces or the Caracal App Store
+ * view hierarchy.
  */
 internal class MediaCaptureRunner(
     private val activity: Activity,
@@ -127,7 +128,8 @@ internal class MediaCaptureRunner(
         }
         check(latch.await(UI_TIMEOUT_MS, TimeUnit.MILLISECONDS)) { "Timed out rendering store snapshot" }
         renderErr?.let { throw it }
-        log("CARACAL_MEDIA_CAPTURE_PASS name=$name frames=1 file=${outFile.relativeTo(appContext.filesDir).path}")
+        val relPath = outFile.relativeTo(appContext.filesDir).path
+        log("CARACAL_MEDIA_CAPTURE_PASS name=$name frames=1 file=$relPath")
         return true
     }
 
@@ -183,7 +185,8 @@ private object MediaCaptureHelpers {
     private const val STORE_PAD = 28
     private const val STORE_SECTION_GAP = 16
     private const val STORE_MAX_CARDS = 4
-    private val STORE_CATEGORIES = listOf("All", "Installed", "Development", "Network", "Office", "Graphics", "System")
+    private val STORE_CATEGORIES =
+        listOf("All", "Installed", "Development", "Network", "Office", "Graphics", "System")
 
     @Suppress("LongParameterList")
     fun runWaylandSession(
@@ -246,7 +249,9 @@ private object MediaCaptureHelpers {
                 text = "${compatible.size} compatible · $hiddenCount other-arch hidden"
             }
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val sorted = compatible.sortedByDescending { AppStoreManager.isInstalled(it, installedPackages, hostArch) }
+        val sorted = compatible.sortedByDescending {
+            AppStoreManager.isInstalled(it, installedPackages, hostArch)
+        }
         val noop = AppStoreViews.CardCallbacks({}, {}, {}, {})
         for (app in sorted.take(STORE_MAX_CARDS)) {
             val isInst = AppStoreManager.isInstalled(app, installedPackages, hostArch)
@@ -282,7 +287,12 @@ private object MediaCaptureHelpers {
         bmp.recycle()
     }
 
-    private fun recordFrames(token: Long, reader: ImageReader, cfg: WaylandCaptureConfig, log: (String) -> Unit): Int {
+    private fun recordFrames(
+        token: Long,
+        reader: ImageReader,
+        cfg: WaylandCaptureConfig,
+        log: (String) -> Unit,
+    ): Int {
         val rc = CaracalHostNative.nativeSetWindowSurface(token, reader.surface)
         check(rc == 0) { "nativeSetWindowSurface rc=$rc" }
         CaracalHostNative.nativeSendResize(token, cfg.width, cfg.height, SCALE_1X_FIXED16)
@@ -413,7 +423,11 @@ private object MediaCaptureHelpers {
         val plane = image.planes[0]
         val rowPadding = plane.rowStride - plane.pixelStride * image.width
         val padded =
-            Bitmap.createBitmap(image.width + rowPadding / plane.pixelStride, image.height, Bitmap.Config.ARGB_8888)
+            Bitmap.createBitmap(
+                image.width + rowPadding / plane.pixelStride,
+                image.height,
+                Bitmap.Config.ARGB_8888,
+            )
         padded.copyPixelsFromBuffer(plane.buffer)
         return Bitmap.createBitmap(padded, 0, 0, image.width, image.height)
     }

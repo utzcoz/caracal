@@ -13,10 +13,10 @@ import java.io.IOException
 /**
  * Coordinates Caracal's four runtime backend tiers and experimental graphics preferences.
  *
- * Selection policy: if a caller requests a [preferred] tier and its probe reports `available == true`, that backend is
- * returned. Otherwise selection defaults to [BackendTier.TRACEBOX] (Tier 0), which is the safe, unprivileged,
- * always-available production backend on stock Android devices. Higher tiers are strictly opt-in until explicitly
- * preferred by the user.
+ * Selection policy: if a caller requests a [preferred] tier and its probe reports `available == true`, that
+ * backend is returned. Otherwise selection defaults to [BackendTier.TRACEBOX] (Tier 0), which is the safe,
+ * unprivileged, always-available production backend on stock Android devices. Higher tiers are strictly
+ * opt-in until explicitly preferred by the user.
  */
 class BackendSelector(context: Context) {
     private val appContext = context.applicationContext ?: context
@@ -31,8 +31,8 @@ class BackendSelector(context: Context) {
     fun probeAll(): List<BackendCapabilities> = backendsInOrder.map(::safeProbe)
 
     /**
-     * Selects [preferred] when available; otherwise falls back to [BackendTier.TRACEBOX] as the safe Tier 0 default on
-     * stock Android devices.
+     * Selects [preferred] when available; otherwise falls back to [BackendTier.TRACEBOX] as the safe Tier 0
+     * default on stock Android devices.
      */
     fun selectBest(preferred: BackendTier? = null): RuntimeBackend {
         val candidate = preferred?.let { tier -> backendsInOrder.firstOrNull { it.tier == tier } }
@@ -75,7 +75,9 @@ class BackendSelector(context: Context) {
         private const val UNKNOWN_ABI = "unknown"
 
         fun isTurnipEnabled(context: Context): Boolean =
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_EXPERIMENTAL_TURNIP, false)
+            context
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_EXPERIMENTAL_TURNIP, false)
 
         fun setTurnipEnabled(context: Context, enabled: Boolean) {
             context

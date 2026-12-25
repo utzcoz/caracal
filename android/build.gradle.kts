@@ -24,14 +24,14 @@ val kotlinSources =
 spotless {
     kotlin {
         target(kotlinSources)
-        ktfmt("0.65").kotlinlangStyle().configure { it.setMaxWidth(120) }
+        ktfmt("0.65").kotlinlangStyle().configure { it.setMaxWidth(110) }
         trimTrailingWhitespace()
         endWithNewline()
     }
     kotlinGradle {
         target("*.gradle.kts", "*/*.gradle.kts")
         targetExclude("**/build/**", "**/.gradle/**")
-        ktfmt("0.65").kotlinlangStyle().configure { it.setMaxWidth(120) }
+        ktfmt("0.65").kotlinlangStyle().configure { it.setMaxWidth(110) }
         trimTrailingWhitespace()
         endWithNewline()
     }
@@ -44,7 +44,10 @@ tasks.register<JavaExec>("detekt") {
     mainClass.set("dev.detekt.cli.Main")
     inputs.files(kotlinSources, file("detekt.yml"))
     val inputDirs =
-        subprojects.map { it.file("src") }.filter { it.exists() }.joinToString(File.pathSeparator) { it.absolutePath }
+        subprojects
+            .map { it.file("src") }
+            .filter { it.exists() }
+            .joinToString(File.pathSeparator) { it.absolutePath }
     args(
         "--input",
         inputDirs,
@@ -70,7 +73,8 @@ val fqnRegex =
 val checkNoFullyQualifiedNames =
     tasks.register("checkNoFullyQualifiedNames") {
         group = "verification"
-        description = "Rejects inline fully-qualified Kotlin type/member references; use package imports instead."
+        description =
+            "Rejects inline fully-qualified Kotlin type/member references; use package imports instead."
         inputs.files(kotlinSources)
         doLast {
             val violations = mutableListOf<String>()

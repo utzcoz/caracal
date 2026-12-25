@@ -40,7 +40,10 @@ class CaracalDocumentsProviderSecurityTest {
                     writeText("ok")
                 }
 
-            assertEquals(root.canonicalFile, CaracalDocumentsProvider.verifyCanonicalBound(root, root, "root"))
+            assertEquals(
+                root.canonicalFile,
+                CaracalDocumentsProvider.verifyCanonicalBound(root, root, "root"),
+            )
             assertEquals(
                 inside.canonicalFile,
                 CaracalDocumentsProvider.verifyCanonicalBound(root, inside, "sub/ok.txt"),

@@ -3,8 +3,8 @@ package dev.caracal.app
 import org.json.JSONException
 
 /**
- * Minimal RFC 8259 JSON parser used by [CatalogManager] so catalog parsing works identically on Android runtime and JVM
- * unit tests (where `org.json` is stubbed with `isReturnDefaultValues = true`).
+ * Minimal RFC 8259 JSON parser used by [CatalogManager] so catalog parsing works identically on Android
+ * runtime and JVM unit tests (where `org.json` is stubbed with `isReturnDefaultValues = true`).
  */
 internal object CatalogJson {
     private const val UNICODE_HEX_LEN = 4
@@ -15,7 +15,8 @@ internal object CatalogJson {
         val parser = Parser(input)
         val value = parser.parseValue()
         parser.skipWhitespace()
-        if (parser.pos < input.length) throw JSONException("Trailing characters after JSON root at ${parser.pos}")
+        if (parser.pos < input.length)
+            throw JSONException("Trailing characters after JSON root at ${parser.pos}")
         @Suppress("UNCHECKED_CAST")
         return value as? Map<String, Any?> ?: throw JSONException("Expected JSON object at root")
     }

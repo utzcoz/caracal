@@ -186,7 +186,10 @@ internal object AppStoreViews {
             addView(buildCardHeader(context, app.name, hostArch, installed))
             addView(summary, wrapWithTopMargin(MARGIN_SUMMARY_TOP))
             addView(meta, wrapWithTopMargin(MARGIN_META_TOP))
-            addView(buildActionRow(context, app, installed, busy, callbacks), wrapWithTopMargin(MARGIN_ACTIONS_TOP))
+            addView(
+                buildActionRow(context, app, installed, busy, callbacks),
+                wrapWithTopMargin(MARGIN_ACTIONS_TOP),
+            )
         }
     }
 
@@ -254,7 +257,10 @@ internal object AppStoreViews {
                 }
                 addView(actionBtn(context, "Launch", COLOR_ACCENT, !busy) { callbacks.onLaunch(app) })
                 addView(actionBtn(context, "Pin", COLOR_SURFACE, !busy) { callbacks.onPin(app) }, gap())
-                addView(actionBtn(context, "Uninstall", COLOR_SURFACE, !busy) { callbacks.onUninstall(app) }, gap())
+                addView(
+                    actionBtn(context, "Uninstall", COLOR_SURFACE, !busy) { callbacks.onUninstall(app) },
+                    gap(),
+                )
             } else {
                 addView(actionBtn(context, "Install", COLOR_ACCENT, !busy) { callbacks.onInstall(app) })
             }

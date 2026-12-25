@@ -41,7 +41,9 @@ class AvfBackendTest {
         val valid = VsockFrameCodec.encodeExecResult(ExecResult(exitCode = 0, output = "ok"))
 
         assertThrows(IllegalArgumentException::class.java) { VsockFrameCodec.decodeExecResult(ByteArray(0)) }
-        assertThrows(IllegalArgumentException::class.java) { VsockFrameCodec.decodeExecResult(valid.copyOf(6)) }
+        assertThrows(IllegalArgumentException::class.java) {
+            VsockFrameCodec.decodeExecResult(valid.copyOf(6))
+        }
 
         val badMagic = valid.copyOf()
         badMagic[0] = 0x00
@@ -51,8 +53,11 @@ class AvfBackendTest {
         badVersion[7] = 99
         assertThrows(IllegalArgumentException::class.java) { VsockFrameCodec.decodeExecResult(badVersion) }
 
-        val hugeLength = ByteBuffer.allocate(16).putInt(VsockFrameCodec.FRAME_MAGIC).putInt(1).putInt(0).putInt(99999)
-        assertThrows(IllegalArgumentException::class.java) { VsockFrameCodec.decodeExecResult(hugeLength.array()) }
+        val hugeLength =
+            ByteBuffer.allocate(16).putInt(VsockFrameCodec.FRAME_MAGIC).putInt(1).putInt(0).putInt(99999)
+        assertThrows(IllegalArgumentException::class.java) {
+            VsockFrameCodec.decodeExecResult(hugeLength.array())
+        }
 
         val trailing = valid + byteArrayOf(0x01)
         assertThrows(IllegalArgumentException::class.java) { VsockFrameCodec.decodeExecResult(trailing) }

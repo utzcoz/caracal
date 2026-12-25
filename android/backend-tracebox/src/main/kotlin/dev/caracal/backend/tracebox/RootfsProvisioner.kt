@@ -23,7 +23,8 @@ data class RootfsArtifact(
 /**
  * Pure-Kotlin streaming tar.gz rootfs extractor tailored for Android untrusted_app:
  * - Supports POSIX ustar, GNU longname ('L') / longlink ('K'), and PAX ('x') headers.
- * - Converts tar hardlinks (typeflag '1') to relative symlinks to avoid SELinux app_data_file link() EACCES denials.
+ * - Converts tar hardlinks (typeflag '1') to relative symlinks to avoid SELinux app_data_file link() EACCES
+ *   denials.
  * - Skips device nodes ('3', '4', '6') and applies executable mode bits.
  * - Installs bundled assets/guest-overlay/ into the extracted rootfs.
  */
@@ -138,7 +139,10 @@ object RootfsProvisioner {
         GZIPInputStream(BufferedInputStream(FileInputStream(tarGzFile), IO_BUF_BYTES)).use { tarIn ->
             val header = ByteArray(TarStreamUtils.BLOCK_SIZE)
             val copyBuf = ByteArray(IO_BUF_BYTES)
-            while (TarStreamUtils.readFully(tarIn, header, TarStreamUtils.BLOCK_SIZE) == TarStreamUtils.BLOCK_SIZE) {
+            while (
+                TarStreamUtils.readFully(tarIn, header, TarStreamUtils.BLOCK_SIZE) ==
+                    TarStreamUtils.BLOCK_SIZE
+            ) {
                 if (header.all { it == 0.toByte() }) break
                 processTarEntry(tarIn, rootCanonical, header, copyBuf, pending, stats)
             }
@@ -230,7 +234,9 @@ object RootfsProvisioner {
             '0',
             '\u0000' -> {
                 TarStreamUtils.extractFile(tarIn, outFile, entry.size, copyBuf)
-                runCatching { Os.chmod(outFile.absolutePath, (entry.mode and MODE_PERM_MASK) or MODE_OWNER_RW) }
+                runCatching {
+                    Os.chmod(outFile.absolutePath, (entry.mode and MODE_PERM_MASK) or MODE_OWNER_RW)
+                }
                 stats.files++
             }
             '2' -> {
@@ -240,7 +246,10 @@ object RootfsProvisioner {
             '1' -> {
                 // Convert hardlink to relative symlink so SELinux app_data_file permits it.
                 val targetRel = TarStreamUtils.sanitizeRelPath(linkTargetRaw)
-                GuestOverlayInstaller.replaceWithSymlink(outFile, TarStreamUtils.computeRelativePath(name, targetRel))
+                GuestOverlayInstaller.replaceWithSymlink(
+                    outFile,
+                    TarStreamUtils.computeRelativePath(name, targetRel),
+                )
                 stats.hardlinks++
             }
             else -> {

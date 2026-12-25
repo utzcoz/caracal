@@ -20,7 +20,11 @@ class ShizukuBackend(private val context: Context) : RuntimeBackend {
             context.packageManager.getPackageInfo(SHIZUKU_PACKAGE, flags)
             capabilities(abi = abi, available = true, note = "Shizuku package installed ($SHIZUKU_PACKAGE)")
         } catch (_: PackageManager.NameNotFoundException) {
-            capabilities(abi = abi, available = false, note = "Shizuku package not installed ($SHIZUKU_PACKAGE)")
+            capabilities(
+                abi = abi,
+                available = false,
+                note = "Shizuku package not installed ($SHIZUKU_PACKAGE)",
+            )
         } catch (e: SecurityException) {
             capabilities(abi = abi, available = false, note = "Cannot query $SHIZUKU_PACKAGE: ${e.message}")
         }

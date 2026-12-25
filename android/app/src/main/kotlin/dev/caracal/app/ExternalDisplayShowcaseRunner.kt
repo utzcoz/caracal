@@ -24,9 +24,10 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 /**
- * Simulates a scrcpy-style extended external display using a private [VirtualDisplay] (never mirroring display 0 or
- * capturing the device launcher), verifies live Wayland guest rendering at both the ANativeWindow surface and the
- * composited virtual display output, and saves ONLY Caracal's app-only capture PNG.
+ * Simulates a scrcpy-style extended external display using a private [VirtualDisplay] (never mirroring
+ * display 0 or capturing the device launcher), verifies live Wayland guest rendering at both the
+ * ANativeWindow surface and the composited virtual display output, and saves ONLY Caracal's app-only capture
+ * PNG.
  */
 internal class ExternalDisplayShowcaseRunner(
     private val activity: Activity,
@@ -56,7 +57,8 @@ internal class ExternalDisplayShowcaseRunner(
         val session = SessionState()
         var passed = false
         try {
-            passed = executeExternalDisplaySession(rootfs, displayManager, displayReader, windowReader, session)
+            passed =
+                executeExternalDisplaySession(rootfs, displayManager, displayReader, windowReader, session)
         } catch (e: IOException) {
             log("CARACAL_EXT_DISPLAY_FAIL io=${e.message}")
         } catch (e: IllegalStateException) {
@@ -92,7 +94,11 @@ internal class ExternalDisplayShowcaseRunner(
         check(startBroker(sessionDir)) { "Host broker failed to start" }
 
         session.compProc = startGuest(rootfs, sessionDir, xdgDir, "caracal-compositor", emptyMap())
-        check(ExternalDisplayHelpers.awaitCondition(BROKER_TIMEOUT_MS) { CaracalHostNative.nativeIsCtrlConnected() }) {
+        check(
+            ExternalDisplayHelpers.awaitCondition(BROKER_TIMEOUT_MS) {
+                CaracalHostNative.nativeIsCtrlConnected()
+            },
+        ) {
             "Compositor did not connect to ctrl.sock"
         }
         CaracalHostNative.nativeSendDisplayMetrics(
@@ -104,7 +110,13 @@ internal class ExternalDisplayShowcaseRunner(
             extDisplayId,
         )
         session.clientProc =
-            startGuest(rootfs, sessionDir, xdgDir, "test_wl_client", mapOf("CARACAL_DEMO_MAX_FRAMES" to "180"))
+            startGuest(
+                rootfs,
+                sessionDir,
+                xdgDir,
+                "test_wl_client",
+                mapOf("CARACAL_DEMO_MAX_FRAMES" to "180"),
+            )
 
         val token = ExternalDisplayHelpers.awaitWindowToken(FRAME_WAIT_MS)
         session.activeToken = token
@@ -131,7 +143,9 @@ internal class ExternalDisplayShowcaseRunner(
         session.virtualDisplay?.release()
         windowReader.close()
         displayReader.close()
-        ExternalDisplayHelpers.awaitCondition(BROKER_TIMEOUT_MS) { !CaracalHostNative.nativeIsCtrlConnected() }
+        ExternalDisplayHelpers.awaitCondition(BROKER_TIMEOUT_MS) {
+            !CaracalHostNative.nativeIsCtrlConnected()
+        }
     }
 
     private fun captureAnimatedFrames(token: Long, reader: ImageReader): Triple<Bitmap, Int, Int> {
@@ -216,8 +230,9 @@ internal class ExternalDisplayShowcaseRunner(
         extraEnv: Map<String, String>,
     ): Process {
         val guestBin =
-            listOf("/usr/local/bin/$name", "/usr/bin/$name").firstOrNull { File(rootfs, it.removePrefix("/")).exists() }
-                ?: error("Missing guest binary $name")
+            listOf("/usr/local/bin/$name", "/usr/bin/$name").firstOrNull {
+                File(rootfs, it.removePrefix("/")).exists()
+            } ?: error("Missing guest binary $name")
         val args =
             listOf(
                 backend.traceboxFile.absolutePath,
@@ -252,7 +267,9 @@ internal class ExternalDisplayShowcaseRunner(
         return pb.start().also { proc ->
             Thread {
                 runCatching {
-                    proc.inputStream.bufferedReader().useLines { lines -> lines.forEach { log("ext_$name: $it") } }
+                    proc.inputStream.bufferedReader().useLines { lines ->
+                        lines.forEach { log("ext_$name: $it") }
+                    }
                 }
             }
                 .apply {
@@ -373,7 +390,10 @@ private object ExternalDisplayHelpers {
         for (y in BAR_MARGIN_Y until (bitmap.height - BAR_MARGIN_Y) step SAMPLE_STEP_BAR) {
             for (x in 0 until bitmap.width step SAMPLE_STEP_BAR) {
                 val p = bitmap.getPixel(x, y)
-                if (Color.blue(p) > BAR_BLUE_MIN && (Color.red(p) < BAR_RED_MAX || Color.green(p) > BAR_GREEN_MIN)) {
+                if (
+                    Color.blue(p) > BAR_BLUE_MIN &&
+                        (Color.red(p) < BAR_RED_MAX || Color.green(p) > BAR_GREEN_MIN)
+                ) {
                     count++
                 }
             }
@@ -414,7 +434,11 @@ private object ExternalDisplayHelpers {
         val plane = image.planes[0]
         val rowPadding = plane.rowStride - plane.pixelStride * image.width
         val padded =
-            Bitmap.createBitmap(image.width + rowPadding / plane.pixelStride, image.height, Bitmap.Config.ARGB_8888)
+            Bitmap.createBitmap(
+                image.width + rowPadding / plane.pixelStride,
+                image.height,
+                Bitmap.Config.ARGB_8888,
+            )
         padded.copyPixelsFromBuffer(plane.buffer)
         return Bitmap.createBitmap(padded, 0, 0, image.width, image.height)
     }

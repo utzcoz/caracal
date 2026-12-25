@@ -32,8 +32,12 @@ class ShizukuBackendTest {
 
     @Test
     fun buildSilentBridgeInstallCommandRejectsEmptyAndBlankPaths() {
-        assertThrows(IllegalArgumentException::class.java) { ShizukuBackend.buildSilentBridgeInstallCommand("") }
-        assertThrows(IllegalArgumentException::class.java) { ShizukuBackend.buildSilentBridgeInstallCommand("   ") }
+        assertThrows(IllegalArgumentException::class.java) {
+            ShizukuBackend.buildSilentBridgeInstallCommand("")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ShizukuBackend.buildSilentBridgeInstallCommand("   ")
+        }
     }
 
     @Test

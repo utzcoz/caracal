@@ -79,9 +79,11 @@ internal class SlotManager(
 
     fun getSlotPid(slotId: Int): Int = entries[slotId]?.pid ?: INVALID_PID
 
-    fun getSlotCrashCount(slotId: Int): Int = if (slotId in 0 until SLOT_COUNT) crashCounts[slotId].get() else 0
+    fun getSlotCrashCount(slotId: Int): Int =
+        if (slotId in 0 until SLOT_COUNT) crashCounts[slotId].get() else 0
 
-    fun activeSlots(): Map<Int, Int> = entries.entries.filter { it.value.pid > 0 }.associate { it.key to it.value.pid }
+    fun activeSlots(): Map<Int, Int> =
+        entries.entries.filter { it.value.pid > 0 }.associate { it.key to it.value.pid }
 
     fun unbindSlot(slotId: Int) {
         val entry = entries.remove(slotId) ?: return

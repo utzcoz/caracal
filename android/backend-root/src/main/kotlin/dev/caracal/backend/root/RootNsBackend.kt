@@ -31,7 +31,8 @@ class RootNsBackend(
     }
 
     override fun runCommand(spec: SpawnSpec): ExecResult {
-        val suBinary = findSuBinary() ?: return ExecResult(exitCode = -1, output = "Root su binary not available")
+        val suBinary =
+            findSuBinary() ?: return ExecResult(exitCode = -1, output = "Root su binary not available")
         val nsCommand = buildNamespaceCommand(spec).joinToString(" ") { shellQuote(it) }
         return try {
             val proc = ProcessBuilder(suBinary, "-c", nsCommand).redirectErrorStream(true).start()
@@ -53,7 +54,8 @@ class RootNsBackend(
         val steps = mutableListOf("set -e")
         for ((host, guest) in spec.bindMounts) {
             val target = resolveGuestPath(spec.rootfsPath, guest)
-            steps += "mkdir -p ${shellQuote(target)} && mount --bind ${shellQuote(host)} ${shellQuote(target)}"
+            steps +=
+                "mkdir -p ${shellQuote(target)} && mount --bind ${shellQuote(host)} ${shellQuote(target)}"
         }
         val innerScript = buildGuestScript(spec)
         steps += "exec chroot ${shellQuote(spec.rootfsPath)} sh -c ${shellQuote(innerScript)}"

@@ -37,7 +37,8 @@ class CaracalBridgeManager(
         val count = queryCameraCount()
         val session = cameraSessions.incrementAndGet()
         cameraActive.set(true)
-        log("bridge: camera open session=$session ${width}x$height fmt=0x${format.toString(HEX_RADIX)} cams=$count")
+        val fmtHex = format.toString(HEX_RADIX)
+        log("bridge: camera open session=$session ${width}x$height fmt=0x$fmtHex cams=$count")
     }
 
     override fun onCameraClose() {
@@ -111,7 +112,10 @@ class CaracalBridgeManager(
 
     private fun handleSecretPut(payload: ByteArray): ByteArray {
         val raw = String(payload, Charsets.UTF_8).trimEnd('\u0000')
-        val sep = raw.indexOf('\u0000').takeIf { it >= 0 } ?: raw.indexOf('\n').takeIf { it >= 0 } ?: raw.indexOf('=')
+        val sep =
+            raw.indexOf('\u0000').takeIf { it >= 0 }
+                ?: raw.indexOf('\n').takeIf { it >= 0 }
+                ?: raw.indexOf('=')
         return if (sep <= 0) {
             errBytes("invalid_secret_payload")
         } else {
@@ -175,7 +179,8 @@ class CaracalBridgeManager(
 
         private fun errBytes(code: String): ByteArray = "err:$code".toByteArray(Charsets.UTF_8)
 
-        private fun decodeCleanUtf8(payload: ByteArray): String = String(payload, Charsets.UTF_8).trimEnd('\u0000')
+        private fun decodeCleanUtf8(payload: ByteArray): String =
+            String(payload, Charsets.UTF_8).trimEnd('\u0000')
 
         private fun splitPair(text: String, delimiter: Char, defaultFirst: String): Pair<String, String> {
             val idx = text.indexOf(delimiter)

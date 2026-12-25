@@ -39,7 +39,10 @@ class CaracalGuestE2eInstrumentationTest {
             RootfsProvisioner.extractTarGz(stagedTar, rootfs)
             RootfsProvisioner.applyGuestOverlay(context, rootfs)
         }
-        assumeTrue("Debian 13 rootfs not staged in ${rootfs.absolutePath}", File(rootfs, "etc/debian_version").isFile)
+        assumeTrue(
+            "Debian 13 rootfs not staged in ${rootfs.absolutePath}",
+            File(rootfs, "etc/debian_version").isFile,
+        )
     }
 
     @Test
@@ -70,7 +73,14 @@ class CaracalGuestE2eInstrumentationTest {
     fun guestPtyRunsDebian13Shell() {
         val argv =
             baseTraceboxArgs() +
-                listOf("-b", "${ipcTmp.absolutePath}:/tmp", "--", "/bin/sh", "-c", "echo pty-debian-ok && id -u")
+                listOf(
+                    "-b",
+                    "${ipcTmp.absolutePath}:/tmp",
+                    "--",
+                    "/bin/sh",
+                    "-c",
+                    "echo pty-debian-ok && id -u",
+                )
         val env = mapOf("PATH" to MainActivity.GUEST_PATH, "HOME" to "/root", "TERM" to "xterm-256color")
         val session = GuestPtyNative.spawn(argv, env, cols = 80, rows = 24)
         assertNotNull(session)
@@ -121,7 +131,8 @@ class CaracalGuestE2eInstrumentationTest {
             assertTrue(startBroker(sessionDir))
             compProc = startSessionGuest(sessionDir, xdgDir, compBin, emptyMap())
             assertTrue(awaitCondition(BROKER_TIMEOUT_MS) { CaracalHostNative.nativeIsCtrlConnected() })
-            clientProc = startSessionGuest(sessionDir, xdgDir, clientBin, mapOf("CARACAL_DEMO_MAX_FRAMES" to "60"))
+            clientProc =
+                startSessionGuest(sessionDir, xdgDir, clientBin, mapOf("CARACAL_DEMO_MAX_FRAMES" to "60"))
 
             var token = 0L
             var frames = 0L
@@ -215,7 +226,8 @@ class CaracalGuestE2eInstrumentationTest {
                 "if echo nope > $GUEST_LATE_BIND_PATH/write.txt 2>/dev/null; then exit 2; fi; " +
                 "echo WRITE_DENIED; exit 0; fi; sleep 0.1; i=\$((i+1)); done; exit 1"
         val args =
-            baseTraceboxArgs() + listOf("-b", "${capsDir.absolutePath}:$GUEST_CAPS_DIR", "--", "/bin/sh", "-c", script)
+            baseTraceboxArgs() +
+                listOf("-b", "${capsDir.absolutePath}:$GUEST_CAPS_DIR", "--", "/bin/sh", "-c", script)
         val pb = ProcessBuilder(args).redirectErrorStream(true)
         pb.environment()
             .putAll(
@@ -229,7 +241,13 @@ class CaracalGuestE2eInstrumentationTest {
         val addRc = awaitLateBindAdd(lateSock.absolutePath, hostDir.absolutePath)
         val out = proc.inputStream.bufferedReader().readText()
         assertTrue(proc.waitFor(GUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS))
-        SafMountManager.sendLateBind(lateSock.absolutePath, false, hostDir.absolutePath, GUEST_LATE_BIND_PATH, true)
+        SafMountManager.sendLateBind(
+            lateSock.absolutePath,
+            false,
+            hostDir.absolutePath,
+            GUEST_LATE_BIND_PATH,
+            true,
+        )
         assertEquals(0, addRc)
         assertEquals("late-bind output: $out", 0, proc.exitValue())
         assertTrue(out.contains("ro-bind-ok"))
@@ -333,8 +351,9 @@ class CaracalGuestE2eInstrumentationTest {
     }
 
     private fun resolveGuestBinary(name: String): String =
-        listOf("/usr/local/bin/$name", "/usr/bin/$name").firstOrNull { File(rootfs, it.removePrefix("/")).exists() }
-            ?: error("Missing guest binary $name in ${rootfs.absolutePath}")
+        listOf("/usr/local/bin/$name", "/usr/bin/$name").firstOrNull {
+            File(rootfs, it.removePrefix("/")).exists()
+        } ?: error("Missing guest binary $name in ${rootfs.absolutePath}")
 
     private fun awaitLateBindAdd(sockPath: String, hostPath: String): Int {
         val deadline = System.currentTimeMillis() + 3_000L

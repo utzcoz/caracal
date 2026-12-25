@@ -53,13 +53,20 @@ class RootNsBackendTest {
                 env = linkedMapOf("FOO" to "bar baz", "QUOTE" to "a'b"),
             )
         val cmd = backend.buildNamespaceCommand(spec)
-        assertEquals(listOf("unshare", "--mount", "--pid", "--fork", "--mount-proc", "sh", "-c"), cmd.dropLast(1))
+        assertEquals(
+            listOf("unshare", "--mount", "--pid", "--fork", "--mount-proc", "sh", "-c"),
+            cmd.dropLast(1),
+        )
         val script = cmd.last()
         assertTrue(
-            script.contains("mkdir -p '/data/rootfs/mnt/src' && mount --bind '/sdcard/src' '/data/rootfs/mnt/src'"),
+            script.contains(
+                "mkdir -p '/data/rootfs/mnt/src' && mount --bind '/sdcard/src' '/data/rootfs/mnt/src'",
+            ),
         )
         assertTrue(
-            script.contains("mkdir -p '/data/rootfs/mnt/data' && mount --bind '/host/data' '/data/rootfs/mnt/data'"),
+            script.contains(
+                "mkdir -p '/data/rootfs/mnt/data' && mount --bind '/host/data' '/data/rootfs/mnt/data'",
+            ),
         )
         assertTrue(script.contains("exec chroot '/data/rootfs' sh -c "))
         assertTrue(script.contains("cd '\\''/home/guest dir'\\''"))
@@ -78,11 +85,17 @@ class RootNsBackendTest {
             backend.buildNamespaceCommand(SpawnSpec(rootfsPath = "/rootfs", command = emptyList()))
         }
         assertThrows(IllegalArgumentException::class.java) {
-            backend.buildNamespaceCommand(SpawnSpec(rootfsPath = "/rootfs\u0000", command = listOf("/bin/true")))
+            backend.buildNamespaceCommand(
+                SpawnSpec(rootfsPath = "/rootfs\u0000", command = listOf("/bin/true")),
+            )
         }
         assertThrows(IllegalArgumentException::class.java) {
             backend.buildNamespaceCommand(
-                SpawnSpec(rootfsPath = "/rootfs", command = listOf("/bin/true"), env = mapOf("BAD=KEY" to "1")),
+                SpawnSpec(
+                    rootfsPath = "/rootfs",
+                    command = listOf("/bin/true"),
+                    env = mapOf("BAD=KEY" to "1"),
+                ),
             )
         }
     }

@@ -70,7 +70,9 @@ class BridgeApkBuilderAndVerifierTest {
         assertFalse(ApkSchemeV2Signer.verifyV2Signature(byteArrayOf(1, 2, 3, 4)))
 
         val kp =
-            KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+            KeyPairGenerator.getInstance("EC")
+                .apply { initialize(ECGenParameterSpec("secp256r1")) }
+                .generateKeyPair()
         val cert = buildMinimalCert(kp)
         val signed = BridgeApkBuilder.buildAndSign("demo", "Demo", "/bin/true", kp, cert).apkBytes
         assertTrue(ApkSchemeV2Signer.verifyV2Signature(signed))
@@ -102,14 +104,21 @@ class BridgeApkBuilderAndVerifierTest {
     }
 
     private fun buildMinimalCert(kp: KeyPair): ByteArray {
-        val algId = derTlv(0x30, derTlv(0x06, byteArrayOf(0x2a, 0x86.toByte(), 0x48, 0xce.toByte(), 0x3d, 4, 3, 2)))
+        val algId =
+            derTlv(0x30, derTlv(0x06, byteArrayOf(0x2a, 0x86.toByte(), 0x48, 0xce.toByte(), 0x3d, 4, 3, 2)))
         val cn =
             derTlv(
                 0x30,
-                derTlv(0x31, derTlv(0x30, derTlv(0x06, byteArrayOf(0x55, 4, 3)) + derTlv(0x0c, "T".toByteArray()))),
+                derTlv(
+                    0x31,
+                    derTlv(0x30, derTlv(0x06, byteArrayOf(0x55, 4, 3)) + derTlv(0x0c, "T".toByteArray())),
+                ),
             )
         val valSeq =
-            derTlv(0x30, derTlv(0x17, "260101000000Z".toByteArray()) + derTlv(0x17, "360101000000Z".toByteArray()))
+            derTlv(
+                0x30,
+                derTlv(0x17, "260101000000Z".toByteArray()) + derTlv(0x17, "360101000000Z".toByteArray()),
+            )
         val tbs =
             derTlv(
                 0x30,
@@ -135,7 +144,12 @@ class BridgeApkBuilderAndVerifierTest {
             when {
                 content.size < 0x80 -> byteArrayOf(content.size.toByte())
                 content.size <= 0xff -> byteArrayOf(0x81.toByte(), content.size.toByte())
-                else -> byteArrayOf(0x82.toByte(), (content.size shr 8).toByte(), (content.size and 0xff).toByte())
+                else ->
+                    byteArrayOf(
+                        0x82.toByte(),
+                        (content.size shr 8).toByte(),
+                        (content.size and 0xff).toByte(),
+                    )
             }
         return byteArrayOf(tag.toByte()) + len + content
     }

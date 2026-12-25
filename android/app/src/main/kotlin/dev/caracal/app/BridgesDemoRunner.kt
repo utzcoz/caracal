@@ -100,7 +100,8 @@ internal class BridgesDemoRunner(
                 out.write(DOC_TEST_PAYLOAD.toByteArray(Charsets.UTF_8))
                 true
             } ?: false
-        val readBack = resolver.openInputStream(docUri)?.use { inp -> inp.readBytes().toString(Charsets.UTF_8) }
+        val readBack =
+            resolver.openInputStream(docUri)?.use { inp -> inp.readBytes().toString(Charsets.UTF_8) }
         val deleted = DocumentsContract.deleteDocument(resolver, docUri)
         val ok = wrote && readBack == DOC_TEST_PAYLOAD && deleted
         log("Bridges: docs wrote=$wrote match=${readBack == DOC_TEST_PAYLOAD} deleted=$deleted")
@@ -113,7 +114,8 @@ internal class BridgesDemoRunner(
         val lateSock = File(capsDir, "late_binds.sock")
         val waitScript =
             "i=0; while [ \$i -lt $LATE_BIND_POLL_COUNT ]; do " +
-                "if [ -f $GUEST_LATE_BIND_PATH/hello.txt ]; then cat $GUEST_LATE_BIND_PATH/hello.txt; exit 0; fi; " +
+                "if [ -f $GUEST_LATE_BIND_PATH/hello.txt ]; then " +
+                "cat $GUEST_LATE_BIND_PATH/hello.txt; exit 0; fi; " +
                 "sleep 0.1; i=\$((i+1)); done; exit 1"
         val args = buildTraceboxArgs(backend, rootfs, capsDir) + listOf("--", "/bin/sh", "-c", waitScript)
         val pb = ProcessBuilder(args).redirectErrorStream(true)
@@ -189,7 +191,10 @@ internal class BridgesDemoRunner(
         val roundTrip = store.get(SECRET_TEST_KEY) == SECRET_TEST_VALUE
         val deleted = store.delete(SECRET_TEST_KEY)
         val goneAfterDelete = store.get(SECRET_TEST_KEY) == null
-        log("Bridges: secret noPlaintext=$noPlaintext roundTrip=$roundTrip deleted=$deleted gone=$goneAfterDelete")
+        log(
+            "Bridges: secret noPlaintext=$noPlaintext roundTrip=$roundTrip " +
+                "deleted=$deleted gone=$goneAfterDelete",
+        )
         return noPlaintext && roundTrip && deleted && goneAfterDelete
     }
 
@@ -199,8 +204,10 @@ internal class BridgesDemoRunner(
         if (tampered.isNotEmpty()) {
             tampered[0] = (tampered[0].toInt() xor 1).toByte()
         }
-        val sig = CatalogManager.readAssetBytes(context, CatalogManager.ASSET_CATALOG_SIG).toString(Charsets.UTF_8)
-        val pubkey = CatalogManager.readAssetBytes(context, CatalogManager.ASSET_PUBKEY).toString(Charsets.UTF_8)
+        val sig =
+            CatalogManager.readAssetBytes(context, CatalogManager.ASSET_CATALOG_SIG).toString(Charsets.UTF_8)
+        val pubkey =
+            CatalogManager.readAssetBytes(context, CatalogManager.ASSET_PUBKEY).toString(Charsets.UTF_8)
         val tamperedRejected = !CatalogManager.verifyRaw(tampered, sig, pubkey)
         log("Bridges: catalog apps=${catalog.apps.size} tamperedRejected=$tamperedRejected")
         return if (tamperedRejected) catalog.apps.size else -1
@@ -274,6 +281,8 @@ internal class BridgesDemoRunner(
         }
 
         private fun resolveGuestBinary(rootfs: File, name: String): String? =
-            listOf("/usr/local/bin/$name", "/usr/bin/$name").firstOrNull { File(rootfs, it.removePrefix("/")).exists() }
+            listOf("/usr/local/bin/$name", "/usr/bin/$name").firstOrNull {
+                File(rootfs, it.removePrefix("/")).exists()
+            }
     }
 }

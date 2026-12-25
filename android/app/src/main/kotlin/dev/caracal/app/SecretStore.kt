@@ -118,7 +118,8 @@ class SecretStore(context: Context) {
         }
     }
 
-    private fun encodeKey(key: String): String = Base64.encodeToString(key.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+    private fun encodeKey(key: String): String =
+        Base64.encodeToString(key.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
 
     companion object {
         private const val TAG = "CaracalSecretStore"

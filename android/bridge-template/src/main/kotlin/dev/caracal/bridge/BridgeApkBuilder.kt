@@ -31,7 +31,11 @@ object BridgeApkBuilder {
         val out = ByteArrayOutputStream()
         ZipOutputStream(out).use { zip ->
             writeEntry(zip, MANIFEST_ENTRY, MANIFEST_CONTENT.toByteArray(Charsets.UTF_8))
-            writeEntry(zip, BRIDGE_METADATA_ENTRY, buildMetadataJson(appId, label, exec).toByteArray(Charsets.UTF_8))
+            writeEntry(
+                zip,
+                BRIDGE_METADATA_ENTRY,
+                buildMetadataJson(appId, label, exec).toByteArray(Charsets.UTF_8),
+            )
         }
         return out.toByteArray()
     }

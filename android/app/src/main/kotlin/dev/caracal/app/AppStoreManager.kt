@@ -58,8 +58,14 @@ class AppStoreManager(
         val xdgDir = CaracalHostService.xdgDir(appContext).apply { mkdirs() }
         return when {
             guard != null -> guard
-            !StoreRuntime.ensureBrokerAndCompositor(appContext, backend, rootfsDir, sessionDir, xdgDir, onOutput) ->
-                StoreOpResult(success = false, exitCode = -1, message = "Compositor failed to connect")
+            !StoreRuntime.ensureBrokerAndCompositor(
+                appContext,
+                backend,
+                rootfsDir,
+                sessionDir,
+                xdgDir,
+                onOutput,
+            ) -> StoreOpResult(success = false, exitCode = -1, message = "Compositor failed to connect")
             else -> {
                 val spec = app.resolveFor(hostArch)
                 val env =
@@ -70,9 +76,18 @@ class AppStoreManager(
                         "LD_LIBRARY_PATH" to "/usr/local/lib",
                         "CARACAL_QUIRK_PROFILE" to app.quirkProfile,
                     )
-                val binds = listOf(sessionDir.absolutePath to GUEST_SESSION_DIR, xdgDir.absolutePath to GUEST_XDG_DIR)
+                val binds =
+                    listOf(sessionDir.absolutePath to GUEST_SESSION_DIR, xdgDir.absolutePath to GUEST_XDG_DIR)
                 onOutput("Launching ${app.name} (${hostArch.catalogArch}): ${spec.exec}")
-                StoreRuntime.startDetachedShell(backend, rootfsDir, spec.exec, binds, env, onOutput, "app_${app.id}")
+                StoreRuntime.startDetachedShell(
+                    backend,
+                    rootfsDir,
+                    spec.exec,
+                    binds,
+                    env,
+                    onOutput,
+                    "app_${app.id}",
+                )
                 StoreOpResult(success = true, exitCode = 0, message = "Launched ${app.name}")
             }
         }
@@ -110,7 +125,10 @@ class AppStoreManager(
             StoreOpResult(success = false, exitCode = -1, message = "Install interrupted")
         }
 
-    private fun runUninstall(spec: CatalogManager.ResolvedAppSpec, onOutput: (String) -> Unit): StoreOpResult {
+    private fun runUninstall(
+        spec: CatalogManager.ResolvedAppSpec,
+        onOutput: (String) -> Unit,
+    ): StoreOpResult {
         val pkgArgs = spec.packages.joinToString(" ") { shellQuote(it) }
         val cmd = "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get remove -y -- $pkgArgs"
         onOutput("Removing ${spec.app.name} (${spec.hostArch.catalogArch})...")
@@ -146,7 +164,11 @@ class AppStoreManager(
             var arch = ""
 
             fun flush() {
-                if (pkg.isNotEmpty() && status == "install ok installed" && hostArch.matchesDebianPackageArch(arch)) {
+                if (
+                    pkg.isNotEmpty() &&
+                        status == "install ok installed" &&
+                        hostArch.matchesDebianPackageArch(arch)
+                ) {
                     installed.add(pkg)
                 }
                 pkg = ""
@@ -210,9 +232,8 @@ private object StoreRuntime {
         val cmd =
             "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get update && " +
                 "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get install -y -o $archOpt -- $pkgArgs"
-        onOutput(
-            "Installing ${spec.app.name} via APT (${spec.hostArch.debianArch}): ${spec.packages.joinToString(" ")}",
-        )
+        val pkgs = spec.packages.joinToString(" ")
+        onOutput("Installing ${spec.app.name} via APT (${spec.hostArch.debianArch}): $pkgs")
         val exitCode = runRootfsShell(backend, rootfsDir, cmd, emptyList(), emptyMap(), onOutput)
         val msg =
             if (exitCode == 0) {
@@ -267,7 +288,8 @@ private object StoreRuntime {
     ): Boolean {
         val ctrlSock = File(sessionDir, "ctrl.sock")
         CaracalHostService.start(appContext)
-        val brokerReady = awaitCondition(COMPOSITOR_TIMEOUT_MS) { ctrlSock.exists() && CaracalHostService.isRunning() }
+        val brokerReady =
+            awaitCondition(COMPOSITOR_TIMEOUT_MS) { ctrlSock.exists() && CaracalHostService.isRunning() }
         val compBin =
             listOf("/usr/local/bin/caracal-compositor", "/usr/bin/caracal-compositor").firstOrNull {
                 File(rootfsDir, it.removePrefix("/")).exists()
@@ -325,7 +347,9 @@ private object StoreRuntime {
         buildTraceboxProcess(backend, rootfsDir, command, binds, extraEnv).start().also { proc ->
             Thread {
                 runCatching {
-                    proc.inputStream.bufferedReader().useLines { lines -> lines.forEach { onOutput("$prefix: $it") } }
+                    proc.inputStream.bufferedReader().useLines { lines ->
+                        lines.forEach { onOutput("$prefix: $it") }
+                    }
                 }
             }
                 .apply {

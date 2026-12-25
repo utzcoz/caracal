@@ -99,12 +99,14 @@ class GpuServiceClient(
 
     fun getPid(): Int = transact(CaracalGpuService.TRANSACT_GET_PID) { it.readInt() } ?: -1
 
-    fun getActiveClients(): Int = transact(CaracalGpuService.TRANSACT_GET_ACTIVE_CLIENTS) { it.readInt() } ?: 0
+    fun getActiveClients(): Int =
+        transact(CaracalGpuService.TRANSACT_GET_ACTIVE_CLIENTS) { it.readInt() } ?: 0
 
     fun getSummary(): String =
         transact(CaracalGpuService.TRANSACT_GET_SUMMARY) { it.readString().orEmpty() } ?: FALLBACK_SUMMARY
 
-    fun getRequestCount(): Long = transact(CaracalGpuService.TRANSACT_GET_REQUEST_COUNT) { it.readLong() } ?: 0L
+    fun getRequestCount(): Long =
+        transact(CaracalGpuService.TRANSACT_GET_REQUEST_COUNT) { it.readLong() } ?: 0L
 
     fun simulateCrashForTest() {
         transact(CaracalGpuService.TRANSACT_SIMULATE_CRASH) { true }

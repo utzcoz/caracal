@@ -110,7 +110,8 @@ class ApkSchemeV2SignerTest {
     }
 
     private fun buildSelfSignedX509Der(keyPair: KeyPair): ByteArray {
-        val algId = derSeq(derOid(byteArrayOf(0x2a, 0x86.toByte(), 0x48, 0xce.toByte(), 0x3d, 0x04, 0x03, 0x02)))
+        val algId =
+            derSeq(derOid(byteArrayOf(0x2a, 0x86.toByte(), 0x48, 0xce.toByte(), 0x3d, 0x04, 0x03, 0x02)))
         val cnOid = derOid(byteArrayOf(0x55, 0x04, 0x03))
         val cnName = derSeq(derSet(derSeq(cnOid + derUtf8String("Caracal Bridge Test"))))
         val validity = derSeq(derUtcTime("260101000000Z") + derUtcTime("360101000000Z"))

@@ -113,7 +113,8 @@ class CaracalDocumentsProvider : DocumentsProvider() {
     private fun resolveFile(documentId: String): File {
         val ctx = context ?: throw FileNotFoundException("Provider context unavailable")
         val segments = documentId.split('/')
-        val invalid = documentId.isEmpty() || documentId.contains('\u0000') || segments.any { it == ".." || it == "." }
+        val invalid =
+            documentId.isEmpty() || documentId.contains('\u0000') || segments.any { it == ".." || it == "." }
         if (invalid) {
             throw FileNotFoundException("Invalid document ID '$documentId'")
         }
@@ -185,7 +186,8 @@ class CaracalDocumentsProvider : DocumentsProvider() {
         internal fun verifyCanonicalBound(rootDir: File, candidate: File, docId: String): File {
             val rootCanonical = rootDir.canonicalPath
             val targetCanonical = candidate.canonicalPath
-            val inside = targetCanonical == rootCanonical || targetCanonical.startsWith(rootCanonical + File.separator)
+            val inside =
+                targetCanonical == rootCanonical || targetCanonical.startsWith(rootCanonical + File.separator)
             if (!inside) {
                 throw FileNotFoundException("Resolved path escaped root for '$docId'")
             }
@@ -215,7 +217,9 @@ class CaracalDocumentsProvider : DocumentsProvider() {
             try {
                 target.createNewFile()
             } catch (e: IOException) {
-                throw FileNotFoundException("Failed to create file '$safeName': ${e.message}").apply { initCause(e) }
+                throw FileNotFoundException("Failed to create file '$safeName': ${e.message}").apply {
+                    initCause(e)
+                }
             }
 
         private fun computeFlags(docId: String, file: File): Int {

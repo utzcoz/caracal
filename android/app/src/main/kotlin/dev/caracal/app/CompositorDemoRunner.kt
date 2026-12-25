@@ -22,7 +22,15 @@ internal class CompositorDemoRunner(
         try {
             val ready = prepareSession(rootfs)
             if (ready != null) {
-                compProc = launchGuestProcess(rootfs, ready.sessionDir, ready.xdgDir, ready.compBin, emptyMap(), "comp")
+                compProc =
+                    launchGuestProcess(
+                        rootfs,
+                        ready.sessionDir,
+                        ready.xdgDir,
+                        ready.compBin,
+                        emptyMap(),
+                        "comp",
+                    )
                 if (!awaitCondition(BROKER_TIMEOUT_MS) { BrokerQueries.isCtrlConnected() }) {
                     log("CARACAL_COMPOSITOR_FAIL compositor did not connect to ctrl.sock")
                 } else {
@@ -223,8 +231,10 @@ internal class CompositorDemoRunner(
                 DEMO_RESIZE_H,
                 CaracalWindowActivity.SCALE_1X_FIXED16,
             )
-        val keyDownRc = CaracalHostNative.nativeSendInput(CaracalWindowActivity.INPUT_KEY, EVDEV_KEY_A, 1, 0, 0, 0, 0)
-        val keyUpRc = CaracalHostNative.nativeSendInput(CaracalWindowActivity.INPUT_KEY, EVDEV_KEY_A, 0, 0, 0, 0, 0)
+        val keyDownRc =
+            CaracalHostNative.nativeSendInput(CaracalWindowActivity.INPUT_KEY, EVDEV_KEY_A, 1, 0, 0, 0, 0)
+        val keyUpRc =
+            CaracalHostNative.nativeSendInput(CaracalWindowActivity.INPUT_KEY, EVDEV_KEY_A, 0, 0, 0, 0, 0)
         val btnDownRc =
             CaracalHostNative.nativeSendInput(
                 CaracalWindowActivity.INPUT_PTR_BUTTON,
@@ -245,11 +255,16 @@ internal class CompositorDemoRunner(
                 0,
                 0,
             )
-        log("Compositor: synthetic resizeRc=$resizeRc keyRc=($keyDownRc,$keyUpRc) btnRc=($btnDownRc,$btnUpRc)")
+        log(
+            "Compositor: synthetic resizeRc=$resizeRc " +
+                "keyRc=($keyDownRc,$keyUpRc) btnRc=($btnDownRc,$btnUpRc)",
+        )
     }
 
     private fun resolveGuestBinary(rootfs: File, name: String): String? =
-        listOf("/usr/local/bin/$name", "/usr/bin/$name").firstOrNull { File(rootfs, it.removePrefix("/")).exists() }
+        listOf("/usr/local/bin/$name", "/usr/bin/$name").firstOrNull {
+            File(rootfs, it.removePrefix("/")).exists()
+        }
 
     private fun startOutputDrainer(proc: Process, prefix: String): Thread = Thread {
         runCatching {

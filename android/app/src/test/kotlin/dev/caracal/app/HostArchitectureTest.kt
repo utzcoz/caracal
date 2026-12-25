@@ -9,8 +9,14 @@ import org.junit.Test
 class HostArchitectureTest {
     @Test
     fun detectsAbiPriorityAndFallbacks() {
-        assertEquals(HostArchitecture.ARM64, HostArchitecture.detect(arrayOf("arm64-v8a", "x86_64"), "x86_64"))
-        assertEquals(HostArchitecture.X86_64, HostArchitecture.detect(arrayOf("x86_64", "arm64-v8a"), "aarch64"))
+        assertEquals(
+            HostArchitecture.ARM64,
+            HostArchitecture.detect(arrayOf("arm64-v8a", "x86_64"), "x86_64"),
+        )
+        assertEquals(
+            HostArchitecture.X86_64,
+            HostArchitecture.detect(arrayOf("x86_64", "arm64-v8a"), "aarch64"),
+        )
         assertEquals(HostArchitecture.ARM64, HostArchitecture.detect(arrayOf("armeabi-v7a"), "aarch64"))
         assertEquals(HostArchitecture.X86_64, HostArchitecture.detect(emptyArray(), "amd64"))
         assertEquals(HostArchitecture.ARM64, HostArchitecture.detect(emptyArray(), "unknown-arch"))

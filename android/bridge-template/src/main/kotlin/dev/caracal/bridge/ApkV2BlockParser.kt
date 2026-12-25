@@ -17,7 +17,8 @@ internal object ApkV2BlockParser {
         val headerSize = ApkV2Codec.readLeLong(apk, sigBlockOffset)
         require(headerSize == footerSize) { "Signing block size mismatch" }
 
-        val v2Value = findPairValue(apk, sigBlockOffset + ApkV2Codec.UINT64_BYTES, magicStart - ApkV2Codec.UINT64_BYTES)
+        val v2Value =
+            findPairValue(apk, sigBlockOffset + ApkV2Codec.UINT64_BYTES, magicStart - ApkV2Codec.UINT64_BYTES)
         return parseSigner(sigBlockOffset, v2Value)
     }
 
@@ -25,7 +26,9 @@ internal object ApkV2BlockParser {
         val buf = ByteBuffer.wrap(apk, start, end - start).order(ByteOrder.LITTLE_ENDIAN)
         while (buf.remaining() >= ApkV2Codec.UINT64_BYTES) {
             val pairLen = buf.long
-            require(pairLen >= ApkV2Codec.UINT32_BYTES && pairLen <= buf.remaining()) { "Malformed ID-value pair" }
+            require(pairLen >= ApkV2Codec.UINT32_BYTES && pairLen <= buf.remaining()) {
+                "Malformed ID-value pair"
+            }
             val id = buf.int
             val valueLen = (pairLen - ApkV2Codec.UINT32_BYTES).toInt()
             val value = ByteArray(valueLen)

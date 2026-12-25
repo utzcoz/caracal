@@ -4,9 +4,9 @@ import android.app.Activity
 import dev.caracal.backend.tracebox.TraceboxBackend
 
 /**
- * Runs all six core Caracal verification suites sequentially inside a single app session (designed both for automated
- * device checks via `scripts/run-showcase.sh` and for recording a complete end-to-end feature demo video). The live
- * Wayland compositor demo runs last so the rendered guest window stays open on screen.
+ * Runs all six core Caracal verification suites sequentially inside a single app session (designed both for
+ * automated device checks via `scripts/run-showcase.sh` and for recording a complete end-to-end feature demo
+ * video). The live Wayland compositor demo runs last so the rendered guest window stays open on screen.
  */
 internal class FullShowcaseRunner(
     private val activity: Activity,

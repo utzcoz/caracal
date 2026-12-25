@@ -11,7 +11,11 @@ object BridgeCallerVerifier {
     private const val SHA256_HEX_LEN = SHA256_BYTES * 2
 
     /** Returns `true` if [packageName] is signed with a certificate matching [expectedSha256Hex]. */
-    fun verifyCaller(packageManager: PackageManager, packageName: String, expectedSha256Hex: String): Boolean {
+    fun verifyCaller(
+        packageManager: PackageManager,
+        packageName: String,
+        expectedSha256Hex: String,
+    ): Boolean {
         val expectedBytes = decodeSha256Hex(expectedSha256Hex) ?: return false
         val signatures = readPackageSignatures(packageManager, packageName)
         return signatures.any { cert -> verifyDigestConstantTime(cert.toByteArray(), expectedBytes) }

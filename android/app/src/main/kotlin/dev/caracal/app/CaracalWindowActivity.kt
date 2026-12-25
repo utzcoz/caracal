@@ -38,7 +38,10 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
 
         if (windowToken != 0L) {
             CaracalHostService.registerDestroyListener(windowToken) {
-                Log.i(TAG, "Closing CaracalWindowActivity for token=0x${windowToken.toULong().toString(HEX_RADIX)}")
+                Log.i(
+                    TAG,
+                    "Closing CaracalWindowActivity for token=0x${windowToken.toULong().toString(HEX_RADIX)}",
+                )
                 finish()
             }
         }

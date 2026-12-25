@@ -78,7 +78,8 @@ object CatalogManager {
             when {
                 this === other -> true
                 other !is VerifiedCatalog -> false
-                else -> version == other.version && apps == other.apps && rawBytes.contentEquals(other.rawBytes)
+                else ->
+                    version == other.version && apps == other.apps && rawBytes.contentEquals(other.rawBytes)
             }
 
         override fun hashCode(): Int {
@@ -139,8 +140,11 @@ object CatalogManager {
 
     private fun parseApp(obj: Map<String, Any?>): CatalogApp {
         val parsedPackages = parseStringList(obj["packages"])
-        val primaryPkg = parsedPackages.firstOrNull() ?: (obj["package"] as? String) ?: (obj["deb"] as? String) ?: ""
-        val finalPackages = parsedPackages.ifEmpty { if (primaryPkg.isNotEmpty()) listOf(primaryPkg) else emptyList() }
+        val primaryPkg =
+            parsedPackages.firstOrNull() ?: (obj["package"] as? String) ?: (obj["deb"] as? String) ?: ""
+        val finalPackages = parsedPackages.ifEmpty {
+            if (primaryPkg.isNotEmpty()) listOf(primaryPkg) else emptyList()
+        }
         val name = (obj["name"] as? String) ?: (obj["title"] as? String) ?: ""
         val summary = (obj["summary"] as? String) ?: (obj["description"] as? String) ?: ""
         return CatalogApp(
