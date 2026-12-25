@@ -50,6 +50,7 @@ Caracal is a clean-room, open-source Linux desktop runtime that runs GPU-acceler
 
 ### Git Hygiene
 - Make a **new commit** per logical change on `main`; never `--amend` previous commits or force-push unless explicitly asked.
+- Keep every commit message line at most **100 characters** (lines containing links are exempt); validated by `./scripts/check-commit-msg.sh` and CI.
 - Keep `android/app/src/main/jniLibs/` and `build/` untracked/gitignored (rebuild via `./scripts/build-native.sh`).
 
 ## Build, Lint & Test Commands
