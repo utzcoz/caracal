@@ -271,7 +271,7 @@ private object StoreRuntime {
             else -> {
                 val spec =
                     ShellLaunchSpec(
-                        command = "exec $compBin",
+                        command = "export LD_LIBRARY_PATH=/usr/local/lib; exec $compBin",
                         binds =
                             listOf(
                                 sessionDir.absolutePath to AppStoreManager.GUEST_SESSION_DIR,
@@ -282,7 +282,6 @@ private object StoreRuntime {
                                 "CARACAL_HOST_DIR" to AppStoreManager.GUEST_SESSION_DIR,
                                 "XDG_RUNTIME_DIR" to AppStoreManager.GUEST_XDG_DIR,
                                 "WAYLAND_DISPLAY" to "wayland-0",
-                                "LD_LIBRARY_PATH" to "/usr/local/lib",
                                 "PULSE_SERVER" to GUEST_PULSE_SERVER,
                             ),
                         persona = TraceboxPersona.COMPOSITOR,
@@ -300,17 +299,26 @@ private object StoreRuntime {
         hostArch: HostArchitecture,
         onOutput: (String) -> Unit,
     ): StoreOpResult {
+        File(env.rootfsDir, SubsystemMigrator.DEFAULT_HOME.removePrefix("/")).mkdirs()
+        File(env.rootfsDir, "tmp").mkdirs()
         val resolved = app.resolveFor(hostArch)
+        val shimPresent = File(env.rootfsDir, GUEST_SHIM_SO.removePrefix("/")).isFile
+        val launchCmd = buildGuestLaunchCommand(resolved.exec, shimPresent)
         val spec =
             ShellLaunchSpec(
-                command = resolved.exec,
+                command = launchCmd,
                 binds = listOf(xdgDir.absolutePath to AppStoreManager.GUEST_XDG_DIR),
                 extraEnv =
                     mapOf(
                         "XDG_RUNTIME_DIR" to AppStoreManager.GUEST_XDG_DIR,
                         "WAYLAND_DISPLAY" to "wayland-0",
-                        "LD_LIBRARY_PATH" to "/usr/local/lib",
-                        "LD_PRELOAD" to GUEST_SHIM_SO,
+                        "GDK_BACKEND" to "wayland",
+                        "QT_QPA_PLATFORM" to "wayland",
+                        "SDL_VIDEODRIVER" to "wayland",
+                        "SAL_USE_VCLPLUGIN" to "gtk3",
+                        "XDG_CONFIG_HOME" to "${SubsystemMigrator.DEFAULT_HOME}/.config",
+                        "XDG_CACHE_HOME" to "${SubsystemMigrator.DEFAULT_HOME}/.cache",
+                        "XDG_DATA_HOME" to "${SubsystemMigrator.DEFAULT_HOME}/.local/share",
                         "PULSE_SERVER" to GUEST_PULSE_SERVER,
                         "CARACAL_QUIRK_PROFILE" to app.quirkProfile,
                     ),
@@ -352,7 +360,11 @@ private object StoreRuntime {
             Thread {
                 runCatching {
                     proc.inputStream.bufferedReader().useLines { lines ->
-                        lines.forEach { onOutput("$prefix: $it") }
+                        lines.forEach { line ->
+                            val formatted = "$prefix: $line"
+                            Log.i(TAG_STORE, formatted)
+                            onOutput(formatted)
+                        }
                     }
                 }
             }
@@ -379,6 +391,13 @@ private object StoreRuntime {
         return predicate()
     }
 }
+
+internal fun buildGuestLaunchCommand(exec: String, shimPresent: Boolean): String =
+    if (shimPresent) {
+        "export LD_LIBRARY_PATH=/usr/local/lib LD_PRELOAD=/usr/local/lib/libcaracal_shim.so; $exec"
+    } else {
+        "export LD_LIBRARY_PATH=/usr/local/lib; $exec"
+    }
 
 private object StoreProcessBuilder {
     private const val USER_GROUPS = "1000,27,29,44,46"
