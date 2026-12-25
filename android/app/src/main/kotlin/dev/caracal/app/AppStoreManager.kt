@@ -208,7 +208,7 @@ private data class ShellLaunchSpec(
 )
 
 private object StoreRuntime {
-    private const val OP_TIMEOUT_SECONDS = 900L
+    private const val OP_TIMEOUT_SECONDS = 1800L
     private const val FAILURE_TAIL_LINES = 12
     private const val COMPOSITOR_TIMEOUT_MS = 5_000L
     private const val POLL_MS = 50L
@@ -526,7 +526,7 @@ private object StorePackages {
         onOutput("Recovering interrupted dpkg transaction...")
         val recoverCmd =
             "DEBIAN_FRONTEND=noninteractive /usr/bin/dpkg --configure -a || " +
-                "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get install -f -y"
+                "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get install -f -y --no-install-recommends"
         val recoverExit = StoreRuntime.runRootfsShell(env, ShellLaunchSpec(recoverCmd), onOutput)
         return if (recoverExit != 0) {
             StoreOpResult(
@@ -597,7 +597,8 @@ private object StorePackages {
         val archOpt = AppStoreManager.shellQuote("APT::Architecture=${spec.hostArch.debianArch}")
         val cmd =
             "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get update && " +
-                "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get install -y -o $archOpt -- $pkgArgs"
+                "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get install -y " +
+                "--no-install-recommends -o $archOpt -- $pkgArgs"
         val pkgs = spec.packages.joinToString(" ")
         onOutput("Installing ${spec.app.name} via APT (${spec.hostArch.debianArch}): $pkgs")
         val exitCode = StoreRuntime.runRootfsShell(env, ShellLaunchSpec(cmd), onOutput)
@@ -629,7 +630,7 @@ private object StorePackages {
             val cmd =
                 "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get update && " +
                     "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get install -y " +
-                    "-o $archOpt ${AppStoreManager.shellQuote(guestDeb)}"
+                    "--no-install-recommends -o $archOpt ${AppStoreManager.shellQuote(guestDeb)}"
             val binds = listOf(stageDir.absolutePath to AppStoreManager.GUEST_STAGE_DIR)
             onOutput("Installing ${debFile.name} via apt-get...")
             val exitCode = StoreRuntime.runRootfsShell(env, ShellLaunchSpec(cmd, binds), onOutput)
