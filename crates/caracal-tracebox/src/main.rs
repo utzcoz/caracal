@@ -988,12 +988,22 @@ fn populate_and_protect_mmap(ps: &mut ProcState, cr: &mut CaracalRegs) -> bool {
     true // resume with PTRACE_SYSCALL (will stop at mprotect entry, then exit)
 }
 
-fn handle_seccomp_stop(cfg: &RunnerCfg, ps: &mut ProcState) {
+fn handle_seccomp_stop(cfg: &RunnerCfg, ps: &mut ProcState) -> libc::c_long {
     let mut cr = CaracalRegs::default();
     if regs_get(ps.pid, &mut cr).is_err() {
-        return;
+        return -1;
     }
     let nr = regs_get_nr(&cr) as libc::c_long;
+    handle_seccomp_stop_inner(cfg, ps, cr, nr);
+    nr
+}
+
+fn handle_seccomp_stop_inner(
+    cfg: &RunnerCfg,
+    ps: &mut ProcState,
+    mut cr: CaracalRegs,
+    nr: libc::c_long,
+) {
     let scratch = regs_get_sp(&cr).wrapping_sub(4096) & !15u64;
     let scratch2 = scratch.wrapping_sub(4096) & !15u64;
 
@@ -2162,6 +2172,12 @@ fn main() -> ExitCode {
         return ExitCode::from(1);
     }
 
+    let mut profiler = if std::env::var_os("CARACAL_TRACEBOX_PROFILE").is_some_and(|v| v == "1") {
+        Some(TrapProfiler::default())
+    } else {
+        None
+    };
+
     let mut exit_code = 0i32;
     let mut alive = 1i32;
     while alive > 0 {
@@ -2183,6 +2199,9 @@ fn main() -> ExitCode {
                 };
             }
             procs.remove(&pid);
+            if let Some(prof) = profiler.as_mut() {
+                prof.last_nr.remove(&pid);
+            }
             alive -= 1;
             continue;
         }
@@ -2257,7 +2276,16 @@ fn main() -> ExitCode {
         }
 
         if event == libc::PTRACE_EVENT_SECCOMP {
-            let need_syscall = {
+            let need_syscall = if let Some(prof) = profiler.as_mut() {
+                let t0 = std::time::Instant::now();
+                let (nr, need) = {
+                    let ps = procs.get_mut(&pid).expect("proc entry exists");
+                    let nr = handle_seccomp_stop(&cfg, ps);
+                    (nr, ps.pend != Pend::None)
+                };
+                prof.record_entry(pid, nr, t0.elapsed().as_nanos() as u64);
+                need
+            } else {
                 let ps = procs.get_mut(&pid).expect("proc entry exists");
                 handle_seccomp_stop(&cfg, ps);
                 ps.pend != Pend::None
@@ -2275,7 +2303,21 @@ fn main() -> ExitCode {
 
         // Syscall-exit stop from our targeted PTRACE_SYSCALL.
         if sig == (libc::SIGTRAP | 0x80) {
-            let need_more = {
+            let need_more = if let Some(prof) = profiler.as_mut() {
+                let t0 = std::time::Instant::now();
+                let (ran, need) = {
+                    let ps = procs.get_mut(&pid).expect("proc entry exists");
+                    if ps.pend != Pend::None {
+                        (true, handle_syscall_exit(&cfg, ps))
+                    } else {
+                        (false, false)
+                    }
+                };
+                if ran {
+                    prof.record_exit(pid, t0.elapsed().as_nanos() as u64);
+                }
+                need
+            } else {
                 let ps = procs.get_mut(&pid).expect("proc entry exists");
                 if ps.pend != Pend::None {
                     handle_syscall_exit(&cfg, ps)
@@ -2329,12 +2371,118 @@ fn main() -> ExitCode {
     if cfg.verbose && used_ptrace_fallback() {
         eprintln!("caracal-tracebox: used PTRACE_PEEKDATA/POKEDATA fallback");
     }
+    if let Some(prof) = profiler {
+        eprint!("{}", prof.format_report(20));
+    }
     ExitCode::from((exit_code & 0xff) as u8)
+}
+
+#[derive(Default)]
+struct TrapProfiler {
+    stats: HashMap<libc::c_long, (u64, u64)>,
+    last_nr: HashMap<libc::pid_t, libc::c_long>,
+}
+
+impl TrapProfiler {
+    fn record_entry(&mut self, pid: libc::pid_t, nr: libc::c_long, ns: u64) {
+        if nr < 0 {
+            return;
+        }
+        self.last_nr.insert(pid, nr);
+        let entry = self.stats.entry(nr).or_insert((0, 0));
+        entry.0 += 1;
+        entry.1 = entry.1.saturating_add(ns);
+    }
+
+    fn record_exit(&mut self, pid: libc::pid_t, ns: u64) {
+        if let Some(&nr) = self.last_nr.get(&pid) {
+            let entry = self.stats.entry(nr).or_insert((0, 0));
+            entry.1 = entry.1.saturating_add(ns);
+        }
+    }
+
+    fn format_report(&self, top_n: usize) -> String {
+        let mut rows: Vec<(libc::c_long, u64, u64)> = self
+            .stats
+            .iter()
+            .map(|(&nr, &(cnt, ns))| (nr, cnt, ns))
+            .collect();
+        rows.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.1.cmp(&a.1)));
+        let total_traps: u64 = rows.iter().map(|r| r.1).sum();
+        let total_ns: u64 = rows.iter().map(|r| r.2).sum();
+        let mut out = format!(
+            "CARACAL_TRACEBOX_PROFILE total_traps={total_traps} total_ms={:.3}\n",
+            total_ns as f64 / 1_000_000.0
+        );
+        for (nr, cnt, ns) in rows.into_iter().take(top_n) {
+            let name = profile_syscall_name(nr);
+            let avg_us = if cnt > 0 {
+                (ns as f64 / cnt as f64) / 1_000.0
+            } else {
+                0.0
+            };
+            out.push_str(&format!(
+                "  {name:<16} nr={nr:<4} count={cnt:<8} total_ms={:<9.3} avg_us={avg_us:.2}\n",
+                ns as f64 / 1_000_000.0
+            ));
+        }
+        out
+    }
+}
+
+fn profile_syscall_name(nr: libc::c_long) -> String {
+    let s = match nr {
+        libc::SYS_execve => "execve",
+        libc::SYS_execveat => "execveat",
+        libc::SYS_openat => "openat",
+        libc::SYS_newfstatat => "newfstatat",
+        libc::SYS_faccessat => "faccessat",
+        libc::SYS_readlinkat => "readlinkat",
+        libc::SYS_mkdirat => "mkdirat",
+        libc::SYS_unlinkat => "unlinkat",
+        libc::SYS_symlinkat => "symlinkat",
+        libc::SYS_linkat => "linkat",
+        libc::SYS_renameat => "renameat",
+        libc::SYS_fchmodat => "fchmodat",
+        libc::SYS_fchownat => "fchownat",
+        libc::SYS_utimensat => "utimensat",
+        libc::SYS_statfs => "statfs",
+        libc::SYS_chdir => "chdir",
+        libc::SYS_getcwd => "getcwd",
+        libc::SYS_truncate => "truncate",
+        libc::SYS_bind => "bind",
+        libc::SYS_connect => "connect",
+        libc::SYS_mmap => "mmap",
+        libc::SYS_getuid => "getuid",
+        libc::SYS_geteuid => "geteuid",
+        libc::SYS_getgid => "getgid",
+        libc::SYS_getegid => "getegid",
+        libc::SYS_getgroups => "getgroups",
+        libc::SYS_setgroups => "setgroups",
+        libc::SYS_fchown => "fchown",
+        libc::SYS_capget => "capget",
+        libc::SYS_capset => "capset",
+        _ => return format!("sys_{nr}"),
+    };
+    s.to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trap_profiler_sorts_and_formats() {
+        let mut p = TrapProfiler::default();
+        p.record_entry(10, libc::SYS_openat, 500_000);
+        p.record_exit(10, 500_000);
+        p.record_entry(10, libc::SYS_getuid, 200_000);
+        let report = p.format_report(5);
+        assert!(report.contains("total_traps=2"));
+        let open_idx = report.find("openat").unwrap();
+        let uid_idx = report.find("getuid").unwrap();
+        assert!(open_idx < uid_idx);
+    }
 
     #[test]
     fn virt_cred_modes() {
