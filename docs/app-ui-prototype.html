@@ -1,0 +1,943 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Caracal App UI/UX Prototype</title>
+  <style>
+    :root {
+      --bg: #141a24;
+      --nav-bg: #10161f;
+      --card: #1e2636;
+      --surface: #253044;
+      --divider: #2a3549;
+      --accent: #e87435;
+      --accent-hover: #f08744;
+      --installed: #2e7d32;
+      --warning: #d97706;
+      --warning-bg: rgba(217, 119, 6, 0.14);
+      --danger: #c62828;
+      --text-primary: #f3f6fa;
+      --text-secondary: #a9b5c9;
+      --text-muted: #7f8ea6;
+      --radius-card: 18px;
+      --radius-input: 12px;
+      --radius-btn: 10px;
+      --radius-chip: 999px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: var(--font-sans);
+      background: radial-gradient(circle at top, #1d2638 0%, #0b0f17 65%);
+      color: var(--text-primary);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 16px 16px 40px;
+      gap: 18px;
+    }
+
+    /* Preview Toolbar (outside device frame) */
+    .toolbar {
+      width: min(1160px, 100%);
+      background: rgba(16, 22, 31, 0.92);
+      border: 1px solid var(--divider);
+      border-radius: 14px;
+      padding: 10px 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      backdrop-filter: blur(8px);
+    }
+
+    .toolbar-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .toolbar-label {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      margin-right: 4px;
+    }
+
+    .tb-btn {
+      border: 1px solid var(--divider);
+      background: var(--card);
+      color: var(--text-secondary);
+      border-radius: var(--radius-chip);
+      padding: 6px 11px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+    }
+
+    .tb-btn:hover { color: var(--text-primary); border-color: #3d4d68; }
+    .tb-btn.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    /* Device Frame */
+    .device-shell {
+      background: #05070b;
+      border-radius: 38px;
+      padding: 12px;
+      border: 1px solid #2e384b;
+      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.65);
+      transition: width 220ms ease, height 220ms ease;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .device-shell.phone {
+      width: 390px;
+      height: 820px;
+    }
+
+    .device-shell.tablet {
+      width: min(920px, calc(100vw - 32px));
+      height: 680px;
+      border-radius: 26px;
+    }
+
+    .device-screen {
+      flex: 1;
+      background: var(--bg);
+      border-radius: 28px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+    }
+
+    .device-shell.tablet .device-screen { border-radius: 16px; }
+
+    /* Simulated Status Bar (inside frame only for realism) */
+    .statusbar {
+      height: 28px;
+      padding: 0 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-secondary);
+      background: var(--bg);
+      flex-shrink: 0;
+    }
+
+    .app-content {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .app-content::-webkit-scrollbar { width: 6px; }
+    .app-content::-webkit-scrollbar-thumb { background: var(--divider); border-radius: 99px; }
+
+    /* Shared Tokens */
+    .row { display: flex; align-items: center; gap: 10px; }
+    .row-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .wrap { flex-wrap: wrap; }
+    .col { display: flex; flex-direction: column; gap: 6px; }
+    .grow { flex: 1; min-width: 0; }
+
+    .brand-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      background: var(--card);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      padding: 4px;
+    }
+
+    .brand-icon.hero {
+      width: 84px;
+      height: 84px;
+      border-radius: 22px;
+      padding: 10px;
+      border: 1px solid var(--divider);
+      box-shadow: 0 12px 32px rgba(232, 116, 53, 0.16);
+    }
+
+    .brand-icon img { width: 100%; height: 100%; display: block; object-fit: contain; }
+
+    .card {
+      background: var(--card);
+      border-radius: var(--radius-card);
+      padding: 16px;
+      border: 1px solid rgba(255, 255, 255, 0.04);
+    }
+
+    .card.warning {
+      background: var(--warning-bg);
+      border: 1px solid rgba(217, 119, 6, 0.45);
+    }
+
+    .section-title {
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      color: var(--text-secondary);
+      margin: 2px 0 6px;
+    }
+
+    h1, h2, h3, p { margin: 0; }
+
+    .title-lg { font-size: 24px; font-weight: 750; letter-spacing: -0.02em; }
+    .title-md { font-size: 19px; font-weight: 700; letter-spacing: -0.01em; }
+    .card-title { font-size: 15px; font-weight: 700; }
+    .body { font-size: 13px; line-height: 1.45; color: var(--text-secondary); }
+    .muted { font-size: 11.5px; line-height: 1.4; color: var(--text-muted); }
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 10px;
+      border-radius: var(--radius-chip);
+      background: var(--surface);
+      color: var(--text-primary);
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .chip.muted-chip { color: var(--text-secondary); }
+    .chip.installed { background: var(--installed); }
+    .chip.warning { background: var(--warning); }
+    .chip.accent { background: rgba(232, 116, 53, 0.18); color: #ffb38a; }
+    .chip.btn-chip { cursor: pointer; border: none; }
+    .chip.btn-chip:hover { filter: brightness(1.15); }
+
+    .btn {
+      border: none;
+      border-radius: var(--radius-btn);
+      padding: 9px 14px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      background: var(--surface);
+      cursor: pointer;
+      transition: transform 80ms ease, filter 120ms ease;
+    }
+
+    .btn:hover:not(:disabled) { filter: brightness(1.12); }
+    .btn:active:not(:disabled) { transform: scale(0.98); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn.primary { background: var(--accent); }
+    .btn.danger { background: var(--danger); }
+    .btn.full { width: 100%; padding: 13px 18px; font-size: 14px; border-radius: 12px; }
+
+    .input {
+      width: 100%;
+      border: 1px solid var(--divider);
+      border-radius: var(--radius-input);
+      background: var(--card);
+      color: var(--text-primary);
+      padding: 10px 14px;
+      font-size: 13px;
+      outline: none;
+    }
+
+    .input::placeholder { color: var(--text-muted); }
+    .input:focus { border-color: var(--accent); }
+
+    .cat-strip {
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+      padding-bottom: 2px;
+      scrollbar-width: none;
+    }
+    .cat-strip::-webkit-scrollbar { display: none; }
+
+    .cat-pill {
+      border: none;
+      border-radius: var(--radius-chip);
+      background: var(--surface);
+      color: var(--text-secondary);
+      padding: 6px 13px;
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .cat-pill.active { background: var(--accent); color: var(--text-primary); font-weight: 600; }
+
+    .apps-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 12px;
+    }
+    .device-shell.tablet .apps-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 8px;
+      border-radius: 99px;
+      background: var(--surface);
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #e87435, #f7a15b);
+      width: 0%;
+      transition: width 180ms ease;
+    }
+
+    .kv-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--divider);
+      font-size: 13px;
+    }
+    .kv-row:last-child { border-bottom: none; padding-bottom: 0; }
+    .kv-key { color: var(--text-secondary); }
+    .kv-val { color: var(--text-primary); font-weight: 600; text-align: right; }
+
+    .log-panel {
+      background: #0d121a;
+      border: 1px solid var(--divider);
+      border-radius: var(--radius-input);
+      padding: 10px 12px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      line-height: 1.45;
+      color: var(--text-secondary);
+      max-height: 150px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+    }
+
+    /* Setup Centering */
+    .setup-wrap {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      gap: 16px;
+      max-width: 460px;
+      margin: 0 auto;
+      width: 100%;
+      padding: 8px 0;
+    }
+
+    /* Bottom Navigation */
+    .bottom-nav {
+      background: var(--nav-bg);
+      border-top: 1px solid var(--divider);
+      height: 64px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      flex-shrink: 0;
+    }
+
+    .nav-item {
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .nav-item .nav-pill {
+      padding: 3px 16px;
+      border-radius: 99px;
+      font-size: 15px;
+      line-height: 1.2;
+      transition: background 120ms ease;
+    }
+    .nav-item.active { color: var(--accent); }
+    .nav-item.active .nav-pill { background: rgba(232, 116, 53, 0.16); }
+
+    /* Simulated Freeform Linux Window */
+    .wayland-win {
+      flex: 1;
+      background: #0c0e14;
+      border: 1px solid #354157;
+      border-radius: 12px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      min-height: 360px;
+    }
+    .win-titlebar {
+      background: #1a2230;
+      border-bottom: 1px solid var(--divider);
+      padding: 8px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .win-dots { display: flex; gap: 6px; }
+    .win-dot { width: 10px; height: 10px; border-radius: 50%; background: #475569; }
+    .win-dot.close { background: #ef4444; cursor: pointer; }
+    .win-dot.min { background: #f59e0b; }
+    .win-dot.max { background: #22c55e; }
+    .term-body {
+      flex: 1;
+      padding: 12px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.5;
+      color: #d8dee9;
+    }
+    .term-prompt { color: #5ec269; }
+    .term-accent { color: #f7a15b; }
+
+    /* Modal Dialog */
+    .modal-backdrop {
+      position: absolute;
+      inset: 0;
+      background: rgba(5, 7, 11, 0.72);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 20;
+    }
+    .modal {
+      width: min(320px, 100%);
+      background: var(--card);
+      border: 1px solid var(--divider);
+      border-radius: 18px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
+    }
+
+    .toast {
+      position: absolute;
+      left: 50%;
+      bottom: 78px;
+      transform: translateX(-50%);
+      background: #10161f;
+      border: 1px solid var(--divider);
+      color: var(--text-primary);
+      font-size: 12px;
+      padding: 8px 14px;
+      border-radius: 99px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      pointer-events: none;
+      white-space: nowrap;
+      z-index: 15;
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <div class="toolbar-group" id="screenSwitcher">
+      <span class="toolbar-label">Screen</span>
+      <button class="tb-btn active" data-screen="setup">First-Run Setup</button>
+      <button class="tb-btn" data-screen="apps-empty">Apps (Empty)</button>
+      <button class="tb-btn" data-screen="apps">Apps (Installed)</button>
+      <button class="tb-btn" data-screen="store">App Store</button>
+      <button class="tb-btn" data-screen="settings">Settings</button>
+      <button class="tb-btn" data-screen="diagnostics">Diagnostics</button>
+      <button class="tb-btn" data-screen="window">Linux Window</button>
+    </div>
+    <div class="toolbar-group">
+      <span class="toolbar-label">View</span>
+      <button class="tb-btn active" id="vpPhone">Phone</button>
+      <button class="tb-btn" id="vpTablet">Tablet</button>
+      <span class="toolbar-label" style="margin-left:8px;">Arch</span>
+      <button class="tb-btn active" id="archArm64">arm64</button>
+      <button class="tb-btn" id="archX64">x86_64</button>
+    </div>
+  </div>
+
+  <div class="device-shell phone" id="deviceShell">
+    <div class="device-screen">
+      <div class="statusbar">
+        <span>9:41</span>
+        <span id="statusArchLabel">arm64 · Android 17</span>
+      </div>
+
+      <main class="app-content" id="appContent"></main>
+
+      <nav class="bottom-nav hidden" id="bottomNav">
+        <button class="nav-item active" data-tab="apps">
+          <span class="nav-pill">&#9638;</span>
+          <span>Apps</span>
+        </button>
+        <button class="nav-item" data-tab="store">
+          <span class="nav-pill">&#9733;</span>
+          <span>Store</span>
+        </button>
+        <button class="nav-item" data-tab="settings">
+          <span class="nav-pill">&#9881;</span>
+          <span>Settings</span>
+        </button>
+      </nav>
+
+      <div class="modal-backdrop hidden" id="resetModal">
+        <div class="modal">
+          <h3 class="card-title">Reset Linux Environment?</h3>
+          <p class="body">This deletes the local Debian 13 rootfs and all installed Linux packages. You will return to first-run setup.</p>
+          <div class="row" style="justify-content:flex-end;">
+            <button class="btn" id="cancelResetBtn">Cancel</button>
+            <button class="btn danger" id="confirmResetBtn">Reset</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="toast hidden" id="toast"></div>
+    </div>
+  </div>
+
+  <script>
+    const CATALOG = [
+      { id: "foot", name: "Foot Terminal", summary: "Fast, lightweight, and minimalistic Wayland terminal emulator.", packages: ["foot", "foot-terminfo"], exec: "foot", categories: ["System", "TerminalEmulator"], architectures: ["arm64", "x86_64"] },
+      { id: "mousepad", name: "Mousepad", summary: "Simple and responsive GTK text editor for quick note-taking and config edits.", packages: ["mousepad"], exec: "mousepad", categories: ["Development", "TextEditor"], architectures: ["arm64", "x86_64"] },
+      { id: "chromium", name: "Chromium", summary: "Open-source web browser built for speed, security, and modern web standards.", packages: ["chromium"], exec: "chromium", categories: ["Network", "WebBrowser"], architectures: ["arm64", "x86_64"] },
+      { id: "vscode", name: "Visual Studio Code", summary: "Extensible source code editor with integrated debugging and Git support.", packages: ["code"], exec: "code", categories: ["Development", "IDE"], architectures: ["arm64", "x86_64"], deb: true },
+      { id: "libreoffice", name: "LibreOffice", summary: "Full-featured office productivity suite for documents, spreadsheets, and slides.", packages: ["libreoffice", "libreoffice-gtk3"], exec: "libreoffice", categories: ["Office"], architectures: ["arm64", "x86_64"] },
+      { id: "gimp", name: "GIMP", summary: "GNU Image Manipulation Program for photo retouching and image composition.", packages: ["gimp"], exec: "gimp", categories: ["Graphics"], architectures: ["arm64", "x86_64"] },
+      { id: "blender", name: "Blender", summary: "Integrated 3D creation suite for modeling, animation, rendering, and compositing.", packages: ["blender"], exec: "blender", categories: ["Graphics"], architectures: ["arm64", "x86_64"] },
+      { id: "vlc", name: "VLC Media Player", summary: "Versatile multimedia player supporting most audio and video codecs.", packages: ["vlc"], exec: "vlc", categories: ["AudioVideo"], architectures: ["arm64", "x86_64"] },
+      { id: "firefox-esr", name: "Firefox ESR", summary: "Extended Support Release of Mozilla Firefox configured for Wayland.", packages: ["firefox-esr"], exec: "firefox-esr", categories: ["Network"], architectures: ["arm64", "x86_64"] },
+      { id: "box64", name: "Box64", summary: "Userspace x86_64 Linux binary emulator optimized for ARM64 hosts.", packages: ["box64"], exec: "box64 --version", categories: ["System"], architectures: ["arm64"] },
+      { id: "wine", name: "Wine", summary: "Compatibility layer for running Windows desktop applications on x86_64 Linux.", packages: ["wine"], exec: "winecfg", categories: ["System"], architectures: ["x86_64"] }
+    ];
+
+    const CATEGORIES = ["All", "Installed", "Development", "Network", "Office", "Graphics", "AudioVideo", "System"];
+
+    const state = {
+      screen: "setup",
+      arch: "arm64",
+      viewport: "phone",
+      initialized: false,
+      installing: false,
+      setupProgress: 0,
+      setupStep: "Ready to download pinned Debian 13 (trixie/slim).",
+      installed: new Set(["foot", "mousepad"]),
+      category: "All",
+      search: "",
+      showLog: false,
+      logs: ["Verified catalog v2 (Ed25519 OK)"],
+      activeWindowApp: "Foot Terminal",
+      diagLog: ["probe: available=true abi=arm64-v8a pageSize=4096 landlockAbi=11", "Ready for diagnostics."]
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const debArch = () => state.arch === "arm64" ? "arm64" : "amd64";
+    const archLabel = () => state.arch === "arm64" ? "arm64 (arm64-v8a)" : "x86_64 (amd64)";
+    const compatibleApps = () => CATALOG.filter((a) => a.architectures.includes(state.arch));
+    const hiddenCount = () => CATALOG.length - compatibleApps().length;
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = $("toast");
+      el.textContent = msg;
+      el.classList.remove("hidden");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.add("hidden"), 2000);
+    }
+
+    function iconHtml(hero = false) {
+      const cls = hero ? "brand-icon hero" : "brand-icon";
+      return `<div class="${cls}"><img src="assets/caracal-icon.svg" alt="Caracal" onerror="this.outerHTML='<svg viewBox=\\'22 22 64 64\\' width=\\'100%\\' height=\\'100%\\'><path d=\\'M31 53 L40 31 L47 46 Z M77 53 L68 31 L61 46 Z\\' fill=\\'#161E2B\\' stroke=\\'#8A9EBD\\'/><path d=\\'M46 45 L54 43 L62 45 L77 51 L81 61 L75 71 L54 82 L33 71 L27 61 L31 51 Z\\' fill=\\'#E87435\\'/><path d=\\'M40 58 L48 60 L46 62 L41 61 Z M68 58 L60 60 L62 62 L67 61 Z\\' fill=\\'#FFD166\\'/></svg>'" /></div>`;
+    }
+
+    function appCardHtml(app) {
+      const isInst = state.installed.has(app.id);
+      const source = app.deb ? `deb (${state.arch})` : `apt (${debArch()})`;
+      const actions = isInst
+        ? `<button class="btn primary" data-action="launch" data-id="${app.id}">Launch</button>
+           <button class="btn" data-action="pin" data-id="${app.id}">Pin</button>
+           <button class="btn" data-action="uninstall" data-id="${app.id}">Uninstall</button>`
+        : `<button class="btn primary" data-action="install" data-id="${app.id}">Install</button>`;
+      return `
+        <div class="card col" style="gap:10px;">
+          <div class="row-between">
+            <span class="card-title">${app.name}</span>
+            <div class="row" style="gap:6px;">
+              <span class="chip muted-chip">${state.arch}</span>
+              <span class="chip ${isInst ? "installed" : ""}">${isInst ? "Installed" : "Available"}</span>
+            </div>
+          </div>
+          <p class="body">${app.summary}</p>
+          <p class="muted">${app.categories.join(" · ")}  •  ${source}: ${app.packages.join(", ")}</p>
+          <div class="row wrap" style="gap:8px; margin-top:2px;">${actions}</div>
+        </div>`;
+    }
+
+    function renderSetup() {
+      const pct = state.setupProgress;
+      const btnLabel = state.installing ? "Initializing..." : (pct > 0 ? "Retry Initialization" : "Initialize Linux Environment");
+      return `
+        <div class="setup-wrap">
+          ${iconHtml(true)}
+          <div class="col" style="text-align:center; align-items:center;">
+            <h1 class="title-lg">Welcome to Caracal</h1>
+            <p class="body" style="max-width:340px;">Run GPU-accelerated Debian 13 desktop apps natively on Android — no root required.</p>
+          </div>
+          <div class="card col" style="width:100%; gap:10px;">
+            <span class="section-title">Device Readiness</span>
+            <div class="row wrap" style="gap:6px;">
+              <span class="chip accent">${archLabel()}</span>
+              <span class="chip">Tracebox · untrusted_app</span>
+              <span class="chip muted-chip">Debian 13 · ~30 MB</span>
+            </div>
+            <p class="muted">Downloads the SHA-256-pinned Debian 13 rootfs, applies DNS/APT overlay, and unpacks the bundled Wayland compositor.</p>
+          </div>
+          <div class="card warning col" style="width:100%; gap:8px;">
+            <div class="row-between">
+              <span class="card-title" style="color:#fcd34d;">Phantom Process Monitor</span>
+              <span class="chip warning">Optional</span>
+            </div>
+            <p class="muted" style="color:#fde68a;">Android may stop background Linux apps if this limit is enabled. Disable it in Developer Options for best stability.</p>
+            <div><button class="btn" id="openDevOptsBtn">Open Dev Options</button></div>
+          </div>
+          <div class="card col" style="width:100%; gap:10px;">
+            <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+            <div class="row-between">
+              <span class="muted">${state.setupStep}</span>
+              <span class="muted" style="font-weight:700;">${pct}%</span>
+            </div>
+            <button class="btn primary full" id="initEnvBtn" ${state.installing ? "disabled" : ""}>${btnLabel}</button>
+          </div>
+        </div>`;
+    }
+
+    function renderAppsTab(forceEmpty = false) {
+      const installedApps = forceEmpty ? [] : compatibleApps().filter((a) => state.installed.has(a.id));
+      const starters = compatibleApps().filter((a) => a.id === "foot" || a.id === "mousepad");
+      const body = installedApps.length > 0
+        ? `<div class="apps-grid">${installedApps.map(appCardHtml).join("")}</div>`
+        : `<div class="card col" style="gap:10px;">
+             <h2 class="title-md">Your Linux desktop is ready</h2>
+             <p class="body">Install a starter app below or browse the Store to get started.</p>
+             <div><button class="btn primary" id="browseStoreBtn">Browse All Apps in Store</button></div>
+           </div>
+           <span class="section-title">Starter Apps</span>
+           <div class="apps-grid">${starters.map(appCardHtml).join("")}</div>`;
+
+      return `
+        <div class="row-between">
+          <div class="row">
+            ${iconHtml(false)}
+            <div class="col" style="gap:2px;">
+              <h1 class="title-md">Caracal</h1>
+              <div class="row" style="gap:6px;">
+                <span class="chip installed">Debian 13 · ${state.arch}</span>
+              </div>
+            </div>
+          </div>
+          <button class="chip btn-chip" id="refreshAppsBtn">Refresh</button>
+        </div>
+        ${body}`;
+    }
+
+    function renderStoreTab() {
+      const needle = state.search.trim().toLowerCase();
+      const filtered = compatibleApps().filter((app) => {
+        const catOk = state.category === "All"
+          || (state.category === "Installed" ? state.installed.has(app.id) : app.categories.includes(state.category));
+        const txtOk = !needle || app.name.toLowerCase().includes(needle) || app.summary.toLowerCase().includes(needle);
+        return catOk && txtOk;
+      });
+      const logBtn = state.showLog ? "Hide Log" : "Details";
+      return `
+        <div class="row">
+          ${iconHtml(false)}
+          <div class="col grow" style="gap:4px;">
+            <h1 class="title-md">Caracal App Store</h1>
+            <div class="row wrap" style="gap:6px;">
+              <span class="chip">Host: ${archLabel()}</span>
+              <span class="chip installed">Ed25519 Verified</span>
+            </div>
+            <span class="muted">${compatibleApps().length} compatible · ${hiddenCount()} other-arch hidden</span>
+          </div>
+        </div>
+        <input class="input" id="storeSearch" type="text" placeholder="Search compatible Linux apps..." value="${state.search.replace(/"/g, "&quot;")}" />
+        <div class="cat-strip">
+          ${CATEGORIES.map((c) => `<button class="cat-pill ${c === state.category ? "active" : ""}" data-cat="${c}">${c}</button>`).join("")}
+        </div>
+        <div class="row-between">
+          <span class="muted">${filtered.length} app(s) shown</span>
+          <button class="chip btn-chip" id="toggleLogBtn">${logBtn}</button>
+        </div>
+        ${state.showLog ? `<div class="log-panel">${state.logs.join("\n")}</div>` : ""}
+        <div class="apps-grid">
+          ${filtered.length ? filtered.map(appCardHtml).join("") : `<div class="card"><p class="muted">No matching ${state.arch} apps found.</p></div>`}
+        </div>`;
+    }
+
+    function renderSettingsTab() {
+      return `
+        <h1 class="title-md">Settings</h1>
+        <div class="card col" style="gap:8px;">
+          <span class="section-title">Linux Environment</span>
+          <div class="kv-row"><span class="kv-key">Distribution</span><span class="kv-val">Debian 13.7 (trixie/slim)</span></div>
+          <div class="kv-row"><span class="kv-key">Architecture</span><span class="kv-val">${archLabel()}</span></div>
+          <div class="kv-row"><span class="kv-key">Runtime Backend</span><span class="kv-val">Tracebox · untrusted_app</span></div>
+          <div class="kv-row"><span class="kv-key">Wayland Compositor</span><span class="kv-val"><span class="chip installed">Ready</span></span></div>
+          <div class="row wrap" style="gap:8px; margin-top:6px;">
+            <button class="btn primary" id="updatePkgBtn">Update Package Index</button>
+            <button class="btn danger" id="resetEnvBtn">Reset Environment</button>
+          </div>
+        </div>
+        <div class="card col" style="gap:8px;">
+          <span class="section-title">Desktop & Input</span>
+          <div class="kv-row"><span class="kv-key">Keyboard</span><span class="kv-val">XKB US-QWERTY + IME</span></div>
+          <div class="kv-row"><span class="kv-key">Mouse</span><span class="kv-val">Buttons, Hover & Wheel</span></div>
+          <div class="kv-row"><span class="kv-key">External Display</span><span class="kv-val">Freeform Multi-Window</span></div>
+        </div>
+        <div class="card col" style="gap:8px;">
+          <span class="section-title">Files & Packages</span>
+          <p class="body">Linux home files appear in the Android Files app via DocumentsProvider. Tap any <code>.deb</code> file to install it directly.</p>
+        </div>
+        <div class="card col" style="gap:8px;">
+          <span class="section-title">Advanced</span>
+          <p class="muted">Run showcase checks, GPU slot isolation tests, host bridge tests, or a raw guest PTY shell.</p>
+          <div><button class="btn" id="openDiagBtn">Open Developer Diagnostics</button></div>
+        </div>`;
+    }
+
+    function renderDiagnostics() {
+      const tests = [
+        "Run Full Core Showcase",
+        "Run Guest Self-Test",
+        "Launch Compositor Demo",
+        "Run GPU & Slots Test",
+        "Run Host Bridges Test",
+        "Run Backends & Security Test"
+      ];
+      return `
+        <div class="row-between">
+          <h1 class="title-md">Developer Diagnostics</h1>
+          <button class="chip btn-chip" id="diagBackBtn">Back</button>
+        </div>
+        <div class="apps-grid">
+          ${tests.map((t) => `<button class="btn" data-diag="${t}" style="text-align:left; padding:12px 14px;">${t}</button>`).join("")}
+        </div>
+        <div class="row">
+          <input class="input grow" id="ptyInput" placeholder="Guest command (e.g. uname -a)" />
+          <button class="btn primary" id="runPtyBtn">Run PTY</button>
+        </div>
+        <div class="log-panel" style="max-height:260px;">${state.diagLog.join("\n")}</div>`;
+    }
+
+    function renderWindow() {
+      return `
+        <div class="row-between">
+          <span class="muted">Freeform Wayland Task · CaracalWindowActivity</span>
+          <button class="chip btn-chip" id="closeWinBtn">Back to Apps</button>
+        </div>
+        <div class="wayland-win">
+          <div class="win-titlebar">
+            <span>${state.activeWindowApp}</span>
+            <div class="win-dots">
+              <span class="win-dot min"></span>
+              <span class="win-dot max"></span>
+              <span class="win-dot close" id="winCloseDot" title="Close"></span>
+            </div>
+          </div>
+          <div class="term-body">
+            <div><span class="term-accent">Caracal</span> Debian 13 (trixie) ${state.arch}</div>
+            <div>&nbsp;</div>
+            <div><span class="term-prompt">root@caracal:~#</span> uname -m &amp;&amp; cat /etc/debian_version</div>
+            <div>${state.arch === "arm64" ? "aarch64" : "x86_64"}</div>
+            <div>13.7</div>
+            <div><span class="term-prompt">root@caracal:~#</span> echo "Keyboard (XKB v1) &amp; Mouse ready"</div>
+            <div>Keyboard (XKB v1) &amp; Mouse ready</div>
+            <div><span class="term-prompt">root@caracal:~#</span> <span style="background:#f3f6fa; color:#0c0e14;"> </span></div>
+          </div>
+        </div>`;
+    }
+
+    function render() {
+      $("statusArchLabel").textContent = `${state.arch} · Android 17`;
+      document.querySelectorAll("#screenSwitcher .tb-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.screen === state.screen);
+      });
+      const showNav = ["apps-empty", "apps", "store", "settings"].includes(state.screen);
+      $("bottomNav").classList.toggle("hidden", !showNav);
+      if (showNav) {
+        const tab = state.screen === "apps-empty" ? "apps" : state.screen;
+        document.querySelectorAll("#bottomNav .nav-item").forEach((n) => {
+          n.classList.toggle("active", n.dataset.tab === tab);
+        });
+      }
+
+      const content = $("appContent");
+      if (state.screen === "setup") content.innerHTML = renderSetup();
+      else if (state.screen === "apps-empty") content.innerHTML = renderAppsTab(true);
+      else if (state.screen === "apps") content.innerHTML = renderAppsTab(false);
+      else if (state.screen === "store") content.innerHTML = renderStoreTab();
+      else if (state.screen === "settings") content.innerHTML = renderSettingsTab();
+      else if (state.screen === "diagnostics") content.innerHTML = renderDiagnostics();
+      else if (state.screen === "window") content.innerHTML = renderWindow();
+
+      bindScreenEvents();
+    }
+
+    function startSetupSimulation() {
+      if (state.installing) return;
+      state.installing = true;
+      state.setupProgress = 12;
+      state.setupStep = `Downloading Debian 13 (${debArch()})... 3.6 / 30.2 MB`;
+      render();
+      const steps = [
+        [42, `Downloading Debian 13 (${debArch()})... 12.7 / 30.2 MB`],
+        [72, "Verifying SHA-256 checksum & extracting rootfs..."],
+        [92, `Installing guest-overlay & bundled ${state.arch} compositor...`],
+        [100, "Linux environment ready!"]
+      ];
+      steps.forEach(([pct, label], i) => {
+        setTimeout(() => {
+          state.setupProgress = pct;
+          state.setupStep = label;
+          if (pct === 100) {
+            state.installing = false;
+            state.initialized = true;
+            state.screen = "apps-empty";
+            showToast("Debian 13 environment initialized");
+          }
+          render();
+        }, (i + 1) * 550);
+      });
+    }
+
+    function bindScreenEvents() {
+      $("initEnvBtn")?.addEventListener("click", startSetupSimulation);
+      $("openDevOptsBtn")?.addEventListener("click", () => showToast("Opens Android Developer Options"));
+      $("refreshAppsBtn")?.addEventListener("click", () => showToast("Refreshed installed packages"));
+      $("browseStoreBtn")?.addEventListener("click", () => { state.screen = "store"; render(); });
+      $("toggleLogBtn")?.addEventListener("click", () => { state.showLog = !state.showLog; render(); });
+      $("storeSearch")?.addEventListener("input", (e) => {
+        state.search = e.target.value;
+        const pos = e.target.selectionStart;
+        render();
+        const next = $("storeSearch");
+        if (next) { next.focus(); next.setSelectionRange(pos, pos); }
+      });
+      $("updatePkgBtn")?.addEventListener("click", () => showToast("apt-get update completed"));
+      $("resetEnvBtn")?.addEventListener("click", () => $("resetModal").classList.remove("hidden"));
+      $("openDiagBtn")?.addEventListener("click", () => { state.screen = "diagnostics"; render(); });
+      $("diagBackBtn")?.addEventListener("click", () => { state.screen = "settings"; render(); });
+      $("closeWinBtn")?.addEventListener("click", () => { state.screen = "apps"; render(); });
+      $("winCloseDot")?.addEventListener("click", () => { state.screen = "apps"; render(); });
+      $("runPtyBtn")?.addEventListener("click", () => {
+        const cmd = $("ptyInput").value.trim() || "uname -a";
+        state.diagLog.push(`pty[${cmd}] exit=0 out=Linux caracal ${state.arch === "arm64" ? "aarch64" : "x86_64"}`);
+        render();
+      });
+
+      document.querySelectorAll("[data-cat]").forEach((btn) => {
+        btn.addEventListener("click", () => { state.category = btn.dataset.cat; render(); });
+      });
+      document.querySelectorAll("[data-diag]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.diagLog.push(`PASS: ${btn.dataset.diag}`);
+          render();
+        });
+      });
+      document.querySelectorAll("[data-action]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const id = btn.dataset.id;
+          const act = btn.dataset.action;
+          const app = CATALOG.find((a) => a.id === id);
+          if (act === "install") {
+            state.installed.add(id);
+            state.logs.push(`Installed ${app.name} (${state.arch})`);
+            showToast(`Installed ${app.name}`);
+            if (state.screen === "apps-empty") state.screen = "apps";
+          } else if (act === "uninstall") {
+            state.installed.delete(id);
+            state.logs.push(`Uninstalled ${app.name}`);
+            showToast(`Uninstalled ${app.name}`);
+          } else if (act === "pin") {
+            showToast(`Pinned ${app.name} shortcut`);
+          } else if (act === "launch") {
+            state.activeWindowApp = app.name;
+            state.screen = "window";
+          }
+          render();
+        });
+      });
+    }
+
+    document.querySelectorAll("#screenSwitcher .tb-btn").forEach((b) => {
+      b.addEventListener("click", () => { state.screen = b.dataset.screen; render(); });
+    });
+    document.querySelectorAll("#bottomNav .nav-item").forEach((n) => {
+      n.addEventListener("click", () => { state.screen = n.dataset.tab; render(); });
+    });
+    $("vpPhone").addEventListener("click", () => {
+      $("deviceShell").className = "device-shell phone";
+      $("vpPhone").classList.add("active");
+      $("vpTablet").classList.remove("active");
+    });
+    $("vpTablet").addEventListener("click", () => {
+      $("deviceShell").className = "device-shell tablet";
+      $("vpTablet").classList.add("active");
+      $("vpPhone").classList.remove("active");
+    });
+    $("archArm64").addEventListener("click", () => {
+      state.arch = "arm64";
+      $("archArm64").classList.add("active");
+      $("archX64").classList.remove("active");
+      render();
+    });
+    $("archX64").addEventListener("click", () => {
+      state.arch = "x86_64";
+      $("archX64").classList.add("active");
+      $("archArm64").classList.remove("active");
+      render();
+    });
+    $("cancelResetBtn").addEventListener("click", () => $("resetModal").classList.add("hidden"));
+    $("confirmResetBtn").addEventListener("click", () => {
+      $("resetModal").classList.add("hidden");
+      state.initialized = false;
+      state.setupProgress = 0;
+      state.setupStep = "Ready to download pinned Debian 13 (trixie/slim).";
+      state.screen = "setup";
+      showToast("Environment reset");
+      render();
+    });
+
+    render();
+  </script>
+</body>
+</html>

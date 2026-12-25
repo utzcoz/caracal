@@ -2,6 +2,8 @@
 
 Design specification for Caracal's consumer Android app shell, first-run initialization flow, architecture-aware App Store, Settings, Developer Diagnostics, and self-contained from-zero provisioning.
 
+Interactive HTML prototype: [app-ui-prototype.html](app-ui-prototype.html) (standalone, open directly in any browser to preview all screens across Phone/Tablet and `arm64`/`x86_64`).
+
 ## Product Goals
 
 - **Normal consumer experience:** Opening Caracal for the first time presents a clean **Setup / Initialization** screen — not a developer test console.
