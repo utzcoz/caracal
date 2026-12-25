@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
@@ -41,6 +42,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @Composable
@@ -57,7 +60,7 @@ internal fun AppsScreen(
     debianVersion: String,
     compatibleApps: List<CatalogManager.CatalogApp>,
     installedPackages: Set<String>,
-    busyMessage: String?,
+    activeOperation: ActiveAppOperation?,
     onRefresh: () -> Unit,
     onOpenStore: () -> Unit,
     actions: AppActionCallbacks,
@@ -65,7 +68,7 @@ internal fun AppsScreen(
 ) {
     val installedApps = compatibleApps.filter { AppStoreManager.isInstalled(it, installedPackages, hostArch) }
     val starterApps = selectStarterApps(compatibleApps)
-    val isBusy = busyMessage != null
+    val isBusy = activeOperation != null
     var pendingUninstall by remember { mutableStateOf<CatalogManager.CatalogApp?>(null) }
 
     pendingUninstall?.let { app ->
@@ -87,64 +90,75 @@ internal fun AppsScreen(
         }
     val maxGridWidth = if (adaptiveState.widthClass == AdaptiveWidthClass.EXPANDED) 1200.dp else 1000.dp
 
-    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        LazyVerticalGrid(
-            columns = columns,
-            modifier = Modifier.fillMaxSize().widthIn(max = maxGridWidth),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            item(key = "header", span = { GridItemSpan(maxLineSpan) }) {
-                AppsHeader(
-                    debianVersion = debianVersion,
-                    archBadge = formatArchBadge(hostArch),
-                    onRefresh = onRefresh,
+    Column(
+        modifier = modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        AnimatedVisibility(visible = activeOperation != null) {
+            activeOperation?.let { op ->
+                ActiveOperationCard(
+                    message = op.message,
+                    detail = op.detail,
+                    modifier =
+                        Modifier.widthIn(max = maxGridWidth).padding(start = 20.dp, end = 20.dp, top = 16.dp),
                 )
             }
-
-            item(key = "busy", span = { GridItemSpan(maxLineSpan) }) {
-                AnimatedVisibility(visible = busyMessage != null) {
-                    busyMessage?.let { msg -> ActiveOperationCard(message = msg) }
+        }
+        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            LazyVerticalGrid(
+                columns = columns,
+                modifier = Modifier.fillMaxSize().widthIn(max = maxGridWidth),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                item(key = "header", span = { GridItemSpan(maxLineSpan) }) {
+                    AppsHeader(
+                        debianVersion = debianVersion,
+                        archBadge = formatArchBadge(hostArch),
+                        onRefresh = onRefresh,
+                    )
                 }
-            }
 
-            if (installedApps.isEmpty()) {
-                item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
-                    EmptyDesktopCard(onOpenStore = onOpenStore)
-                }
-                if (starterApps.isNotEmpty()) {
-                    item(key = "starters-title", span = { GridItemSpan(maxLineSpan) }) {
-                        SectionHeader(title = "Recommended Apps", count = starterApps.size)
+                if (installedApps.isEmpty()) {
+                    item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                        EmptyDesktopCard(onOpenStore = onOpenStore)
                     }
-                    items(items = starterApps, key = { "starter-${it.id}" }) { app ->
+                    if (starterApps.isNotEmpty()) {
+                        item(key = "starters-title", span = { GridItemSpan(maxLineSpan) }) {
+                            SectionHeader(title = "Recommended Apps", count = starterApps.size)
+                        }
+                        items(items = starterApps, key = { "starter-${it.id}" }) { app ->
+                            CatalogAppCard(
+                                app = app,
+                                hostArch = hostArch,
+                                installed = false,
+                                busy = isBusy,
+                                activeOperation = activeOperation,
+                                onInstall = actions.onInstall,
+                                onUninstall = { pendingUninstall = it },
+                                onLaunch = actions.onLaunch,
+                                onPin = actions.onPin,
+                            )
+                        }
+                    }
+                } else {
+                    item(key = "installed-title", span = { GridItemSpan(maxLineSpan) }) {
+                        SectionHeader(title = "Installed Apps", count = installedApps.size)
+                    }
+                    items(items = installedApps, key = { "installed-${it.id}" }) { app ->
                         CatalogAppCard(
                             app = app,
                             hostArch = hostArch,
-                            installed = false,
+                            installed = true,
                             busy = isBusy,
+                            activeOperation = activeOperation,
                             onInstall = actions.onInstall,
                             onUninstall = { pendingUninstall = it },
                             onLaunch = actions.onLaunch,
                             onPin = actions.onPin,
                         )
                     }
-                }
-            } else {
-                item(key = "installed-title", span = { GridItemSpan(maxLineSpan) }) {
-                    SectionHeader(title = "Installed Apps", count = installedApps.size)
-                }
-                items(items = installedApps, key = { "installed-${it.id}" }) { app ->
-                    CatalogAppCard(
-                        app = app,
-                        hostArch = hostArch,
-                        installed = true,
-                        busy = isBusy,
-                        onInstall = actions.onInstall,
-                        onUninstall = { pendingUninstall = it },
-                        onLaunch = actions.onLaunch,
-                        onPin = actions.onPin,
-                    )
                 }
             }
         }
@@ -197,6 +211,9 @@ private fun AppsHeader(
 internal fun ActiveOperationCard(
     message: String,
     modifier: Modifier = Modifier,
+    detail: String? = null,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -204,14 +221,41 @@ internal fun ActiveOperationCard(
         color = MaterialTheme.colorScheme.primaryContainer,
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = message,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!detail.isNullOrBlank()) {
+                        Text(
+                            text = detail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (actionLabel != null && onAction != null) {
+                    TextButton(onClick = onAction) {
+                        Text(text = actionLabel)
+                    }
+                }
+            }
             LinearWavyProgressIndicator(
                 modifier = Modifier.fillMaxWidth(),
                 color = MaterialTheme.colorScheme.primary,
@@ -285,6 +329,7 @@ internal fun SectionHeader(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun CatalogAppCard(
     app: CatalogManager.CatalogApp,
@@ -296,20 +341,23 @@ internal fun CatalogAppCard(
     onLaunch: (CatalogManager.CatalogApp) -> Unit,
     onPin: (CatalogManager.CatalogApp) -> Unit,
     modifier: Modifier = Modifier,
+    activeOperation: ActiveAppOperation? = null,
     selected: Boolean = false,
     onSelect: (() -> Unit)? = null,
 ) {
     val spec = app.resolveFor(hostArch)
     val categoriesText = app.categories.joinToString(" · ") { formatCategoryLabel(it) }
     val sourceText = formatPackageSourceLabel(spec)
+    val activeAppOp = activeOperation?.takeIf { it.appId == app.id }
+    val isThisAppBusy = activeAppOp != null
     val containerColor =
-        if (selected) {
+        if (selected || isThisAppBusy) {
             MaterialTheme.colorScheme.surfaceContainerHighest
         } else {
             MaterialTheme.colorScheme.surfaceContainer
         }
     val border =
-        if (selected) {
+        if (selected || isThisAppBusy) {
             BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
         } else {
             null
@@ -358,6 +406,23 @@ internal fun CatalogAppCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
+            if (activeAppOp != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LinearWavyProgressIndicator(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainer,
+                    )
+                    Text(
+                        text = activeAppOp.detail ?: activeAppOp.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
             FlowRow(
                 modifier = Modifier.padding(top = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -369,13 +434,22 @@ internal fun CatalogAppCard(
                         enabled = !busy,
                         shape = CircleShape,
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(text = "Launch")
+                        if (activeAppOp != null) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(text = activeAppOp.buttonLabel)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(text = "Launch")
+                        }
                     }
                     FilledTonalButton(
                         onClick = { onPin(app) },
@@ -409,13 +483,22 @@ internal fun CatalogAppCard(
                         enabled = !busy,
                         shape = CircleShape,
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(text = "Install")
+                        if (activeAppOp != null) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(text = activeAppOp.buttonLabel)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(text = "Install")
+                        }
                     }
                 }
             }

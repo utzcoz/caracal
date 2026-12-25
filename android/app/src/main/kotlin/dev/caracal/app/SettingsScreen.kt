@@ -1,6 +1,7 @@
 package dev.caracal.app
 
 import android.content.ActivityNotFoundException
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -158,115 +159,131 @@ internal fun SettingsScreen(
         )
     }
 
-    val useTwoPane = adaptiveState.widthClass == AdaptiveWidthClass.EXPANDED
-    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        if (useTwoPane) {
-            Row(
-                modifier = Modifier.fillMaxSize().widthIn(max = 1180.dp).padding(20.dp),
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
-            ) {
-                Column(
-                    modifier = Modifier.width(272.dp).fillMaxHeight(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+    val useTwoPane = adaptiveState.usePermanentDrawer
+    Column(
+        modifier = modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        AnimatedVisibility(visible = state.activeOperation != null) {
+            state.activeOperation?.let { op ->
+                ActiveOperationCard(
+                    message = op.message,
+                    detail = op.detail,
+                    modifier =
+                        Modifier.widthIn(max = if (useTwoPane) 1180.dp else 720.dp)
+                            .padding(start = 20.dp, end = 20.dp, top = 16.dp),
+                )
+            }
+        }
+        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            if (useTwoPane) {
+                Row(
+                    modifier = Modifier.fillMaxSize().widthIn(max = 1180.dp).padding(20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
-                    Text(
-                        text = "Settings",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
-                    )
-                    SettingsSection.entries.forEach { section ->
-                        SettingsCategoryItem(
-                            section = section,
-                            selected = section == selectedSection,
-                            hasUpdateBadge =
-                                section == SettingsSection.GENERAL &&
-                                    (state.updateInfo?.upgradableCount ?: 0) > 0,
-                            onClick = { selectedSection = section },
+                    Column(
+                        modifier = Modifier.width(272.dp).fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "Settings",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                         )
-                    }
-                }
-
-                Column(
-                    modifier = Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    when (selectedSection) {
-                        SettingsSection.GENERAL -> {
-                            SoftwareUpdatesCard(state, onCheckUpdates, onUpgradePackages)
-                            LinuxEnvironmentCard(state) { showResetDialog = true }
+                        SettingsSection.entries.forEach { section ->
+                            SettingsCategoryItem(
+                                section = section,
+                                selected = section == selectedSection,
+                                hasUpdateBadge =
+                                    section == SettingsSection.GENERAL &&
+                                        (state.updateInfo?.upgradableCount ?: 0) > 0,
+                                onClick = { selectedSection = section },
+                            )
                         }
-                        SettingsSection.INPUT_SECURITY -> {
-                            InputAndSecurityCard(state.dnsSummary, state.landlockAbi)
-                            if (phantom.monitoringEnabled) {
-                                BackgroundProcessCard(
-                                    summary = phantom.summary,
-                                    onOpenDevOptions = openDevOptions,
+                    }
+
+                    Column(
+                        modifier = Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        when (selectedSection) {
+                            SettingsSection.GENERAL -> {
+                                SoftwareUpdatesCard(state, onCheckUpdates, onUpgradePackages)
+                                LinuxEnvironmentCard(state) { showResetDialog = true }
+                            }
+                            SettingsSection.INPUT_SECURITY -> {
+                                InputAndSecurityCard(state.dnsSummary, state.landlockAbi)
+                                if (phantom.monitoringEnabled) {
+                                    BackgroundProcessCard(
+                                        summary = phantom.summary,
+                                        onOpenDevOptions = openDevOptions,
+                                    )
+                                }
+                            }
+                            SettingsSection.STORAGE_APPEARANCE -> {
+                                AppearanceCard(
+                                    dynamicColorEnabled = state.dynamicColorEnabled,
+                                    onToggleDynamicColor = onToggleDynamicColor,
                                 )
+                                FilesAndPackagesCard()
+                            }
+                            SettingsSection.ABOUT_LEGAL -> {
+                                AboutAndLegalCard(
+                                    appVersionName = state.appVersionName,
+                                    onOpenLicenses = onOpenLicenses,
+                                )
+                                DeveloperToolsCard(onOpenDiagnostics = onOpenDiagnostics)
                             }
                         }
-                        SettingsSection.STORAGE_APPEARANCE -> {
-                            AppearanceCard(
-                                dynamicColorEnabled = state.dynamicColorEnabled,
-                                onToggleDynamicColor = onToggleDynamicColor,
-                            )
-                            FilesAndPackagesCard()
-                        }
-                        SettingsSection.ABOUT_LEGAL -> {
-                            AboutAndLegalCard(
-                                appVersionName = state.appVersionName,
-                                onOpenLicenses = onOpenLicenses,
-                            )
-                            DeveloperToolsCard(onOpenDiagnostics = onOpenDiagnostics)
-                        }
                     }
                 }
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().widthIn(max = 720.dp),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                item(key = "title") {
-                    Text(
-                        text = "Settings",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                }
-                item(key = "updates") {
-                    SoftwareUpdatesCard(state, onCheckUpdates, onUpgradePackages)
-                }
-                item(key = "env") {
-                    LinuxEnvironmentCard(state) { showResetDialog = true }
-                }
-                item(key = "appearance") {
-                    AppearanceCard(
-                        dynamicColorEnabled = state.dynamicColorEnabled,
-                        onToggleDynamicColor = onToggleDynamicColor,
-                    )
-                }
-                item(key = "input-security") {
-                    InputAndSecurityCard(state.dnsSummary, state.landlockAbi)
-                }
-                if (phantom.monitoringEnabled) {
-                    item(key = "phantom") {
-                        BackgroundProcessCard(
-                            summary = phantom.summary,
-                            onOpenDevOptions = openDevOptions,
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize().widthIn(max = 720.dp),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    item(key = "title") {
+                        Text(
+                            text = "Settings",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onBackground,
                         )
                     }
-                }
-                item(key = "files") { FilesAndPackagesCard() }
-                item(key = "about") {
-                    AboutAndLegalCard(
-                        appVersionName = state.appVersionName,
-                        onOpenLicenses = onOpenLicenses,
-                    )
-                }
-                item(key = "advanced") {
-                    DeveloperToolsCard(onOpenDiagnostics = onOpenDiagnostics)
+                    item(key = "updates") {
+                        SoftwareUpdatesCard(state, onCheckUpdates, onUpgradePackages)
+                    }
+                    item(key = "env") {
+                        LinuxEnvironmentCard(state) { showResetDialog = true }
+                    }
+                    item(key = "appearance") {
+                        AppearanceCard(
+                            dynamicColorEnabled = state.dynamicColorEnabled,
+                            onToggleDynamicColor = onToggleDynamicColor,
+                        )
+                    }
+                    item(key = "input-security") {
+                        InputAndSecurityCard(state.dnsSummary, state.landlockAbi)
+                    }
+                    if (phantom.monitoringEnabled) {
+                        item(key = "phantom") {
+                            BackgroundProcessCard(
+                                summary = phantom.summary,
+                                onOpenDevOptions = openDevOptions,
+                            )
+                        }
+                    }
+                    item(key = "files") { FilesAndPackagesCard() }
+                    item(key = "about") {
+                        AboutAndLegalCard(
+                            appVersionName = state.appVersionName,
+                            onOpenLicenses = onOpenLicenses,
+                        )
+                    }
+                    item(key = "advanced") {
+                        DeveloperToolsCard(onOpenDiagnostics = onOpenDiagnostics)
+                    }
                 }
             }
         }

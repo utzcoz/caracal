@@ -5,6 +5,7 @@ import android.provider.Settings
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -87,7 +88,7 @@ class CaracalScreensRobolectricTest {
                     debianVersion = "13",
                     compatibleApps = apps,
                     installedPackages = setOf("foot"),
-                    busyMessage = null,
+                    activeOperation = null,
                     onRefresh = {},
                     onOpenStore = {},
                     actions =
@@ -110,6 +111,13 @@ class CaracalScreensRobolectricTest {
     @Config(sdk = [35], qualifiers = "w1280dp-h800dp")
     fun storeScreenFiltersCategoriesAndShowsExpandedDetailPane() {
         val apps = sampleApps()
+        val activeOp =
+            ActiveAppOperation(
+                appId = "vlc",
+                message = "Installing VLC Media Player\u2026",
+                detail = "Unpacking vlc...",
+                buttonLabel = "Installing\u2026",
+            )
         composeRule.setContent {
             CaracalExpressiveTheme {
                 StoreScreen(
@@ -118,7 +126,7 @@ class CaracalScreensRobolectricTest {
                     compatibleApps = apps,
                     hiddenCount = 1,
                     installedPackages = setOf("foot"),
-                    busyMessage = null,
+                    activeOperation = activeOp,
                     logLines = emptyList(),
                     actions = AppActionCallbacks({}, {}, {}, {}),
                 )
@@ -127,9 +135,13 @@ class CaracalScreensRobolectricTest {
         composeRule.onNodeWithText("App Store").assertIsDisplayed()
         composeRule.onNodeWithText("Verified Catalog").assertIsDisplayed()
         composeRule.onNodeWithText("Display Profile").assertIsDisplayed()
+        composeRule.onNodeWithText("Installing VLC Media Player\u2026").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Unpacking vlc...")[0].assertIsDisplayed()
+        composeRule.onAllNodesWithText("Installing\u2026").onLast().assertIsDisplayed()
 
-        composeRule.onNodeWithText("Audio & Video").performClick()
+        composeRule.onAllNodesWithText("Audio & Video")[0].performClick()
         composeRule.onAllNodesWithText("VLC Media Player")[0].assertIsDisplayed()
+        composeRule.onAllNodesWithText("Installing\u2026")[0].assertIsDisplayed()
         composeRule.onNodeWithText("Foot Terminal").assertDoesNotExist()
     }
 

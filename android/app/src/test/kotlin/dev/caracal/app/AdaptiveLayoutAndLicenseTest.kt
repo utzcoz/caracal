@@ -1,6 +1,7 @@
 package dev.caracal.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -13,6 +14,11 @@ class AdaptiveLayoutAndLicenseTest {
         assertEquals(AdaptiveWidthClass.MEDIUM, classifyAdaptiveWidth(839))
         assertEquals(AdaptiveWidthClass.EXPANDED, classifyAdaptiveWidth(840))
         assertEquals(AdaptiveWidthClass.EXPANDED, classifyAdaptiveWidth(1280))
+
+        assertFalse(CaracalAdaptiveState(AdaptiveWidthClass.COMPACT, false, false).usePermanentDrawer)
+        assertFalse(CaracalAdaptiveState(AdaptiveWidthClass.MEDIUM, false, false).usePermanentDrawer)
+        assertFalse(CaracalAdaptiveState(AdaptiveWidthClass.EXPANDED, true, false).usePermanentDrawer)
+        assertTrue(CaracalAdaptiveState(AdaptiveWidthClass.EXPANDED, false, false).usePermanentDrawer)
     }
 
     @Test

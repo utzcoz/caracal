@@ -36,6 +36,16 @@ internal data class CaracalAdaptiveState(
     val widthClass: AdaptiveWidthClass,
     val isCompactHeight: Boolean,
     val isTabletop: Boolean,
+) {
+    val usePermanentDrawer: Boolean
+        get() = widthClass == AdaptiveWidthClass.EXPANDED && !isCompactHeight
+}
+
+internal data class ActiveAppOperation(
+    val appId: String? = null,
+    val message: String,
+    val detail: String? = null,
+    val buttonLabel: String = "Working\u2026",
 )
 
 internal data class AppActionCallbacks(

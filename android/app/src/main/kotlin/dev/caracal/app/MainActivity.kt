@@ -103,7 +103,7 @@ class MainActivity : ComponentActivity() {
     private var landlockAbi by mutableIntStateOf(0)
     private var updateInfo by mutableStateOf<SystemUpdateInfo?>(null)
     private var isCheckingUpdates by mutableStateOf(false)
-    private var busyMessage by mutableStateOf<String?>(null)
+    private var activeOperation by mutableStateOf<ActiveAppOperation?>(null)
     private var dynamicColorEnabled by mutableStateOf(false)
     private var appVersionName by mutableStateOf(DEFAULT_APP_VERSION)
     private var pendingSnackbar by mutableStateOf<Pair<Long, String>?>(null)
@@ -166,17 +166,29 @@ class MainActivity : ComponentActivity() {
         val appActions =
             AppActionCallbacks(
                 onInstall = { app ->
-                    runStoreOp("Installing ${app.name}\u2026") { log ->
+                    runStoreOp(
+                        label = "Installing ${app.name}\u2026",
+                        appId = app.id,
+                        buttonLabel = "Installing\u2026",
+                    ) { log ->
                         storeManager.installApp(app, hostArch, log)
                     }
                 },
                 onUninstall = { app ->
-                    runStoreOp("Uninstalling ${app.name}\u2026") { log ->
+                    runStoreOp(
+                        label = "Uninstalling ${app.name}\u2026",
+                        appId = app.id,
+                        buttonLabel = "Removing\u2026",
+                    ) { log ->
                         storeManager.uninstallApp(app, hostArch, log)
                     }
                 },
                 onLaunch = { app ->
-                    runStoreOp("Launching ${app.name}\u2026") { log ->
+                    runStoreOp(
+                        label = "Launching ${app.name}\u2026",
+                        appId = app.id,
+                        buttonLabel = "Opening\u2026",
+                    ) { log ->
                         storeManager.launchApp(app, hostArch, log)
                     }
                 },
@@ -218,7 +230,7 @@ class MainActivity : ComponentActivity() {
                                 debianVersion = debianVersion,
                                 compatibleApps = compatibleApps,
                                 installedPackages = installedPackages,
-                                busyMessage = busyMessage,
+                                activeOperation = activeOperation,
                                 onRefresh = ::refreshState,
                                 onOpenStore = { activeTab = Tab.STORE },
                                 actions = appActions,
@@ -231,7 +243,7 @@ class MainActivity : ComponentActivity() {
                                 compatibleApps = compatibleApps,
                                 hiddenCount = hiddenCount,
                                 installedPackages = installedPackages,
-                                busyMessage = busyMessage,
+                                activeOperation = activeOperation,
                                 logLines = storeLogLines,
                                 actions = appActions,
                                 modifier = contentModifier,
@@ -248,10 +260,11 @@ class MainActivity : ComponentActivity() {
                                         dnsSummary = dnsSummary,
                                         landlockAbi = landlockAbi,
                                         updateInfo = updateInfo,
-                                        isBusy = busyMessage != null,
+                                        isBusy = activeOperation != null,
                                         isCheckingUpdates = isCheckingUpdates,
                                         appVersionName = appVersionName,
                                         dynamicColorEnabled = dynamicColorEnabled,
+                                        activeOperation = activeOperation,
                                     ),
                                 onCheckUpdates = ::checkSystemUpdates,
                                 onUpgradePackages = ::upgradeSystemPackages,
@@ -388,23 +401,29 @@ class MainActivity : ComponentActivity() {
 
     private fun runStoreOp(
         label: String,
+        appId: String? = null,
+        buttonLabel: String = "Working\u2026",
         onComplete: ((StoreOpResult) -> Unit)? = null,
         op: ((String) -> Unit) -> StoreOpResult,
     ) {
-        if (busyMessage != null) return
-        busyMessage = label
+        if (activeOperation != null) return
+        activeOperation = ActiveAppOperation(appId = appId, message = label, buttonLabel = buttonLabel)
         executor.execute {
             val result = op { line ->
                 runOnUiThread {
                     storeLogLines.add(line)
                     if (storeLogLines.size > MAX_LOG_LINES) storeLogLines.removeAt(0)
+                    val trimmed = line.trim()
+                    if (trimmed.isNotEmpty()) {
+                        activeOperation = activeOperation?.copy(detail = trimmed)
+                    }
                 }
             }
             val installed = storeManager.detectInstalledPackages(hostArch)
             val deb = storeManager.readDebianVersion()
             val schema = storeManager.readSchemaVersion()
             runOnUiThread {
-                busyMessage = null
+                activeOperation = null
                 installedPackages = installed
                 debianVersion = deb
                 schemaVersion = schema
@@ -416,7 +435,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun checkSystemUpdates() {
-        if (busyMessage != null || isCheckingUpdates) return
+        if (activeOperation != null || isCheckingUpdates) return
         isCheckingUpdates = true
         executor.execute {
             val info = storeManager.checkSystemUpdates { line ->
@@ -435,9 +454,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun upgradeSystemPackages() {
-        if (busyMessage != null || isCheckingUpdates) return
+        if (activeOperation != null || isCheckingUpdates) return
         runStoreOp(
             label = "Installing system updates\u2026",
+            buttonLabel = "Updating\u2026",
             onComplete = { result ->
                 if (result.success) {
                     updateInfo =
@@ -573,8 +593,8 @@ private fun AdaptiveShell(
     snackbarHostState: SnackbarHostState,
     content: @Composable (Modifier) -> Unit,
 ) {
-    when (adaptiveState.widthClass) {
-        AdaptiveWidthClass.EXPANDED ->
+    when {
+        adaptiveState.usePermanentDrawer ->
             Row(modifier = Modifier.fillMaxSize()) {
                 CaracalPermanentDrawer(
                     activeTab = activeTab,
@@ -597,7 +617,7 @@ private fun AdaptiveShell(
                     }
                 }
             }
-        AdaptiveWidthClass.MEDIUM ->
+        adaptiveState.widthClass != AdaptiveWidthClass.COMPACT ->
             Row(modifier = Modifier.fillMaxSize()) {
                 NavigationRail(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -640,7 +660,7 @@ private fun AdaptiveShell(
                     }
                 }
             }
-        AdaptiveWidthClass.COMPACT ->
+        else ->
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
                 contentWindowInsets = WindowInsets.safeDrawing,
