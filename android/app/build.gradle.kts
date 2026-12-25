@@ -48,6 +48,7 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+        unitTests.isIncludeAndroidResources = true
     }
 
     compileOptions {
@@ -71,8 +72,14 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3:1.5.0")
+    implementation("androidx.compose.material3.adaptive:adaptive")
     implementation("androidx.compose.material:material-icons-extended:1.7.8")
+    testImplementation(platform("androidx.compose:compose-bom:2026.12.00"))
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.18.1")
+    testImplementation("androidx.test:core:1.7.0")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test:core:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
@@ -106,10 +113,18 @@ val copyGuestBins =
         }
     }
 
+val licenseAssetsOut = layout.buildDirectory.dir("generated/licenseAssets")
+val copyLicenseAsset =
+    tasks.register<Copy>("copyLicenseAsset") {
+        from(rootProject.file("../LICENSE")) { rename { "APACHE-2.0.txt" } }
+        into(licenseAssetsOut.map { it.dir("licenses") })
+    }
+
 android.sourceSets.named("main") {
     assets.directories.add(guestOverlayOut.get().asFile.absolutePath)
     assets.directories.add(catalogAssetsOut.get().asFile.absolutePath)
     assets.directories.add(guestBinsOut.get().asFile.absolutePath)
+    assets.directories.add(licenseAssetsOut.get().asFile.absolutePath)
 }
 
 tasks
@@ -118,4 +133,5 @@ tasks
         dependsOn(copyGuestOverlay)
         dependsOn(copyCatalogAssets)
         dependsOn(copyGuestBins)
+        dependsOn(copyLicenseAsset)
     }

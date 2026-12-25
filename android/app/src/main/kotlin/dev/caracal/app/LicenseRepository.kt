@@ -1,0 +1,315 @@
+package dev.caracal.app
+
+import android.content.Context
+import java.io.IOException
+
+internal enum class LicenseCategory(val label: String) {
+    ALL("All"),
+    CARACAL("Caracal"),
+    ANDROID("Android & Jetpack"),
+    RUST("Native Runtime"),
+    LINUX("Linux & Graphics"),
+}
+
+internal enum class LicenseTextId {
+    APACHE_2_0,
+    MIT,
+    APACHE_OR_MIT,
+    UNLICENSE_OR_MIT,
+    DEBIAN_NOTICE,
+    LGPL_2_1_NOTICE,
+}
+
+internal data class LicenseEntry(
+    val id: String,
+    val name: String,
+    val componentSummary: String,
+    val category: LicenseCategory,
+    val spdxId: String,
+    val copyright: String,
+    val homepageUrl: String,
+    val licenseTextId: LicenseTextId,
+)
+
+internal object LicenseRepository {
+    const val CARACAL_ID = "caracal"
+    private const val APACHE_ASSET_PATH = "licenses/APACHE-2.0.txt"
+
+    private val ENTRIES: List<LicenseEntry> =
+        listOf(
+            LicenseEntry(
+                id = CARACAL_ID,
+                name = "Caracal Desktop Runtime",
+                componentSummary =
+                    "Android workspace host, Wayland compositor, syscall runtime, and GPU isolation layer.",
+                category = LicenseCategory.CARACAL,
+                spdxId = "Apache-2.0",
+                copyright = "Caracal Contributors",
+                homepageUrl = "https://github.com/utzcoz/caracal",
+                licenseTextId = LicenseTextId.APACHE_2_0,
+            ),
+            LicenseEntry(
+                id = "androidx-jetpack",
+                name = "AndroidX & Jetpack Compose",
+                componentSummary =
+                    "Core AndroidX runtime, lifecycle, activity, and Compose UI foundation libraries.",
+                category = LicenseCategory.ANDROID,
+                spdxId = "Apache-2.0",
+                copyright = "The Android Open Source Project",
+                homepageUrl = "https://developer.android.com/jetpack",
+                licenseTextId = LicenseTextId.APACHE_2_0,
+            ),
+            LicenseEntry(
+                id = "material3-compose",
+                name = "Material Components for Compose",
+                componentSummary =
+                    "Material 3 Expressive components, icons, and adaptive window layout utilities.",
+                category = LicenseCategory.ANDROID,
+                spdxId = "Apache-2.0",
+                copyright = "The Android Open Source Project",
+                homepageUrl = "https://m3.material.io",
+                licenseTextId = LicenseTextId.APACHE_2_0,
+            ),
+            LicenseEntry(
+                id = "kotlin-stdlib",
+                name = "Kotlin Standard Library",
+                componentSummary = "Core Kotlin runtime library and language support utilities.",
+                category = LicenseCategory.ANDROID,
+                spdxId = "Apache-2.0",
+                copyright = "JetBrains s.r.o. and Kotlin Programming Language contributors",
+                homepageUrl = "https://kotlinlang.org",
+                licenseTextId = LicenseTextId.APACHE_2_0,
+            ),
+            LicenseEntry(
+                id = "rust-libc",
+                name = "libc (Rust FFI Bindings)",
+                componentSummary = "Raw platform C library bindings used across Caracal's native runtime.",
+                category = LicenseCategory.RUST,
+                spdxId = "MIT OR Apache-2.0",
+                copyright = "The Rust Project Developers",
+                homepageUrl = "https://github.com/rust-lang/libc",
+                licenseTextId = LicenseTextId.APACHE_OR_MIT,
+            ),
+            LicenseEntry(
+                id = "wayland-rs",
+                name = "wayland-rs",
+                componentSummary =
+                    "Pure-Rust Wayland libraries: wayland-server, wayland-client, wayland-backend, " +
+                        "wayland-protocols, wayland-scanner, and wayland-sys.",
+                category = LicenseCategory.RUST,
+                spdxId = "MIT",
+                copyright = "Victor Berger and wayland-rs contributors",
+                homepageUrl = "https://github.com/Smithay/wayland-rs",
+                licenseTextId = LicenseTextId.MIT,
+            ),
+            LicenseEntry(
+                id = "rust-core-crates",
+                name = "Rust Runtime Support Crates",
+                componentSummary =
+                    "Supporting native crates: rustix, bitflags, smallvec, errno, " +
+                        "downcast-rs, and linux-raw-sys.",
+                category = LicenseCategory.RUST,
+                spdxId = "MIT OR Apache-2.0",
+                copyright = "Respective crate authors",
+                homepageUrl = "https://crates.io",
+                licenseTextId = LicenseTextId.APACHE_OR_MIT,
+            ),
+            LicenseEntry(
+                id = "rust-parsing-crates",
+                name = "memchr & quick-xml",
+                componentSummary =
+                    "Fast byte searching and XML protocol parsing crates used during build and runtime.",
+                category = LicenseCategory.RUST,
+                spdxId = "MIT / Unlicense",
+                copyright = "Andrew Gallant and quick-xml contributors",
+                homepageUrl = "https://crates.io",
+                licenseTextId = LicenseTextId.UNLICENSE_OR_MIT,
+            ),
+            LicenseEntry(
+                id = "debian-base",
+                name = "Debian 13 (trixie) Base System",
+                componentSummary =
+                    "Downloaded root filesystem providing the standard GNU/Linux userland " +
+                        "and APT package ecosystem.",
+                category = LicenseCategory.LINUX,
+                spdxId = "DFSG (GPL / LGPL / MIT / BSD)",
+                copyright = "Software in the Public Interest, Inc. & Debian Contributors",
+                homepageUrl = "https://www.debian.org",
+                licenseTextId = LicenseTextId.DEBIAN_NOTICE,
+            ),
+            LicenseEntry(
+                id = "mesa-3d",
+                name = "Mesa 3D Graphics Library (Zink & Venus)",
+                componentSummary = "Open-source Vulkan and OpenGL driver stack for Linux desktop rendering.",
+                category = LicenseCategory.LINUX,
+                spdxId = "MIT",
+                copyright = "Mesa 3D Contributors",
+                homepageUrl = "https://www.mesa3d.org",
+                licenseTextId = LicenseTextId.MIT,
+            ),
+            LicenseEntry(
+                id = "wayland-xwayland",
+                name = "Wayland & XWayland",
+                componentSummary = "Display protocol definitions and X11 compatibility server.",
+                category = LicenseCategory.LINUX,
+                spdxId = "MIT",
+                copyright = "Wayland & X.Org Contributors",
+                homepageUrl = "https://wayland.freedesktop.org",
+                licenseTextId = LicenseTextId.MIT,
+            ),
+            LicenseEntry(
+                id = "pulseaudio",
+                name = "PulseAudio Sound Server",
+                componentSummary = "Linux audio routing client protocol and configuration templates.",
+                category = LicenseCategory.LINUX,
+                spdxId = "LGPL-2.1-or-later",
+                copyright = "PulseAudio Contributors",
+                homepageUrl = "https://www.freedesktop.org/wiki/Software/PulseAudio/",
+                licenseTextId = LicenseTextId.LGPL_2_1_NOTICE,
+            ),
+        )
+
+    fun allEntries(): List<LicenseEntry> = ENTRIES
+
+    fun filterEntries(
+        entries: List<LicenseEntry>,
+        category: LicenseCategory,
+        query: String,
+    ): List<LicenseEntry> {
+        val needle = query.trim().lowercase()
+        return entries.filter { entry ->
+            val categoryOk = category == LicenseCategory.ALL || entry.category == category
+            val queryOk =
+                needle.isEmpty() ||
+                    entry.name.lowercase().contains(needle) ||
+                    entry.componentSummary.lowercase().contains(needle) ||
+                    entry.spdxId.lowercase().contains(needle) ||
+                    entry.copyright.lowercase().contains(needle)
+            categoryOk && queryOk
+        }
+    }
+
+    fun loadLicenseText(context: Context, textId: LicenseTextId): String =
+        when (textId) {
+            LicenseTextId.APACHE_2_0 -> readApacheLicense(context)
+            LicenseTextId.MIT -> MIT_LICENSE_TEXT
+            LicenseTextId.APACHE_OR_MIT ->
+                "This software is dual-licensed under either the MIT License or the Apache License, " +
+                    "Version 2.0, at your option.\n\n" +
+                    "--- MIT LICENSE ---\n\n$MIT_LICENSE_TEXT\n\n" +
+                    "--- APACHE LICENSE 2.0 ---\n\n${readApacheLicense(context)}"
+            LicenseTextId.UNLICENSE_OR_MIT -> UNLICENSE_AND_MIT_TEXT
+            LicenseTextId.DEBIAN_NOTICE -> DEBIAN_NOTICE_TEXT
+            LicenseTextId.LGPL_2_1_NOTICE -> LGPL_2_1_NOTICE_TEXT
+        }
+
+    private fun readApacheLicense(context: Context): String =
+        try {
+            context.assets.open(APACHE_ASSET_PATH).bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } catch (_: IOException) {
+            APACHE_FALLBACK_TEXT
+        }
+
+    private val MIT_LICENSE_TEXT =
+        """
+        MIT License
+
+        Permission is hereby granted, free of charge, to any person obtaining a copy
+        of this software and associated documentation files (the "Software"), to deal
+        in the Software without restriction, including without limitation the rights
+        to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+        copies of the Software, and to permit persons to whom the Software is
+        furnished to do so, subject to the following conditions:
+
+        The above copyright notice and this permission notice shall be included in all
+        copies or substantial portions of the Software.
+
+        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+        IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+        FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+        AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+        LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+        OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+        SOFTWARE.
+        """
+            .trimIndent()
+
+    private val UNLICENSE_AND_MIT_TEXT =
+        """
+        Selected crates in this group are offered under your choice of the Unlicense
+        (public domain dedication) or the MIT License.
+
+        --- UNLICENSE ---
+
+        This is free and unencumbered software released into the public domain.
+        Anyone is free to copy, modify, publish, use, compile, sell, or distribute
+        this software, either in source code form or as a compiled binary, for any
+        purpose, commercial or non-commercial, and by any means.
+
+        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+        IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+        FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+
+        --- MIT LICENSE ---
+
+        $MIT_LICENSE_TEXT
+        """
+            .trimIndent()
+
+    private val DEBIAN_NOTICE_TEXT =
+        """
+        Debian 13 (trixie/slim) is downloaded separately during first-run setup and
+        remains governed by the Debian Free Software Guidelines (DFSG).
+
+        Each installed Debian package carries its own upstream license terms,
+        copyright holders, and notices under the standard path inside your Linux
+        environment:
+
+            /usr/share/doc/<package-name>/copyright
+
+        Source packages corresponding to installed Debian software can be retrieved
+        from the official Debian repositories (https://packages.debian.org/trixie/)
+        or via APT when deb-src entries are enabled.
+        """
+            .trimIndent()
+
+    private val LGPL_2_1_NOTICE_TEXT =
+        """
+        GNU Lesser General Public License, Version 2.1 or later (LGPL-2.1-or-later)
+
+        PulseAudio client libraries and protocol components included inside the
+        Debian environment are licensed under the GNU Lesser General Public License,
+        Version 2.1 or (at your option) any later version, as published by the Free
+        Software Foundation.
+
+        This library is distributed in the hope that it will be useful, but WITHOUT
+        ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+        FITNESS FOR A PARTICULAR PURPOSE.
+
+        The complete license text and corresponding source code information are
+        available inside the Linux environment at:
+
+            /usr/share/common-licenses/LGPL-2.1
+            /usr/share/doc/pulseaudio/copyright
+
+        Upstream source code is published at:
+            https://www.freedesktop.org/wiki/Software/PulseAudio/
+        """
+            .trimIndent()
+
+    private val APACHE_FALLBACK_TEXT =
+        """
+        Licensed under the Apache License, Version 2.0 (the "License");
+        you may not use this file except in compliance with the License.
+        You may obtain a copy of the License at:
+
+            http://www.apache.org/licenses/LICENSE-2.0
+
+        Unless required by applicable law or agreed to in writing, software
+        distributed under the License is distributed on an "AS IS" BASIS,
+        WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+        See the License for the specific language governing permissions and
+        limitations under the License.
+        """
+            .trimIndent()
+}

@@ -1,0 +1,180 @@
+package dev.caracal.app
+
+import android.content.Context
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.window.core.layout.WindowSizeClass
+
+internal enum class AdaptiveWidthClass {
+    COMPACT,
+    MEDIUM,
+    EXPANDED,
+}
+
+internal data class CaracalAdaptiveState(
+    val widthClass: AdaptiveWidthClass,
+    val isCompactHeight: Boolean,
+    val isTabletop: Boolean,
+)
+
+internal data class AppActionCallbacks(
+    val onInstall: (CatalogManager.CatalogApp) -> Unit,
+    val onUninstall: (CatalogManager.CatalogApp) -> Unit,
+    val onLaunch: (CatalogManager.CatalogApp) -> Unit,
+    val onPin: (CatalogManager.CatalogApp) -> Unit,
+)
+
+internal fun classifyAdaptiveWidth(minWidthDp: Int): AdaptiveWidthClass =
+    when {
+        minWidthDp >= WindowSizeClass.WIDTH_DP_EXPANDED_LOWER_BOUND -> AdaptiveWidthClass.EXPANDED
+        minWidthDp >= WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND -> AdaptiveWidthClass.MEDIUM
+        else -> AdaptiveWidthClass.COMPACT
+    }
+
+@Composable
+internal fun rememberCaracalAdaptiveState(): CaracalAdaptiveState {
+    val adaptiveInfo = currentWindowAdaptiveInfoV2()
+    val sizeClass = adaptiveInfo.windowSizeClass
+    val widthClass =
+        when {
+            sizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_EXPANDED_LOWER_BOUND) ->
+                AdaptiveWidthClass.EXPANDED
+            sizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND) ->
+                AdaptiveWidthClass.MEDIUM
+            else -> AdaptiveWidthClass.COMPACT
+        }
+    val isCompactHeight = !sizeClass.isHeightAtLeastBreakpoint(WindowSizeClass.HEIGHT_DP_MEDIUM_LOWER_BOUND)
+    return CaracalAdaptiveState(
+        widthClass = widthClass,
+        isCompactHeight = isCompactHeight,
+        isTabletop = adaptiveInfo.windowPosture.isTabletop,
+    )
+}
+
+@Composable
+internal fun rememberPhantomProcessStatus(): PhantomProcessDetector.Status {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var status by remember(context) { mutableStateOf(PhantomProcessDetector.check(context)) }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                status = PhantomProcessDetector.check(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    return status
+}
+
+internal fun formatCategoryLabel(raw: String): String =
+    when (raw) {
+        "AudioVideo" -> "Audio & Video"
+        "TextEditor" -> "Text Editor"
+        "TerminalEmulator" -> "Terminal"
+        "WebBrowser" -> "Web Browser"
+        "RasterGraphics" -> "Graphics"
+        "3DGraphics" -> "3D Graphics"
+        else -> raw
+    }
+
+internal fun formatAppCount(count: Int): String = if (count == 1) "1 app" else "$count apps"
+
+internal fun formatUpdateCount(count: Int): String =
+    when (count) {
+        0 -> "Up to date"
+        1 -> "1 update available"
+        else -> "$count updates available"
+    }
+
+internal fun formatPackageSourceLabel(spec: CatalogManager.ResolvedAppSpec): String =
+    if (spec.debUrl != null) "Direct Package" else "Debian Repository"
+
+internal fun formatArchBadge(hostArch: HostArchitecture): String =
+    when (hostArch) {
+        HostArchitecture.ARM64 -> "ARM64"
+        HostArchitecture.X86_64 -> "x86_64"
+    }
+
+internal object CaracalPreferences {
+    private const val PREFS_NAME = "caracal_ui_prefs"
+    private const val KEY_DYNAMIC_COLOR = "dynamic_color_enabled"
+
+    fun isDynamicColorEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_DYNAMIC_COLOR, false)
+
+    fun setDynamicColorEnabled(context: Context, enabled: Boolean) {
+        context
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_DYNAMIC_COLOR, enabled)
+            .apply()
+    }
+}
+
+@Composable
+internal fun UninstallConfirmationDialog(
+    app: CatalogManager.CatalogApp,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(28.dp),
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.DeleteOutline,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+            )
+        },
+        title = { Text(text = "Uninstall ${app.name}?") },
+        text = {
+            Text(
+                text =
+                    "This removes the installed package from your Linux environment. " +
+                        "Personal files in your home folder are preserved.",
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = "Cancel")
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors =
+                    ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                shape = CircleShape,
+            ) {
+                Text(text = "Uninstall")
+            }
+        },
+    )
+}
