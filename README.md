@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/caracal-icon.png" alt="Caracal" width="128" />
+  <img src="docs/assets/caracal-icon.svg" alt="Caracal" width="128" />
 </p>
 
 # Caracal
