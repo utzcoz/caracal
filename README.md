@@ -42,7 +42,7 @@ caracal/
 ├── catalog/         # Ed25519-signed open JSON desktop app catalog, pinned pubkey, schema, verify-catalog.sh
 ├── prebuilts/       # Reproducible scripts for Mesa Zink/Venus, compositor/shim, and Debian 13 rootfs
 ├── guest-overlay/   # Debian 13 runtime scripts, PulseAudio config, apt/dpkg/sudo/portal wrappers
-├── scripts/         # Cargo host/Android cross-compile (build-native.sh) and verification (test-local.sh)
+├── scripts/         # Native build (build-native.sh), arm64 Docker guest bundle (build-guest-arm64.sh), local/device/showcase (test-local.sh, test-device.sh, run-showcase.sh)
 └── docs/            # Architecture, wire protocol, and security documentation
 ```
 
@@ -54,7 +54,7 @@ caracal/
 
 ## Status
 
-M0–M5 implemented in pure Rust + Kotlin (`src/main/kotlin`) with Spotless + zero-baseline Detekt, verified on Linux host (`x86_64`) and Android 17 `untrusted_app` (`x86_64`), with NDK builds verified for both `x86_64` and `arm64-v8a`.
+Implemented in pure Rust + Kotlin (`src/main/kotlin`) with Spotless + zero-baseline Detekt, verified on Linux host (`x86_64`), Android 17 `untrusted_app` (`x86_64` and `arm64-v8a` Pixel 8), with NDK builds verified for both `x86_64` and `arm64-v8a`.
 
 ## License
 

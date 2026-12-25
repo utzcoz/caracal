@@ -40,14 +40,14 @@ internal class CaracalGpuBridge(
                     val recipient = IBinder.DeathRecipient {
                         val count = deathCounter.incrementAndGet()
                         binderRef.set(null)
-                        log("M3: :gpu binderDied (deathCount=$count)")
+                        log("GpuBridge: :gpu binderDied (deathCount=$count)")
                         deathLatch.countDown()
                     }
                     deathRecipient = recipient
                     try {
                         service.linkToDeath(recipient, 0)
                     } catch (e: RemoteException) {
-                        log("M3: linkToDeath failed: ${e.message}")
+                        log("GpuBridge: linkToDeath failed: ${e.message}")
                     }
                 }
                 connectedLatch.countDown()
@@ -56,7 +56,7 @@ internal class CaracalGpuBridge(
             override fun onServiceDisconnected(name: ComponentName?) {
                 binderRef.set(null)
                 deathLatch.countDown()
-                log("M3: :gpu onServiceDisconnected")
+                log("GpuBridge: :gpu onServiceDisconnected")
             }
         }
 
@@ -67,7 +67,7 @@ internal class CaracalGpuBridge(
         val ok = context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
         bound = ok
         if (!ok) {
-            log("M3: bindService returned false for $GPU_SERVICE_CLASS")
+            log("GpuBridge: bindService returned false for $GPU_SERVICE_CLASS")
         }
         return ok
     }
@@ -88,7 +88,7 @@ internal class CaracalGpuBridge(
             try {
                 context.unbindService(connection)
             } catch (e: IllegalArgumentException) {
-                log("M3: unbindService ignored: ${e.message}")
+                log("GpuBridge: unbindService ignored: ${e.message}")
             }
         }
     }
@@ -125,9 +125,9 @@ internal class CaracalGpuBridge(
             data.writeInterfaceToken(INTERFACE_DESCRIPTOR)
             binder.transact(TRANSACT_SIMULATE_CRASH, data, reply, 0)
         } catch (_: DeadObjectException) {
-            log("M3: :gpu exited during simulated crash (DeadObjectException)")
+            log("GpuBridge: :gpu exited during simulated crash (DeadObjectException)")
         } catch (e: RemoteException) {
-            log("M3: simulateCrash remote exception: ${e.message}")
+            log("GpuBridge: simulateCrash remote exception: ${e.message}")
         } finally {
             reply.recycle()
             data.recycle()
@@ -144,13 +144,13 @@ internal class CaracalGpuBridge(
             reply.readException()
             reader(reply)
         } catch (e: DeadObjectException) {
-            log("M3: :gpu transact code=$code dead object: ${e.message}")
+            log("GpuBridge: :gpu transact code=$code dead object: ${e.message}")
             null
         } catch (e: RemoteException) {
-            log("M3: :gpu transact code=$code failed: ${e.message}")
+            log("GpuBridge: :gpu transact code=$code failed: ${e.message}")
             null
         } catch (e: SecurityException) {
-            log("M3: :gpu transact code=$code denied: ${e.message}")
+            log("GpuBridge: :gpu transact code=$code denied: ${e.message}")
             null
         } finally {
             reply.recycle()

@@ -1,4 +1,4 @@
-# Caracal M3 Prebuilt SHA-256 Checksum Template
+# Caracal Prebuilt SHA-256 Checksum Template
 # Format: <64-hex-sha256>  <artifact-path>
 # Replace placeholders during release signing/publishing.
 

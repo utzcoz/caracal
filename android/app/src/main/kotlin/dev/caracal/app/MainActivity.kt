@@ -43,6 +43,12 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
+    private fun actionButton(label: String, onClick: () -> Unit): Button =
+        Button(this).apply {
+            text = label
+            setOnClickListener { onClick() }
+        }
+
     private fun buildMainLayout(): LinearLayout {
         val root =
             LinearLayout(this).apply {
@@ -54,31 +60,31 @@ class MainActivity : Activity() {
                 text = "Caracal (${BuildConfig.FLAVOR})"
                 textSize = TITLE_TEXT_SIZE_SP
             }
-        val m2Btn =
-            Button(this).apply {
-                text = "Launch Demo Window (M2)"
-                setOnClickListener { executor.execute { M2DemoRunner(applicationContext, backend, ::appendLog).run() } }
+        val showcaseBtn =
+            actionButton("Run Full Core Showcase") {
+                executor.execute { FullShowcaseRunner(this@MainActivity, backend, ::appendLog, ::runInPty).run() }
             }
-        val m3Btn =
-            Button(this).apply {
-                text = "Run M3 GPU & Slots Test"
-                setOnClickListener { executor.execute { M3DemoRunner(applicationContext, backend, ::appendLog).run() } }
+        val compositorBtn =
+            actionButton("Launch Compositor Demo") {
+                executor.execute { CompositorDemoRunner(applicationContext, backend, ::appendLog).run() }
             }
-        val m4Btn =
-            Button(this).apply {
-                text = "Run M4 Bridges Test"
-                setOnClickListener { executor.execute { M4DemoRunner(applicationContext, backend, ::appendLog).run() } }
+        val gpuBtn =
+            actionButton("Run GPU & Slots Test") {
+                executor.execute { GpuIsolationDemoRunner(applicationContext, backend, ::appendLog).run() }
             }
-        val m5Btn =
-            Button(this).apply {
-                text = "Run M5 Backends Test"
-                setOnClickListener { executor.execute { M5DemoRunner(applicationContext, ::appendLog).run() } }
+        val bridgesBtn =
+            actionButton("Run Host Bridges Test") {
+                executor.execute { BridgesDemoRunner(applicationContext, backend, ::appendLog).run() }
             }
-        val m4m5Row =
+        val backendsBtn =
+            actionButton("Run Backends & Security Test") {
+                executor.execute { BackendsDemoRunner(applicationContext, ::appendLog).run() }
+            }
+        val bridgesBackendsRow =
             LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                addView(m4Btn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-                addView(m5Btn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                addView(bridgesBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                addView(backendsBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             }
         logView =
             TextView(this).apply {
@@ -90,10 +96,11 @@ class MainActivity : Activity() {
 
         root.addView(title)
         buildPhantomBanner()?.let { root.addView(it) }
+        root.addView(showcaseBtn)
         root.addView(buildActionRow())
-        root.addView(m2Btn)
-        root.addView(m3Btn)
-        root.addView(m4m5Row)
+        root.addView(compositorBtn)
+        root.addView(gpuBtn)
+        root.addView(bridgesBackendsRow)
         root.addView(buildPtyRow())
         root.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         return root
@@ -143,7 +150,7 @@ class MainActivity : Activity() {
             )
             addView(
                 Button(this@MainActivity).apply {
-                    text = "Run M1 Self-Test"
+                    text = "Run Guest Self-Test"
                     setOnClickListener {
                         executor.execute {
                             SelfTestRunner(applicationContext, backend, ::appendLog, ::runInPty).run()
@@ -176,16 +183,20 @@ class MainActivity : Activity() {
 
     private fun handleAutostartIntent() {
         when {
+            intent?.getBooleanExtra("autostart_showcase_test", false) == true ->
+                executor.execute { FullShowcaseRunner(this@MainActivity, backend, ::appendLog, ::runInPty).run() }
+            intent?.getBooleanExtra("autostart_external_display_test", false) == true ->
+                executor.execute { ExternalDisplayShowcaseRunner(this@MainActivity, backend, ::appendLog).run() }
             intent?.getBooleanExtra("autostart_selftest", false) == true ->
                 executor.execute { SelfTestRunner(applicationContext, backend, ::appendLog, ::runInPty).run() }
-            intent?.getBooleanExtra("autostart_m2_test", false) == true ->
-                executor.execute { M2DemoRunner(applicationContext, backend, ::appendLog).run() }
-            intent?.getBooleanExtra("autostart_m3_test", false) == true ->
-                executor.execute { M3DemoRunner(applicationContext, backend, ::appendLog).run() }
-            intent?.getBooleanExtra("autostart_m4_test", false) == true ->
-                executor.execute { M4DemoRunner(applicationContext, backend, ::appendLog).run() }
-            intent?.getBooleanExtra("autostart_m5_test", false) == true ->
-                executor.execute { M5DemoRunner(applicationContext, ::appendLog).run() }
+            intent?.getBooleanExtra("autostart_compositor_test", false) == true ->
+                executor.execute { CompositorDemoRunner(applicationContext, backend, ::appendLog).run() }
+            intent?.getBooleanExtra("autostart_gpu_test", false) == true ->
+                executor.execute { GpuIsolationDemoRunner(applicationContext, backend, ::appendLog).run() }
+            intent?.getBooleanExtra("autostart_bridges_test", false) == true ->
+                executor.execute { BridgesDemoRunner(applicationContext, backend, ::appendLog).run() }
+            intent?.getBooleanExtra("autostart_backends_test", false) == true ->
+                executor.execute { BackendsDemoRunner(applicationContext, ::appendLog).run() }
         }
     }
 

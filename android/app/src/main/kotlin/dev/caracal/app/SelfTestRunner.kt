@@ -13,14 +13,14 @@ internal class SelfTestRunner(
     private val log: (String) -> Unit,
     private val runPty: (String) -> Pair<Int, String>,
 ) {
-    fun run() {
+    fun run(): Boolean {
         val rootfs = File(context.filesDir, "rootfs")
         val ipcTmp = File(context.filesDir, "guest-tmp").apply { mkdirs() }
         var allOk = prepareRootfs(rootfs)
 
         if (!File(rootfs, "etc/debian_version").isFile) {
             log("CARACAL_SELFTEST_FAIL missing rootfs at ${rootfs.absolutePath}")
-            return
+            return false
         }
 
         for ((name, cmd) in SELF_TEST_CHECKS) {
@@ -44,12 +44,13 @@ internal class SelfTestRunner(
 
         if (allOk) {
             log(
-                "CARACAL_SELFTEST_PASS all M1 checks (extract, overlay, PTY, Debian 13, compat) " +
+                "CARACAL_SELFTEST_PASS all guest runtime checks (extract, overlay, PTY, Debian 13, compat) " +
                     "succeeded in untrusted_app",
             )
         } else {
             log("CARACAL_SELFTEST_FAIL one or more checks failed")
         }
+        return allOk
     }
 
     private fun prepareRootfs(rootfs: File): Boolean {

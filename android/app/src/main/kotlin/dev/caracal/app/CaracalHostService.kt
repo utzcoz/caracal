@@ -1,5 +1,6 @@
 package dev.caracal.app
 
+import android.app.ActivityOptions
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -101,6 +102,7 @@ class CaracalHostService : Service() {
     }
 
     private fun launchWindowActivity(token: Long, width: Int, height: Int, title: String) {
+        if (!autoLaunchWindowActivity) return
         try {
             val launch =
                 Intent(this, CaracalWindowActivity::class.java).apply {
@@ -110,7 +112,13 @@ class CaracalHostService : Service() {
                     putExtra(CaracalWindowActivity.EXTRA_WINDOW_HEIGHT, height)
                     putExtra(CaracalWindowActivity.EXTRA_WINDOW_TITLE, title)
                 }
-            startActivity(launch)
+            val displayId = targetDisplayId
+            if (displayId != null) {
+                val options = ActivityOptions.makeBasic().setLaunchDisplayId(displayId).toBundle()
+                startActivity(launch, options)
+            } else {
+                startActivity(launch)
+            }
         } catch (e: ActivityNotFoundException) {
             Log.w(TAG, "Failed to launch CaracalWindowActivity: ${e.message}")
         } catch (e: SecurityException) {
@@ -148,9 +156,19 @@ class CaracalHostService : Service() {
         private const val NOTIFICATION_ID = 1001
         private const val EALREADY_RC = -114
 
+        @Volatile private var targetDisplayId: Int? = null
+        @Volatile private var autoLaunchWindowActivity = true
         private val brokerStarted = AtomicBoolean(false)
         private val activeWindowsMap = ConcurrentHashMap<Long, WindowInfo>()
         private val destroyListeners = ConcurrentHashMap<Long, () -> Unit>()
+
+        fun setTargetDisplayId(displayId: Int?) {
+            targetDisplayId = displayId
+        }
+
+        fun setAutoLaunchWindowActivity(enabled: Boolean) {
+            autoLaunchWindowActivity = enabled
+        }
 
         fun sessionDir(context: Context): File = File(context.filesDir, "run/session")
 

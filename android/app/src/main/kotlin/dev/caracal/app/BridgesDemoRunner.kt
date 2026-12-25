@@ -11,74 +11,78 @@ import java.util.concurrent.TimeUnit
 import org.json.JSONArray
 import org.json.JSONException
 
-internal class M4DemoRunner(
+internal class BridgesDemoRunner(
     private val context: Context,
     private val backend: TraceboxBackend,
     private val log: (String) -> Unit,
 ) {
     private data class CameraResult(val ok: Boolean, val sessions: Int, val activeAfter: Int)
 
-    fun run() {
+    fun run(): Boolean {
         val bridgeManager = CaracalBridgeManager(context, log = log)
         var started = false
+        var passed = false
         try {
             val capsDir = File(context.filesDir, "run/caps").apply { mkdirs() }
             val rootfs = File(context.filesDir, "rootfs")
             if (!ensureRootfs(rootfs)) {
-                log("CARACAL_M4_FAIL missing rootfs at ${rootfs.absolutePath}")
-                return
+                log("CARACAL_BRIDGES_FAIL missing rootfs at ${rootfs.absolutePath}")
+            } else {
+                val startRc = CaracalBridgesNative.nativeStartBridges(capsDir.absolutePath, bridgeManager)
+                started = startRc == 0
+                log("Bridges: nativeStartBridges rc=$startRc capsDir=${capsDir.absolutePath}")
+                if (!started && startRc != EALREADY_RC) {
+                    log("CARACAL_BRIDGES_FAIL nativeStartBridges rc=$startRc")
+                } else {
+                    passed = executeChecks(rootfs, capsDir, bridgeManager)
+                }
             }
-            val startRc = CaracalBridgesNative.nativeStartBridges(capsDir.absolutePath, bridgeManager)
-            started = startRc == 0
-            log("M4: nativeStartBridges rc=$startRc capsDir=${capsDir.absolutePath}")
-            if (!started && startRc != EALREADY_RC) {
-                log("CARACAL_M4_FAIL nativeStartBridges rc=$startRc")
-                return
-            }
-            executeChecks(rootfs, capsDir, bridgeManager)
         } catch (e: IOException) {
-            log("CARACAL_M4_FAIL io=${e.message}")
+            log("CARACAL_BRIDGES_FAIL io=${e.message}")
         } catch (e: IllegalStateException) {
-            log("CARACAL_M4_FAIL state=${e.message}")
+            log("CARACAL_BRIDGES_FAIL state=${e.message}")
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
-            log("CARACAL_M4_FAIL interrupted=${e.message}")
+            log("CARACAL_BRIDGES_FAIL interrupted=${e.message}")
         } catch (e: SecurityException) {
-            log("CARACAL_M4_FAIL security=${e.message}")
+            log("CARACAL_BRIDGES_FAIL security=${e.message}")
         } catch (e: JSONException) {
-            log("CARACAL_M4_FAIL json=${e.message}")
+            log("CARACAL_BRIDGES_FAIL json=${e.message}")
         } catch (e: UnsatisfiedLinkError) {
-            log("CARACAL_M4_FAIL jni=${e.message}")
+            log("CARACAL_BRIDGES_FAIL jni=${e.message}")
         } finally {
             if (started) {
                 CaracalBridgesNative.nativeStopBridges()
             }
         }
+        return passed
     }
 
-    private fun executeChecks(rootfs: File, capsDir: File, bridgeManager: CaracalBridgeManager) {
+    private fun executeChecks(rootfs: File, capsDir: File, bridgeManager: CaracalBridgeManager): Boolean {
         val docsOk = verifyDocumentsProvider()
         val lateBindOk = verifyLateBind(rootfs, capsDir)
         val cam = verifyV4l2Bridge(rootfs, capsDir)
         val secretOk = verifySecretStore()
         val usbCount = JSONArray(bridgeManager.onUsbListDevices()).length()
         val usbOk = usbCount >= 0
-        log("M4: usb deviceCount=$usbCount")
+        log("Bridges: usb deviceCount=$usbCount")
         val catalogApps = verifyCatalog()
         val catalogOk = catalogApps >= MIN_CATALOG_APPS
         val hostOk = docsOk && secretOk && usbOk
         val guestOk = lateBindOk && cam.ok && catalogOk
-        if (hostOk && guestOk) {
+        return if (hostOk && guestOk) {
             log(
-                "CARACAL_M4_PASS docs=ok lateBind=ok cameraSessions=${cam.sessions} " +
+                "CARACAL_BRIDGES_PASS docs=ok lateBind=ok cameraSessions=${cam.sessions} " +
                     "activeCam=${cam.activeAfter} secret=ok usb=ok catalogApps=$catalogApps",
             )
+            true
         } else {
             log(
-                "CARACAL_M4_FAIL docs=$docsOk lateBind=$lateBindOk camOk=${cam.ok} " +
+                "CARACAL_BRIDGES_FAIL docs=$docsOk lateBind=$lateBindOk camOk=${cam.ok} " +
                     "camSessions=${cam.sessions} activeCam=${cam.activeAfter} " +
                     "secret=$secretOk usb=$usbOk catalogApps=$catalogApps",
             )
+            false
         }
     }
 
@@ -88,7 +92,7 @@ internal class M4DemoRunner(
         val rootUri = DocumentsContract.buildDocumentUri(authority, CaracalDocumentsProvider.ROOT_ROOT)
         val docUri = DocumentsContract.createDocument(resolver, rootUri, "text/plain", DOC_TEST_FILENAME)
         if (docUri == null) {
-            log("M4: docs createDocument returned null")
+            log("Bridges: docs createDocument returned null")
             return false
         }
         val wrote =
@@ -99,7 +103,7 @@ internal class M4DemoRunner(
         val readBack = resolver.openInputStream(docUri)?.use { inp -> inp.readBytes().toString(Charsets.UTF_8) }
         val deleted = DocumentsContract.deleteDocument(resolver, docUri)
         val ok = wrote && readBack == DOC_TEST_PAYLOAD && deleted
-        log("M4: docs wrote=$wrote match=${readBack == DOC_TEST_PAYLOAD} deleted=$deleted")
+        log("Bridges: docs wrote=$wrote match=${readBack == DOC_TEST_PAYLOAD} deleted=$deleted")
         return ok
     }
 
@@ -135,14 +139,14 @@ internal class M4DemoRunner(
                 readOnly = true,
             )
         val ok = addRc == 0 && exited && output.contains(LATE_BIND_MARKER)
-        log("M4: lateBind addRc=$addRc remRc=$remRc exited=$exited out='${output.trim()}'")
+        log("Bridges: lateBind addRc=$addRc remRc=$remRc exited=$exited out='${output.trim()}'")
         return ok
     }
 
     private fun verifyV4l2Bridge(rootfs: File, capsDir: File): CameraResult {
         val bin = resolveGuestBinary(rootfs, "test_v4l2_bridge")
         if (bin == null) {
-            log("M4: missing test_v4l2_bridge in rootfs")
+            log("Bridges: missing test_v4l2_bridge in rootfs")
             return CameraResult(ok = false, sessions = 0, activeAfter = -1)
         }
         val args =
@@ -185,7 +189,7 @@ internal class M4DemoRunner(
         val roundTrip = store.get(SECRET_TEST_KEY) == SECRET_TEST_VALUE
         val deleted = store.delete(SECRET_TEST_KEY)
         val goneAfterDelete = store.get(SECRET_TEST_KEY) == null
-        log("M4: secret noPlaintext=$noPlaintext roundTrip=$roundTrip deleted=$deleted gone=$goneAfterDelete")
+        log("Bridges: secret noPlaintext=$noPlaintext roundTrip=$roundTrip deleted=$deleted gone=$goneAfterDelete")
         return noPlaintext && roundTrip && deleted && goneAfterDelete
     }
 
@@ -198,7 +202,7 @@ internal class M4DemoRunner(
         val sig = CatalogManager.readAssetBytes(context, CatalogManager.ASSET_CATALOG_SIG).toString(Charsets.UTF_8)
         val pubkey = CatalogManager.readAssetBytes(context, CatalogManager.ASSET_PUBKEY).toString(Charsets.UTF_8)
         val tamperedRejected = !CatalogManager.verifyRaw(tampered, sig, pubkey)
-        log("M4: catalog apps=${catalog.apps.size} tamperedRejected=$tamperedRejected")
+        log("Bridges: catalog apps=${catalog.apps.size} tamperedRejected=$tamperedRejected")
         return if (tamperedRejected) catalog.apps.size else -1
     }
 
@@ -207,10 +211,10 @@ internal class M4DemoRunner(
         return when {
             File(rootfs, "etc/debian_version").isFile -> true
             stagedTar.isFile -> {
-                log("M4: extracting rootfs from ${stagedTar.absolutePath}...")
+                log("Bridges: extracting rootfs from ${stagedTar.absolutePath}...")
                 val stats = RootfsProvisioner.extractTarGz(stagedTar, rootfs)
                 RootfsProvisioner.applyGuestOverlay(context, rootfs)
-                log("M4: rootfs extracted files=${stats.files} symlinks=${stats.symlinks}")
+                log("Bridges: rootfs extracted files=${stats.files} symlinks=${stats.symlinks}")
                 true
             }
             else -> false
@@ -222,7 +226,7 @@ internal class M4DemoRunner(
         private const val MIN_CATALOG_APPS = 6
         private const val GUEST_CAPS_DIR = "/run/caracal-host/caps"
         private const val GUEST_LATE_BIND_PATH = "/mnt/live"
-        private const val DOC_TEST_FILENAME = "caracal_m4_doc_test.txt"
+        private const val DOC_TEST_FILENAME = "caracal_doc_test.txt"
         private const val DOC_TEST_PAYLOAD = "caracal-docs-ok"
         private const val LATE_BIND_MARKER = "late-bind-ok"
         private const val LATE_BIND_POLL_COUNT = 50
@@ -233,8 +237,8 @@ internal class M4DemoRunner(
         private const val POLL_INTERVAL_MS = 100L
         private const val V4L2_PASS_MARKER_A = "CARACAL_V4L2_PASS"
         private const val V4L2_PASS_MARKER_B = "V4L2_BRIDGE_TEST_PASS"
-        private const val SECRET_TEST_KEY = "m4_secret_probe"
-        private const val SECRET_TEST_VALUE = "caracal-m4-super-secret-token"
+        private const val SECRET_TEST_KEY = "caracal_secret_probe"
+        private const val SECRET_TEST_VALUE = "caracal-secret-roundtrip-token"
 
         private fun buildTraceboxArgs(backend: TraceboxBackend, rootfs: File, capsDir: File): List<String> =
             listOf(

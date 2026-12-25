@@ -9,7 +9,7 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-internal class M3DemoRunner(
+internal class GpuIsolationDemoRunner(
     private val context: Context,
     private val backend: TraceboxBackend,
     private val log: (String) -> Unit,
@@ -20,27 +20,31 @@ internal class M3DemoRunner(
         val summary: String,
     )
 
-    fun run() {
+    fun run(): Boolean {
         val gpuBridge = CaracalGpuBridge(context, log)
         val slotManager = SlotManager(context)
+        var passed = false
         try {
             val failure = executeChecks(gpuBridge, slotManager)
             if (failure != null) {
-                log("CARACAL_M3_FAIL $failure")
+                log("CARACAL_GPU_FAIL $failure")
+            } else {
+                passed = true
             }
         } catch (e: IOException) {
-            log("CARACAL_M3_FAIL io=${e.message}")
+            log("CARACAL_GPU_FAIL io=${e.message}")
         } catch (e: IllegalStateException) {
-            log("CARACAL_M3_FAIL state=${e.message}")
+            log("CARACAL_GPU_FAIL state=${e.message}")
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
-            log("CARACAL_M3_FAIL interrupted=${e.message}")
+            log("CARACAL_GPU_FAIL interrupted=${e.message}")
         } catch (e: SecurityException) {
-            log("CARACAL_M3_FAIL security=${e.message}")
+            log("CARACAL_GPU_FAIL security=${e.message}")
         } finally {
             slotManager.unbindAll()
             gpuBridge.unbind()
         }
+        return passed
     }
 
     private fun executeChecks(gpuBridge: CaracalGpuBridge, slotManager: SlotManager): String? {
@@ -63,12 +67,12 @@ internal class M3DemoRunner(
         val (slot0Pid, slot1Pid) = verifySlots(slotManager, mainPid)
         pushBridgeProbes()
         val phantomStatus = PhantomProcessDetector.check(context)
-        log("M3: phantom monitor enabled=${phantomStatus.monitoringEnabled} (${phantomStatus.summary})")
+        log("GpuSlots: phantom monitor enabled=${phantomStatus.monitoringEnabled} (${phantomStatus.summary})")
 
         val pass = gpuResult != null && probeOk && slot0Pid > 0 && slot1Pid > 0
         return if (pass && gpuResult != null) {
             log(
-                "CARACAL_M3_PASS gpuPid=${gpuResult.gpuPid} restartedGpuPid=${gpuResult.restartedGpuPid} " +
+                "CARACAL_GPU_PASS gpuPid=${gpuResult.gpuPid} restartedGpuPid=${gpuResult.restartedGpuPid} " +
                     "slot0Pid=$slot0Pid slot1Pid=$slot1Pid summary=${gpuResult.summary}",
             )
             null
@@ -79,18 +83,18 @@ internal class M3DemoRunner(
 
     private fun verifyGpuLifecycle(gpuBridge: CaracalGpuBridge, mainPid: Int): GpuCheckResult? {
         if (!gpuBridge.bind() || !gpuBridge.awaitConnected(BIND_TIMEOUT_MS)) {
-            log("M3: failed to bind :gpu service")
+            log("GpuSlots: failed to bind :gpu service")
             return null
         }
         val gpuPid = gpuBridge.getPid()
         val summary = gpuBridge.getSummary()
         val requests = gpuBridge.getRequestCount()
         val clients = gpuBridge.getActiveClients()
-        log("M3: :gpu pid=$gpuPid mainPid=$mainPid requests=$requests clients=$clients summary='$summary'")
+        log("GpuSlots: :gpu pid=$gpuPid mainPid=$mainPid requests=$requests clients=$clients summary='$summary'")
         return if (gpuPid > 0 && gpuPid != mainPid) {
             verifyGpuCrashRestart(gpuBridge, mainPid, gpuPid, summary)
         } else {
-            log("M3: :gpu pid invalid or not isolated (gpuPid=$gpuPid mainPid=$mainPid)")
+            log("GpuSlots: :gpu pid invalid or not isolated (gpuPid=$gpuPid mainPid=$mainPid)")
             null
         }
     }
@@ -106,7 +110,7 @@ internal class M3DemoRunner(
         gpuBridge.unbind()
         val rebound = gpuBridge.bind() && gpuBridge.awaitConnected(BIND_TIMEOUT_MS)
         val restartedGpuPid = if (rebound) gpuBridge.getPid() else CaracalGpuBridge.INVALID_PID
-        log("M3: :gpu crash died=$died deathCount=${gpuBridge.deathCount} restartedGpuPid=$restartedGpuPid")
+        log("GpuSlots: :gpu crash died=$died deathCount=${gpuBridge.deathCount} restartedGpuPid=$restartedGpuPid")
 
         val isolatedRestart = restartedGpuPid > 0 && restartedGpuPid != gpuPid && restartedGpuPid != mainPid
         return if (died && isolatedRestart) GpuCheckResult(gpuPid, restartedGpuPid, summary) else null
@@ -117,7 +121,7 @@ internal class M3DemoRunner(
         slotManager.bindSlot(1)
         val slot0Pid = slotManager.awaitSlotPid(0, BIND_TIMEOUT_MS)
         val slot1Pid = slotManager.awaitSlotPid(1, BIND_TIMEOUT_MS)
-        log("M3: slots slot0Pid=$slot0Pid slot1Pid=$slot1Pid mainPid=$mainPid")
+        log("GpuSlots: slots slot0Pid=$slot0Pid slot1Pid=$slot1Pid mainPid=$mainPid")
         val valid = slot0Pid > 0 && slot1Pid > 0 && slot0Pid != slot1Pid && slot0Pid != mainPid && slot1Pid != mainPid
         return if (valid) slot0Pid to slot1Pid else SlotManager.INVALID_PID to SlotManager.INVALID_PID
     }
@@ -125,7 +129,7 @@ internal class M3DemoRunner(
     private fun runGpuProbe(rootfs: File, capsDir: File, sessionDir: File, xdgDir: File): Boolean {
         val probeBin = resolveGuestBinary(rootfs, "caracal-gpu-probe")
         if (probeBin == null) {
-            log("M3: missing caracal-gpu-probe in rootfs")
+            log("GpuSlots: missing caracal-gpu-probe in rootfs")
             return false
         }
         val args =
@@ -185,11 +189,11 @@ internal class M3DemoRunner(
                     TEST_CLIPBOARD_TEXT.toByteArray(Charsets.UTF_8),
                 )
             val imeRc = CaracalHostNative.nativeSendImeCommit(TEST_IME_TEXT)
-            log("M3: bridge probes displayRc=$dispRc clipboardRc=$clipRc imeRc=$imeRc")
+            log("GpuSlots: bridge probes displayRc=$dispRc clipboardRc=$clipRc imeRc=$imeRc")
         } catch (e: UnsatisfiedLinkError) {
-            log("M3: bridge native methods unavailable: ${e.message}")
+            log("GpuSlots: bridge native methods unavailable: ${e.message}")
         } catch (e: IllegalStateException) {
-            log("M3: bridge probe failed: ${e.message}")
+            log("GpuSlots: bridge probe failed: ${e.message}")
         }
     }
 
@@ -204,10 +208,10 @@ internal class M3DemoRunner(
         return when {
             File(rootfs, "etc/debian_version").isFile -> true
             stagedTar.isFile -> {
-                log("M3: extracting rootfs from ${stagedTar.absolutePath}...")
+                log("GpuSlots: extracting rootfs from ${stagedTar.absolutePath}...")
                 val stats = RootfsProvisioner.extractTarGz(stagedTar, rootfs)
                 RootfsProvisioner.applyGuestOverlay(context, rootfs)
-                log("M3: rootfs extracted files=${stats.files} symlinks=${stats.symlinks}")
+                log("GpuSlots: rootfs extracted files=${stats.files} symlinks=${stats.symlinks}")
                 true
             }
             else -> false
@@ -238,7 +242,7 @@ internal class M3DemoRunner(
         private const val TEST_DISPLAY_DPI = 240
         private const val TEST_SCALE_1_5X_FIXED16 = 98_304
         private const val TEST_REFRESH_MHZ = 60_000
-        private const val TEST_CLIPBOARD_TEXT = "caracal-m3-clipboard"
-        private const val TEST_IME_TEXT = "caracal-m3-ime"
+        private const val TEST_CLIPBOARD_TEXT = "caracal-test-clipboard"
+        private const val TEST_IME_TEXT = "caracal-test-ime"
     }
 }

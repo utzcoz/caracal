@@ -731,7 +731,7 @@ fn main() {
     let mut win_h = 0u32;
     let mut ack_count = 0i32;
 
-    let mut sent_m3_ctrl = false;
+    let mut sent_extended_ctrl = false;
     let mut x11_ime_conn: RawFd = -1;
     let ime_sock_path = format!("{session_dir}/x11-ime.sock");
     let mut saw_x11_ime_commit = false;
@@ -743,7 +743,7 @@ fn main() {
             && saw_key
             && saw_btn_press
             && saw_btn_release
-            && sent_m3_ctrl
+            && sent_extended_ctrl
             && saw_x11_ime_commit
         {
             break;
@@ -1094,8 +1094,8 @@ fn main() {
             sent_resize_and_input = true;
         }
 
-        // Send M3 ctrl messages: CTRL_DISPLAY_METRICS, CTRL_CLIPBOARD_SET, CTRL_IME_COMMIT
-        if sent_resize_and_input && !sent_m3_ctrl && x11_ime_conn >= 0 {
+        // Send extended ctrl messages: CTRL_DISPLAY_METRICS, CTRL_CLIPBOARD_SET, CTRL_IME_COMMIT
+        if sent_resize_and_input && !sent_extended_ctrl && x11_ime_conn >= 0 {
             let dm = CtrlDisplayMetrics {
                 width: 1920,
                 height: 1080,
@@ -1160,7 +1160,7 @@ fn main() {
                     && text_buf == ime_text
                 {
                     saw_x11_ime_commit = true;
-                    println!("M3_CTRL_AND_X11_IME_CHECK_PASS bytes={n}");
+                    println!("EXTENDED_CTRL_AND_X11_IME_CHECK_PASS bytes={n}");
                     let _ = io::stdout().flush();
                 } else {
                     fail("x11-ime.sock payload mismatch");
@@ -1169,7 +1169,7 @@ fn main() {
                 fail("x11-ime.sock timed out waiting for CTRL_IME_COMMIT forward");
             }
 
-            sent_m3_ctrl = true;
+            sent_extended_ctrl = true;
         }
 
         // Read test_wl_client stdout
@@ -1216,8 +1216,8 @@ fn main() {
         eprintln!("client log:\n{log_buf}");
         fail("client never logged BTN_TAP press+release");
     }
-    if !sent_m3_ctrl || !saw_x11_ime_commit {
-        fail("M3 ctrl/IME checks did not complete");
+    if !sent_extended_ctrl || !saw_x11_ime_commit {
+        fail("extended ctrl/IME checks did not complete");
     }
 
     // Verify SIGKILL on compositor causes clean EOF on ctrl.sock without hanging

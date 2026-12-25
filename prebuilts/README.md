@@ -1,4 +1,4 @@
-# Caracal Reproducible Prebuilts (M3)
+# Caracal Reproducible Prebuilts
 
 This directory contains pinned, reproducible build scripts and checksum
 templates for the three guest/host artifacts shipped with Caracal:

@@ -9,23 +9,24 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-internal class M2DemoRunner(
+internal class CompositorDemoRunner(
     private val context: Context,
     private val backend: TraceboxBackend,
     private val log: (String) -> Unit,
 ) {
-    fun run() {
+    fun run(): Boolean {
         val rootfs = File(context.filesDir, "rootfs")
         var compProc: Process? = null
         var clientProc: Process? = null
+        var passed = false
         try {
             val ready = prepareSession(rootfs)
             if (ready != null) {
                 compProc = launchGuestProcess(rootfs, ready.sessionDir, ready.xdgDir, ready.compBin, emptyMap(), "comp")
                 if (!awaitCondition(BROKER_TIMEOUT_MS) { BrokerQueries.isCtrlConnected() }) {
-                    log("CARACAL_M2_FAIL compositor did not connect to ctrl.sock")
+                    log("CARACAL_COMPOSITOR_FAIL compositor did not connect to ctrl.sock")
                 } else {
-                    log("M2: compositor connected to ctrl.sock")
+                    log("Compositor: connected to ctrl.sock")
                     clientProc =
                         launchGuestProcess(
                             rootfs,
@@ -35,24 +36,25 @@ internal class M2DemoRunner(
                             mapOf("CARACAL_DEMO_MAX_FRAMES" to DEMO_MAX_FRAMES),
                             "wl_client",
                         )
-                    verifyFramesAndLifecycle(compProc, clientProc)
+                    passed = verifyFramesAndLifecycle(compProc, clientProc)
                     compProc = null
                     clientProc = null
                 }
             }
         } catch (e: IOException) {
-            log("CARACAL_M2_FAIL exception=${e::class.java.simpleName}: ${e.message}")
+            log("CARACAL_COMPOSITOR_FAIL exception=${e::class.java.simpleName}: ${e.message}")
         } catch (e: IllegalStateException) {
-            log("CARACAL_M2_FAIL exception=${e::class.java.simpleName}: ${e.message}")
+            log("CARACAL_COMPOSITOR_FAIL exception=${e::class.java.simpleName}: ${e.message}")
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
-            log("CARACAL_M2_FAIL interrupted=${e.message}")
+            log("CARACAL_COMPOSITOR_FAIL interrupted=${e.message}")
         } catch (e: SecurityException) {
-            log("CARACAL_M2_FAIL security=${e.message}")
+            log("CARACAL_COMPOSITOR_FAIL security=${e.message}")
         } finally {
             runCatching { clientProc?.destroyForcibly() }
             runCatching { compProc?.destroyForcibly() }
         }
+        return passed
     }
 
     private data class SessionPaths(
@@ -72,7 +74,7 @@ internal class M2DemoRunner(
                 !ensureRootfs(rootfs) -> null
                 !startHostBroker(sessionDir) -> null
                 compBin == null || clientBin == null -> {
-                    log("CARACAL_M2_FAIL missing compositor=$compBin or client=$clientBin in rootfs")
+                    log("CARACAL_COMPOSITOR_FAIL missing compositor=$compBin or client=$clientBin in rootfs")
                     null
                 }
                 else -> SessionPaths(sessionDir, xdgDir, compBin, clientBin)
@@ -86,14 +88,14 @@ internal class M2DemoRunner(
             when {
                 File(rootfs, "etc/debian_version").isFile -> true
                 stagedTar.isFile -> {
-                    log("M2: extracting rootfs from ${stagedTar.absolutePath}...")
+                    log("Compositor: extracting rootfs from ${stagedTar.absolutePath}...")
                     val stats = RootfsProvisioner.extractTarGz(stagedTar, rootfs)
                     RootfsProvisioner.applyGuestOverlay(context, rootfs)
-                    log("M2: rootfs extracted files=${stats.files} symlinks=${stats.symlinks}")
+                    log("Compositor: rootfs extracted files=${stats.files} symlinks=${stats.symlinks}")
                     true
                 }
                 else -> {
-                    log("CARACAL_M2_FAIL missing rootfs at ${rootfs.absolutePath}")
+                    log("CARACAL_COMPOSITOR_FAIL missing rootfs at ${rootfs.absolutePath}")
                     false
                 }
             }
@@ -105,9 +107,9 @@ internal class M2DemoRunner(
         CaracalHostService.start(context)
         val ready = awaitCondition(BROKER_TIMEOUT_MS) { ctrlSock.exists() && CaracalHostService.isRunning() }
         if (ready) {
-            log("M2: host broker ready at ${sessionDir.absolutePath}")
+            log("Compositor: host broker ready at ${sessionDir.absolutePath}")
         } else {
-            log("CARACAL_M2_FAIL ctrl.sock not created at ${ctrlSock.absolutePath}")
+            log("CARACAL_COMPOSITOR_FAIL ctrl.sock not created at ${ctrlSock.absolutePath}")
         }
         return ready
     }
@@ -155,13 +157,16 @@ internal class M2DemoRunner(
         return pb.start().also { startOutputDrainer(it, logPrefix) }
     }
 
-    private fun verifyFramesAndLifecycle(compProc: Process, clientProc: Process) {
+    private fun verifyFramesAndLifecycle(compProc: Process, clientProc: Process): Boolean {
         val (token, frames, pixel) = awaitWindowFrames()
         val pixelHex = "0x%08x".format(pixel)
-        log("M2: observed token=0x${java.lang.Long.toHexString(token)} frames=$frames lastPixelRgba=$pixelHex")
-        if (token == 0L || frames < MIN_M2_FRAMES || pixel != EXPECTED_TEST_PIXEL_RGBA) {
-            log("CARACAL_M2_FAIL frames=$frames pixel=$pixelHex windowToken=0x${java.lang.Long.toHexString(token)}")
-            return
+        log("Compositor: observed token=0x${java.lang.Long.toHexString(token)} frames=$frames lastPixelRgba=$pixelHex")
+        if (token == 0L || frames < MIN_DEMO_FRAMES || pixel != EXPECTED_TEST_PIXEL_RGBA) {
+            log(
+                "CARACAL_COMPOSITOR_FAIL frames=$frames pixel=$pixelHex " +
+                    "windowToken=0x${java.lang.Long.toHexString(token)}",
+            )
+            return false
         }
 
         sendSyntheticInput(token)
@@ -176,16 +181,21 @@ internal class M2DemoRunner(
         val ctrlAfterKill = BrokerQueries.isCtrlConnected()
         val winCountAfterKill = BrokerQueries.windowCount()
         log(
-            "M2: post-kill ctrlConnected=$ctrlAfterKill windowCount=$winCountAfterKill " +
+            "Compositor: post-kill ctrlConnected=$ctrlAfterKill windowCount=$winCountAfterKill " +
                 "brokerRunning=${CaracalHostService.isRunning()}",
         )
-        if (!ctrlAfterKill && CaracalHostService.isRunning()) {
-            log("CARACAL_M2_PASS frames=$frames pixel=$pixelHex windowToken=0x${java.lang.Long.toHexString(token)}")
+        return if (!ctrlAfterKill && CaracalHostService.isRunning()) {
+            log(
+                "CARACAL_COMPOSITOR_PASS frames=$frames pixel=$pixelHex " +
+                    "windowToken=0x${java.lang.Long.toHexString(token)}",
+            )
+            true
         } else {
             log(
-                "CARACAL_M2_FAIL post-kill ctrlConnected=$ctrlAfterKill " +
+                "CARACAL_COMPOSITOR_FAIL post-kill ctrlConnected=$ctrlAfterKill " +
                     "windowCount=$winCountAfterKill frames=$frames pixel=$pixelHex",
             )
+            false
         }
     }
 
@@ -199,14 +209,19 @@ internal class M2DemoRunner(
                 frames = BrokerQueries.frameCount(token)
                 pixel = BrokerQueries.lastPixelRgba(token)
             }
-            token != 0L && frames >= MIN_M2_FRAMES
+            token != 0L && frames >= MIN_DEMO_FRAMES
         }
         return Triple(token, frames, pixel)
     }
 
     private fun sendSyntheticInput(token: Long) {
         val resizeRc =
-            CaracalHostNative.nativeSendResize(token, M2_RESIZE_W, M2_RESIZE_H, CaracalWindowActivity.SCALE_1X_FIXED16)
+            CaracalHostNative.nativeSendResize(
+                token,
+                DEMO_RESIZE_W,
+                DEMO_RESIZE_H,
+                CaracalWindowActivity.SCALE_1X_FIXED16,
+            )
         val keyDownRc = CaracalHostNative.nativeSendInput(CaracalWindowActivity.INPUT_KEY, EVDEV_KEY_A, 1, 0, 0, 0, 0)
         val keyUpRc = CaracalHostNative.nativeSendInput(CaracalWindowActivity.INPUT_KEY, EVDEV_KEY_A, 0, 0, 0, 0, 0)
         val btnDownRc =
@@ -229,7 +244,7 @@ internal class M2DemoRunner(
                 0,
                 0,
             )
-        log("M2: synthetic resizeRc=$resizeRc keyRc=($keyDownRc,$keyUpRc) btnRc=($btnDownRc,$btnUpRc)")
+        log("Compositor: synthetic resizeRc=$resizeRc keyRc=($keyDownRc,$keyUpRc) btnRc=($btnDownRc,$btnUpRc)")
     }
 
     private fun resolveGuestBinary(rootfs: File, name: String): String? =
@@ -282,11 +297,11 @@ internal class M2DemoRunner(
         private const val POLL_INTERVAL_MS = 50L
         private const val POST_INPUT_SETTLE_MS = 300L
         private const val PROCESS_WAIT_SECONDS = 2L
-        private const val MIN_M2_FRAMES = 3L
+        private const val MIN_DEMO_FRAMES = 3L
         private const val DEMO_MAX_FRAMES = "120"
         private const val EXPECTED_TEST_PIXEL_RGBA = 0xFF112233.toInt()
-        private const val M2_RESIZE_W = 400
-        private const val M2_RESIZE_H = 300
+        private const val DEMO_RESIZE_W = 400
+        private const val DEMO_RESIZE_H = 300
         private const val EVDEV_KEY_A = 30
     }
 }

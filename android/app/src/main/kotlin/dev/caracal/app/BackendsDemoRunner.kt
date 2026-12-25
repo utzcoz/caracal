@@ -11,13 +11,14 @@ import dev.caracal.protocol.CaracalBridgesNative
 import java.io.File
 import java.io.IOException
 
-internal class M5DemoRunner(
+internal class BackendsDemoRunner(
     private val context: Context,
     private val log: (String) -> Unit,
 ) {
-    fun run() {
+    fun run(): Boolean {
         val bridgeManager = CaracalBridgeManager(context, log = log)
         var bridgesStarted = false
+        var passed = false
         try {
             val selector = BackendSelector(context)
             val tiersOk = verifyProbes(selector)
@@ -29,35 +30,36 @@ internal class M5DemoRunner(
             CaracalHostService.start(context)
             val startRc = CaracalBridgesNative.nativeStartBridges(capsDir.absolutePath, bridgeManager)
             bridgesStarted = startRc == 0
-            log("M5: nativeStartBridges rc=$startRc capsDir=${capsDir.absolutePath}")
+            log("Backends: nativeStartBridges rc=$startRc capsDir=${capsDir.absolutePath}")
             val bridgesOk = bridgesStarted || startRc == EALREADY_RC
             val permsOk = bridgesOk && verifySocketPermissions(sessionDir, capsDir)
-            logOutcome(selected, tiersOk, execOk, turnipOk, permsOk)
+            passed = logOutcome(selected, tiersOk, execOk, turnipOk, permsOk)
         } catch (e: IOException) {
-            log("CARACAL_M5_FAIL io=${e.message}")
+            log("CARACAL_BACKENDS_FAIL io=${e.message}")
         } catch (e: IllegalStateException) {
-            log("CARACAL_M5_FAIL state=${e.message}")
+            log("CARACAL_BACKENDS_FAIL state=${e.message}")
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
-            log("CARACAL_M5_FAIL interrupted=${e.message}")
+            log("CARACAL_BACKENDS_FAIL interrupted=${e.message}")
         } catch (e: SecurityException) {
-            log("CARACAL_M5_FAIL security=${e.message}")
+            log("CARACAL_BACKENDS_FAIL security=${e.message}")
         } catch (e: ErrnoException) {
-            log("CARACAL_M5_FAIL errno=${e.message}")
+            log("CARACAL_BACKENDS_FAIL errno=${e.message}")
         } catch (e: UnsatisfiedLinkError) {
-            log("CARACAL_M5_FAIL jni=${e.message}")
+            log("CARACAL_BACKENDS_FAIL jni=${e.message}")
         } finally {
             if (bridgesStarted) {
                 CaracalBridgesNative.nativeStopBridges()
             }
         }
+        return passed
     }
 
     private fun verifyProbes(selector: BackendSelector): Boolean {
         val tiers = selector.probeAll()
         tiers.forEach { cap ->
             log(
-                "M5: tier=${cap.tier} available=${cap.available} abi=${cap.abi} " +
+                "Backends: tier=${cap.tier} available=${cap.available} abi=${cap.abi} " +
                     "pageSize=${cap.pageSizeBytes} landlockAbi=${cap.landlockAbi} note=${cap.note}",
             )
         }
@@ -69,7 +71,7 @@ internal class M5DemoRunner(
     private fun verifySelectedExec(selected: RuntimeBackend): Boolean {
         val rootfs = File(context.filesDir, "rootfs")
         if (!ensureRootfs(rootfs)) {
-            log("M5: missing rootfs at ${rootfs.absolutePath}")
+            log("Backends: missing rootfs at ${rootfs.absolutePath}")
             return false
         }
         val result =
@@ -80,7 +82,7 @@ internal class M5DemoRunner(
                     env = mapOf("PATH" to MainActivity.GUEST_PATH, "HOME" to "/root"),
                 ),
             )
-        log("M5: selected=${selected.tier} exit=${result.exitCode} out='${result.output.trim()}'")
+        log("Backends: selected=${selected.tier} exit=${result.exitCode} out='${result.output.trim()}'")
         return result.exitCode == 0 && result.output.contains(ECHO_MARKER)
     }
 
@@ -91,7 +93,7 @@ internal class M5DemoRunner(
         BackendSelector.setTurnipEnabled(context, false)
         val resetVal = BackendSelector.isTurnipEnabled(context)
         val ok = !defaultVal && enabledVal && !resetVal
-        log("M5: turnip default=$defaultVal enabled=$enabledVal reset=$resetVal ok=$ok")
+        log("Backends: turnip default=$defaultVal enabled=$enabledVal reset=$resetVal ok=$ok")
         return ok
     }
 
@@ -100,7 +102,7 @@ internal class M5DemoRunner(
         val cameraSock = File(capsDir, "camera.sock")
         val ready = awaitCondition(SOCKET_TIMEOUT_MS) { ctrlSock.exists() && cameraSock.exists() }
         if (!ready) {
-            log("M5: socket wait timeout ctrl=${ctrlSock.exists()} camera=${cameraSock.exists()}")
+            log("Backends: socket wait timeout ctrl=${ctrlSock.exists()} camera=${cameraSock.exists()}")
             return false
         }
         val sessionOk = checkMode(sessionDir, DIR_MODE_0700, "run/session")
@@ -116,10 +118,10 @@ internal class M5DemoRunner(
             val ok = actual == expectedMode
             val actualOct = actual.toString(OCTAL_RADIX).padStart(MODE_DIGITS, '0')
             val expectedOct = expectedMode.toString(OCTAL_RADIX).padStart(MODE_DIGITS, '0')
-            log("M5: mode $label actual=$actualOct expected=$expectedOct ok=$ok")
+            log("Backends: mode $label actual=$actualOct expected=$expectedOct ok=$ok")
             ok
         } catch (e: ErrnoException) {
-            log("M5: stat failed for $label (${path.absolutePath}): ${e.message}")
+            log("Backends: stat failed for $label (${path.absolutePath}): ${e.message}")
             false
         }
 
@@ -129,16 +131,20 @@ internal class M5DemoRunner(
         execOk: Boolean,
         turnipOk: Boolean,
         permsOk: Boolean,
-    ) {
+    ): Boolean {
         val allPassed = listOf(tiersOk, execOk, turnipOk, permsOk).all { it }
         if (allPassed) {
-            log("CARACAL_M5_PASS selected=${selected.tier} tiers=4/4 turnipDefault=false dirMode=0700 sockMode=0600")
+            log(
+                "CARACAL_BACKENDS_PASS selected=${selected.tier} tiers=4/4 turnipDefault=false " +
+                    "dirMode=0700 sockMode=0600",
+            )
         } else {
             log(
-                "CARACAL_M5_FAIL selected=${selected.tier} tiersOk=$tiersOk execOk=$execOk " +
+                "CARACAL_BACKENDS_FAIL selected=${selected.tier} tiersOk=$tiersOk execOk=$execOk " +
                     "turnipOk=$turnipOk permsOk=$permsOk",
             )
         }
+        return allPassed
     }
 
     private fun ensureRootfs(rootfs: File): Boolean {
@@ -146,10 +152,10 @@ internal class M5DemoRunner(
         return when {
             File(rootfs, "etc/debian_version").isFile -> true
             stagedTar.isFile -> {
-                log("M5: extracting rootfs from ${stagedTar.absolutePath}...")
+                log("Backends: extracting rootfs from ${stagedTar.absolutePath}...")
                 val stats = RootfsProvisioner.extractTarGz(stagedTar, rootfs)
                 RootfsProvisioner.applyGuestOverlay(context, rootfs)
-                log("M5: rootfs extracted files=${stats.files} symlinks=${stats.symlinks}")
+                log("Backends: rootfs extracted files=${stats.files} symlinks=${stats.symlinks}")
                 true
             }
             else -> false

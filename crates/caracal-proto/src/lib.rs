@@ -901,7 +901,7 @@ mod tests {
     }
 
     #[test]
-    fn m3_ctrl_structs_roundtrip() {
+    fn ctrl_extended_structs_roundtrip() {
         let dm = CtrlDisplayMetrics {
             width: 2880,
             height: 1800,
@@ -936,7 +936,7 @@ mod tests {
     }
 
     #[test]
-    fn m4_bridge_structs_roundtrip() {
+    fn bridge_structs_roundtrip() {
         let bm = BindMountReq {
             magic: MAGIC_BIND,
             version: PROTO_VERSION,

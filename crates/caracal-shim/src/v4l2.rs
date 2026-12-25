@@ -10,6 +10,8 @@
 //! reads raw `YUYV` frames, and closes the socket immediately on
 //! `VIDIOC_STREAMOFF` or `close()` so the host clears its privacy indicator.
 
+#![allow(unknown_lints, invalid_runtime_symbol_definitions)]
+
 use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void, CStr};
 use core::mem::{offset_of, size_of, zeroed};
