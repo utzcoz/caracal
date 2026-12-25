@@ -481,6 +481,8 @@ private fun LinuxEnvironmentCard(
             )
             KeyValueRow(label = "Operating System", value = "Debian ${state.debianVersion}")
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            KeyValueRow(label = "Desktop Environment", value = "KDE Plasma 6")
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             KeyValueRow(
                 label = "Account",
                 value = "${SubsystemMigrator.DEFAULT_USER} (Standard User)",

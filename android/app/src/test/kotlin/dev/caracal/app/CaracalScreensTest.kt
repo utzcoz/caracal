@@ -158,7 +158,7 @@ class CaracalScreensTest {
                         SettingsUiState(
                             hostArch = HostArchitecture.ARM64,
                             debianVersion = "13",
-                            schemaVersion = 2,
+                            schemaVersion = 3,
                             compositorReady = true,
                             dnsSummary = "8.8.8.8",
                             landlockAbi = 5,
@@ -178,6 +178,7 @@ class CaracalScreensTest {
             }
         }
         composeRule.onNodeWithText("SOFTWARE UPDATES").assertIsDisplayed()
+        composeRule.onNodeWithText("KDE Plasma 6").assertExists()
         composeRule.onNodeWithText("Background Process Limit").assertDoesNotExist()
         composeRule.onNodeWithText("On-device AI window upscaling").assertExists()
 
