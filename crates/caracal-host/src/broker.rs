@@ -13,9 +13,9 @@ use caracal_proto::{
     trailer_read_lock, trailer_read_unlock, validate_hdr, CtrlClipboardHdr, CtrlDisplayMetrics,
     CtrlImeCommitHdr, CtrlWindowCreate, CtrlWindowId, CtrlWindowResize, InputMsg, MsgHdr,
     PresentFrame, PresentHello, PresentMeta, PresentRelease, PresentTrailer, CTRL_CLIPBOARD_SET,
-    CTRL_DISPLAY_METRICS, CTRL_IME_COMMIT, CTRL_MAX_CLIP_BYTES, CTRL_WINDOW_CREATE,
-    CTRL_WINDOW_DESTROY, CTRL_WINDOW_RESIZE, CTRL_WINDOW_TITLE, MAGIC_CTRL, MAGIC_INPUT,
-    MAGIC_META, MAGIC_TRLR, PRESENT_ACK, PRESENT_FMT_RGBA8888, PRESENT_FMT_SWAPCHAIN,
+    CTRL_DISPLAY_METRICS, CTRL_IME_COMMIT, CTRL_MAX_CLIP_BYTES, CTRL_WINDOW_ACTIVATE,
+    CTRL_WINDOW_CREATE, CTRL_WINDOW_DESTROY, CTRL_WINDOW_RESIZE, CTRL_WINDOW_TITLE, MAGIC_CTRL,
+    MAGIC_INPUT, MAGIC_META, MAGIC_TRLR, PRESENT_ACK, PRESENT_FMT_RGBA8888, PRESENT_FMT_SWAPCHAIN,
     PRESENT_FRAME_HAS_FENCE, PRESENT_FRAME_MAGIC, PRESENT_HELLO_SWAPCHAIN, PRESENT_RELEASE_MAGIC,
     PRESENT_REL_UNUSABLE, PRESENT_SWAPCHAIN_SLOTS, PRESENT_TRAILER_BYTES, PROTO_VERSION,
 };
@@ -1975,6 +1975,35 @@ pub fn broker_send_resize(token: u64, width: u32, height: u32, scale_fixed16: u3
     }
 }
 
+pub fn encode_activate_packet(token: u64) -> [u8; size_of::<MsgHdr>() + size_of::<CtrlWindowId>()] {
+    let hdr = MsgHdr {
+        magic: MAGIC_CTRL,
+        version: PROTO_VERSION,
+        msg_type: CTRL_WINDOW_ACTIVATE,
+        payload_len: size_of::<CtrlWindowId>() as u32,
+        flags: 0,
+    };
+    let wid = CtrlWindowId {
+        window_token: token,
+    };
+    let mut packet = [0u8; size_of::<MsgHdr>() + size_of::<CtrlWindowId>()];
+    packet[..size_of::<MsgHdr>()].copy_from_slice(as_bytes(&hdr));
+    packet[size_of::<MsgHdr>()..].copy_from_slice(as_bytes(&wid));
+    packet
+}
+
+pub fn broker_send_activate(token: u64) -> i32 {
+    let packet = encode_activate_packet(token);
+    let guard = lock_unpoison(&CTRL_SEND_FD);
+    if *guard < 0 {
+        return -libc::ENOTCONN;
+    }
+    match send_full(*guard, &packet) {
+        Ok(()) => 0,
+        Err(rc) => rc,
+    }
+}
+
 pub fn broker_send_input(
     input_type: u16,
     code: u32,
@@ -2307,5 +2336,19 @@ mod tests {
         let cb_meta =
             from_bytes_copy::<CtrlClipboardHdr>(&exact_cb[size_of::<MsgHdr>()..]).unwrap();
         assert_eq!(validate_clipboard_hdr(&cb_meta, cb_hdr.payload_len), Ok(()));
+    }
+
+    #[test]
+    fn activate_packet_encoding() {
+        let token = 0x0102_0304_0506_0708u64;
+        let pkt = encode_activate_packet(token);
+        assert_eq!(pkt.len(), size_of::<MsgHdr>() + size_of::<CtrlWindowId>());
+        let hdr = from_bytes_copy::<MsgHdr>(&pkt[..size_of::<MsgHdr>()]).unwrap();
+        assert_eq!(hdr.magic, MAGIC_CTRL);
+        assert_eq!(hdr.version, PROTO_VERSION);
+        assert_eq!(hdr.msg_type, CTRL_WINDOW_ACTIVATE);
+        assert_eq!(hdr.payload_len as usize, size_of::<CtrlWindowId>());
+        let wid = from_bytes_copy::<CtrlWindowId>(&pkt[size_of::<MsgHdr>()..]).unwrap();
+        assert_eq!(wid.window_token, token);
     }
 }

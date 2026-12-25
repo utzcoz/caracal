@@ -400,14 +400,33 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for ClientState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_keyboard::Event::Key { key, state, .. } = event {
-            let s = match state {
-                WEnum::Value(wl_keyboard::KeyState::Pressed) => 1u32,
-                WEnum::Value(wl_keyboard::KeyState::Released) => 0u32,
-                WEnum::Unknown(v) => v,
-                _ => 0u32,
-            };
-            log_line(&format!("WL_CLIENT_INPUT type=key code={key} state={s}"));
+        match event {
+            wl_keyboard::Event::Keymap { format, size, .. } => {
+                let f = match format {
+                    WEnum::Value(v) => v as u32,
+                    WEnum::Unknown(v) => v,
+                };
+                log_line(&format!("WL_CLIENT_KEYMAP format={f} size={size}"));
+            }
+            wl_keyboard::Event::Modifiers {
+                mods_depressed,
+                mods_locked,
+                ..
+            } => {
+                log_line(&format!(
+                    "WL_CLIENT_MODS depressed={mods_depressed} locked={mods_locked}"
+                ));
+            }
+            wl_keyboard::Event::Key { key, state, .. } => {
+                let s = match state {
+                    WEnum::Value(wl_keyboard::KeyState::Pressed) => 1u32,
+                    WEnum::Value(wl_keyboard::KeyState::Released) => 0u32,
+                    WEnum::Unknown(v) => v,
+                    _ => 0u32,
+                };
+                log_line(&format!("WL_CLIENT_INPUT type=key code={key} state={s}"));
+            }
+            _ => {}
         }
     }
 }

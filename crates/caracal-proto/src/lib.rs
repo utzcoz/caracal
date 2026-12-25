@@ -27,6 +27,14 @@ pub const USB_BLK_MAX_IO_BYTES: u32 = 1024 * 1024;
 // Input plane constants.
 pub const INPUT_READY: u8 = 1;
 pub const INPUT_BTN_TAP: u32 = 1 << 16;
+pub const INPUT_KEY_HAS_MODS: u32 = 1 << 0;
+pub const INPUT_KEY_MOD_SHIFT: u32 = 1 << 0;
+pub const INPUT_KEY_MOD_LOCK: u32 = 1 << 1;
+pub const INPUT_KEY_MOD_CTRL: u32 = 1 << 2;
+pub const INPUT_KEY_MOD_ALT: u32 = 1 << 3;
+pub const INPUT_KEY_MOD_NUM: u32 = 1 << 4;
+pub const INPUT_KEY_MOD_SUPER: u32 = 1 << 6;
+pub const INPUT_AXIS_FIXED256: u32 = 1 << 0;
 pub const INPUT_AXIS_DEFER_FRAME: u32 = 0x80;
 
 pub const INPUT_KEY: u16 = 1;
@@ -41,6 +49,7 @@ pub const INPUT_TOUCH_FRAME: u16 = 9;
 pub const INPUT_PINCH_BEGIN: u16 = 10;
 pub const INPUT_PINCH_UPDATE: u16 = 11;
 pub const INPUT_PINCH_END: u16 = 12;
+pub const INPUT_PTR_LEAVE: u16 = 13;
 
 // Control plane message types.
 pub const CTRL_WINDOW_CREATE: u16 = 1;

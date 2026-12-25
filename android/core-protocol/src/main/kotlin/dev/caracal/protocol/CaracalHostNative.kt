@@ -26,6 +26,8 @@ object CaracalHostNative {
 
     @JvmStatic external fun nativeSendResize(token: Long, width: Int, height: Int, scaleFixed16: Int): Int
 
+    @JvmStatic external fun nativeSendActivate(token: Long): Int
+
     @JvmStatic
     external fun nativeSendInput(
         type: Int,

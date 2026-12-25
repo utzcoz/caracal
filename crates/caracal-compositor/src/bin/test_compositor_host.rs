@@ -3,7 +3,8 @@ use caracal_proto::{
     trailer_read_unlock, validate_hdr, CtrlClipboardHdr, CtrlDisplayMetrics, CtrlImeCommitHdr,
     CtrlWindowCreate, CtrlWindowResize, InputMsg, MsgHdr, PresentFrame, PresentHello, PresentMeta,
     PresentRelease, PresentTrailer, CTRL_CLIPBOARD_SET, CTRL_DISPLAY_METRICS, CTRL_IME_COMMIT,
-    CTRL_MAX_CLIP_BYTES, CTRL_WINDOW_CREATE, CTRL_WINDOW_RESIZE, INPUT_BTN_TAP, INPUT_KEY,
+    CTRL_MAX_CLIP_BYTES, CTRL_WINDOW_CREATE, CTRL_WINDOW_RESIZE, INPUT_AXIS_FIXED256,
+    INPUT_BTN_TAP, INPUT_KEY, INPUT_KEY_HAS_MODS, INPUT_KEY_MOD_SHIFT, INPUT_PTR_AXIS,
     INPUT_PTR_BUTTON, INPUT_READY, MAGIC_CTRL, MAGIC_INPUT, MAGIC_META, MAGIC_TRLR, PRESENT_ACK,
     PRESENT_FMT_RGBA8888, PRESENT_FMT_SWAPCHAIN, PRESENT_FRAME_MAGIC, PRESENT_HELLO_SWAPCHAIN,
     PRESENT_RELEASE_MAGIC, PRESENT_REL_UNUSABLE, PRESENT_SWAPCHAIN_SLOTS, PRESENT_TRAILER_BYTES,
@@ -722,9 +723,13 @@ fn main() {
     let mut verified_pixel = false;
     let mut sent_resize_and_input = false;
     let mut saw_resize = false;
+    let mut saw_keymap = false;
+    let mut saw_mods = false;
     let mut saw_key = false;
     let mut saw_btn_press = false;
     let mut saw_btn_release = false;
+    let mut saw_right_click = false;
+    let mut saw_axis = false;
 
     let mut win_token = 0u64;
     let mut win_w = 0u32;
@@ -740,9 +745,13 @@ fn main() {
         if verified_pixel
             && sent_resize_and_input
             && saw_resize
+            && saw_keymap
+            && saw_mods
             && saw_key
             && saw_btn_press
             && saw_btn_release
+            && saw_right_click
+            && saw_axis
             && sent_extended_ctrl
             && saw_x11_ime_commit
         {
@@ -1059,6 +1068,18 @@ fn main() {
             send_all(ctrl_conn, as_bytes(&rhdr));
             send_all(ctrl_conn, as_bytes(&rmsg));
 
+            let shift_down = InputMsg {
+                magic: MAGIC_INPUT,
+                version: PROTO_VERSION,
+                input_type: INPUT_KEY,
+                time_ms: 95,
+                code: 42, // KEY_LEFTSHIFT
+                value_x: 1,
+                value_y: 0,
+                flags: INPUT_KEY_HAS_MODS,
+                aux0: INPUT_KEY_MOD_SHIFT,
+                aux1: 0,
+            };
             let key_down = InputMsg {
                 magic: MAGIC_INPUT,
                 version: PROTO_VERSION,
@@ -1067,14 +1088,20 @@ fn main() {
                 code: 30, // KEY_A
                 value_x: 1,
                 value_y: 0,
-                flags: 0,
-                aux0: 0,
+                flags: INPUT_KEY_HAS_MODS,
+                aux0: INPUT_KEY_MOD_SHIFT,
                 aux1: 0,
             };
             let key_up = InputMsg {
                 time_ms: 110,
                 value_x: 0,
                 ..key_down
+            };
+            let shift_up = InputMsg {
+                time_ms: 115,
+                value_x: 0,
+                aux0: 0,
+                ..shift_down
             };
             let btn_tap = InputMsg {
                 magic: MAGIC_INPUT,
@@ -1088,9 +1115,43 @@ fn main() {
                 aux0: 0,
                 aux1: 0,
             };
+            let right_down = InputMsg {
+                magic: MAGIC_INPUT,
+                version: PROTO_VERSION,
+                input_type: INPUT_PTR_BUTTON,
+                time_ms: 125,
+                code: 0x111, // BTN_RIGHT
+                value_x: 1,
+                value_y: 0,
+                flags: 0,
+                aux0: 0,
+                aux1: 0,
+            };
+            let right_up = InputMsg {
+                time_ms: 130,
+                value_x: 0,
+                ..right_down
+            };
+            let scroll = InputMsg {
+                magic: MAGIC_INPUT,
+                version: PROTO_VERSION,
+                input_type: INPUT_PTR_AXIS,
+                time_ms: 135,
+                code: 0,
+                value_x: 0,
+                value_y: 15 * 256,
+                flags: INPUT_AXIS_FIXED256,
+                aux0: 0,
+                aux1: 1,
+            };
+            send_all(input_conn, as_bytes(&shift_down));
             send_all(input_conn, as_bytes(&key_down));
             send_all(input_conn, as_bytes(&key_up));
+            send_all(input_conn, as_bytes(&shift_up));
             send_all(input_conn, as_bytes(&btn_tap));
+            send_all(input_conn, as_bytes(&right_down));
+            send_all(input_conn, as_bytes(&right_up));
+            send_all(input_conn, as_bytes(&scroll));
             sent_resize_and_input = true;
         }
 
@@ -1181,6 +1242,14 @@ fn main() {
                 if log_buf.contains("WL_CLIENT_RESIZE w=400 h=300") {
                     saw_resize = true;
                 }
+                if log_buf.contains("WL_CLIENT_KEYMAP format=1 size=")
+                    && !log_buf.contains("WL_CLIENT_KEYMAP format=1 size=0\n")
+                {
+                    saw_keymap = true;
+                }
+                if log_buf.contains("WL_CLIENT_MODS depressed=1 locked=0") {
+                    saw_mods = true;
+                }
                 if log_buf.contains("WL_CLIENT_INPUT type=key code=30 state=1") {
                     saw_key = true;
                 }
@@ -1189,6 +1258,12 @@ fn main() {
                 }
                 if log_buf.contains("WL_CLIENT_INPUT type=ptr_button btn=272 state=0") {
                     saw_btn_release = true;
+                }
+                if log_buf.contains("WL_CLIENT_INPUT type=ptr_button btn=273 state=1") {
+                    saw_right_click = true;
+                }
+                if log_buf.contains("WL_CLIENT_INPUT type=ptr_axis axis=0 val=15") {
+                    saw_axis = true;
                 }
             }
         }
@@ -1209,12 +1284,28 @@ fn main() {
     if !saw_resize {
         fail("client never logged WL_CLIENT_RESIZE w=400 h=300");
     }
+    if !saw_keymap {
+        eprintln!("client log:\n{log_buf}");
+        fail("client never received XKB v1 keymap");
+    }
+    if !saw_mods {
+        eprintln!("client log:\n{log_buf}");
+        fail("client never logged modifier shift depressed=1");
+    }
     if !saw_key {
         fail("client never logged WL_CLIENT_INPUT type=key");
     }
     if !saw_btn_press || !saw_btn_release {
         eprintln!("client log:\n{log_buf}");
         fail("client never logged BTN_TAP press+release");
+    }
+    if !saw_right_click {
+        eprintln!("client log:\n{log_buf}");
+        fail("client never logged right-click BTN_RIGHT");
+    }
+    if !saw_axis {
+        eprintln!("client log:\n{log_buf}");
+        fail("client never logged fixed-256 vertical scroll axis");
     }
     if !sent_extended_ctrl || !saw_x11_ime_commit {
         fail("extended ctrl/IME checks did not complete");

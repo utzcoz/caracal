@@ -1,5 +1,6 @@
 mod clipboard;
 mod ime;
+mod keymap;
 mod quirks;
 mod xwayland;
 
@@ -10,14 +11,16 @@ use caracal_proto::{
     PresentMeta, PresentRelease, PresentTrailer, CTRL_CLIPBOARD_SET, CTRL_DISPLAY_METRICS,
     CTRL_IME_COMMIT, CTRL_MAX_CLIP_BYTES, CTRL_WINDOW_ACTIVATE, CTRL_WINDOW_CREATE,
     CTRL_WINDOW_DESTROY, CTRL_WINDOW_RESIZE, CTRL_WINDOW_TITLE, INPUT_AXIS_DEFER_FRAME,
-    INPUT_BTN_TAP, INPUT_KEY, INPUT_PTR_AXIS, INPUT_PTR_BUTTON, INPUT_PTR_MOTION, INPUT_READY,
-    INPUT_TOUCH_CANCEL, INPUT_TOUCH_DOWN, INPUT_TOUCH_FRAME, INPUT_TOUCH_MOTION, INPUT_TOUCH_UP,
-    MAGIC_CTRL, MAGIC_INPUT, MAGIC_META, MAGIC_TRLR, PRESENT_ACK, PRESENT_FMT_SWAPCHAIN,
-    PRESENT_FRAME_MAGIC, PRESENT_HELLO_SWAPCHAIN, PRESENT_RELEASE_MAGIC, PRESENT_REL_UNUSABLE,
-    PRESENT_SWAPCHAIN_SLOTS, PROTO_VERSION,
+    INPUT_AXIS_FIXED256, INPUT_BTN_TAP, INPUT_KEY, INPUT_KEY_HAS_MODS, INPUT_PTR_AXIS,
+    INPUT_PTR_BUTTON, INPUT_PTR_LEAVE, INPUT_PTR_MOTION, INPUT_READY, INPUT_TOUCH_CANCEL,
+    INPUT_TOUCH_DOWN, INPUT_TOUCH_FRAME, INPUT_TOUCH_MOTION, INPUT_TOUCH_UP, MAGIC_CTRL,
+    MAGIC_INPUT, MAGIC_META, MAGIC_TRLR, PRESENT_ACK, PRESENT_FMT_SWAPCHAIN, PRESENT_FRAME_MAGIC,
+    PRESENT_HELLO_SWAPCHAIN, PRESENT_RELEASE_MAGIC, PRESENT_REL_UNUSABLE, PRESENT_SWAPCHAIN_SLOTS,
+    PROTO_VERSION,
 };
 use clipboard::ClipboardState;
 use ime::ImeState;
+use keymap::{create_keymap_memfd, KeyboardModState};
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::io;
@@ -681,6 +684,8 @@ pub struct CompState {
 
     focused_win: Option<u64>,
     input_ready_sent_for_focus: bool,
+    kb_mods: KeyboardModState,
+    ptr_entered: bool,
     ptr_x: i32,
     ptr_y: i32,
 
@@ -734,14 +739,20 @@ impl CompState {
         }
     }
 
-    fn send_keymap_to(kb: &wl_keyboard::WlKeyboard) {
-        let path = c"/dev/null";
-        let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
-        if fd < 0 {
-            return;
+    fn send_keymap_to(&self, kb: &wl_keyboard::WlKeyboard) {
+        if let Some((owned, size)) = create_keymap_memfd(&self.host_dir) {
+            kb.keymap(wl_keyboard::KeymapFormat::XkbV1, owned.as_fd(), size);
+        } else {
+            let path = c"/dev/null";
+            let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+            if fd >= 0 {
+                let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+                kb.keymap(wl_keyboard::KeymapFormat::NoKeymap, owned.as_fd(), 0);
+            }
         }
-        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-        kb.keymap(wl_keyboard::KeymapFormat::NoKeymap, owned.as_fd(), 0);
+        if kb.version() >= 4 {
+            kb.repeat_info(25, 400);
+        }
     }
 
     fn find_win_id_by_token(&self, token: u64) -> Option<u64> {
@@ -914,14 +925,23 @@ impl CompState {
 
         self.focused_win = target;
         self.input_ready_sent_for_focus = false;
+        self.ptr_entered = false;
 
         if let Some(win_id) = target {
             if let Some(win) = self.windows.get(&win_id) {
                 let cid = win.client_id.clone();
                 let surf = win.surface.clone();
+                let pressed_bytes = self.kb_mods.pressed_keys_bytes();
                 for kb in &self.keyboards {
                     if kb.client_id == cid {
-                        kb.resource.enter(serial, &surf, Vec::new());
+                        kb.resource.enter(serial, &surf, pressed_bytes.clone());
+                        kb.resource.modifiers(
+                            serial,
+                            self.kb_mods.depressed,
+                            0,
+                            self.kb_mods.locked,
+                            0,
+                        );
                     }
                 }
                 for ptr in &self.pointers {
@@ -931,6 +951,7 @@ impl CompState {
                         if ptr.resource.version() >= 5 {
                             ptr.resource.frame();
                         }
+                        self.ptr_entered = true;
                     }
                 }
                 if let Some(sel) = self.clipboard.current_selection.as_ref() {
@@ -1516,21 +1537,56 @@ impl CompState {
 
         match msg.input_type {
             INPUT_KEY => {
-                let state = if msg.value_x != 0 {
+                let pressed = msg.value_x != 0;
+                let state = if pressed {
                     wl_keyboard::KeyState::Pressed
                 } else {
                     wl_keyboard::KeyState::Released
                 };
+                let host_mods = if (msg.flags & INPUT_KEY_HAS_MODS) != 0 {
+                    Some(msg.aux0)
+                } else {
+                    None
+                };
+                let mods_changed = self.kb_mods.on_key(msg.code, pressed, host_mods);
                 let serial = self.next_serial();
                 for kb in &self.keyboards {
                     if kb.client_id == cid {
                         kb.resource.key(serial, tms, msg.code, state);
                     }
                 }
+                if mods_changed {
+                    let mod_serial = self.next_serial();
+                    for kb in &self.keyboards {
+                        if kb.client_id == cid {
+                            kb.resource.modifiers(
+                                mod_serial,
+                                self.kb_mods.depressed,
+                                0,
+                                self.kb_mods.locked,
+                                0,
+                            );
+                        }
+                    }
+                }
             }
             INPUT_PTR_MOTION => {
                 self.ptr_x = msg.value_x;
                 self.ptr_y = msg.value_y;
+                if !self.ptr_entered {
+                    let enter_serial = self.next_serial();
+                    for ptr in &self.pointers {
+                        if ptr.client_id == cid {
+                            ptr.resource.enter(
+                                enter_serial,
+                                &surf,
+                                msg.value_x as f64,
+                                msg.value_y as f64,
+                            );
+                            self.ptr_entered = true;
+                        }
+                    }
+                }
                 for ptr in &self.pointers {
                     if ptr.client_id == cid {
                         ptr.resource
@@ -1541,7 +1597,35 @@ impl CompState {
                     }
                 }
             }
+            INPUT_PTR_LEAVE => {
+                if self.ptr_entered {
+                    let serial = self.next_serial();
+                    for ptr in &self.pointers {
+                        if ptr.client_id == cid {
+                            ptr.resource.leave(serial, &surf);
+                            if ptr.resource.version() >= 5 {
+                                ptr.resource.frame();
+                            }
+                        }
+                    }
+                    self.ptr_entered = false;
+                }
+            }
             INPUT_PTR_BUTTON => {
+                if !self.ptr_entered {
+                    let enter_serial = self.next_serial();
+                    for ptr in &self.pointers {
+                        if ptr.client_id == cid {
+                            ptr.resource.enter(
+                                enter_serial,
+                                &surf,
+                                self.ptr_x as f64,
+                                self.ptr_y as f64,
+                            );
+                            self.ptr_entered = true;
+                        }
+                    }
+                }
                 let is_tap = (msg.code & INPUT_BTN_TAP) != 0;
                 let btn = msg.code & !INPUT_BTN_TAP;
                 let state = if msg.value_x != 0 {
@@ -1560,21 +1644,36 @@ impl CompState {
             }
             INPUT_PTR_AXIS => {
                 let defer = (msg.flags & INPUT_AXIS_DEFER_FRAME) != 0;
+                let (dx, dy, discrete_x, discrete_y) = if (msg.flags & INPUT_AXIS_FIXED256) != 0 {
+                    (
+                        msg.value_x as f64 / 256.0,
+                        msg.value_y as f64 / 256.0,
+                        msg.aux0 as i32,
+                        msg.aux1 as i32,
+                    )
+                } else {
+                    (msg.value_x as f64, msg.value_y as f64, 0, 0)
+                };
+                let has_axis = dx != 0.0 || dy != 0.0;
                 for ptr in &self.pointers {
                     if ptr.client_id == cid {
-                        if msg.value_y != 0 {
-                            ptr.resource.axis(
-                                tms,
-                                wl_pointer::Axis::VerticalScroll,
-                                msg.value_y as f64,
-                            );
+                        if has_axis && ptr.resource.version() >= 5 {
+                            ptr.resource.axis_source(wl_pointer::AxisSource::Wheel);
                         }
-                        if msg.value_x != 0 {
-                            ptr.resource.axis(
-                                tms,
-                                wl_pointer::Axis::HorizontalScroll,
-                                msg.value_x as f64,
-                            );
+                        if dy != 0.0 {
+                            if ptr.resource.version() >= 5 && discrete_y != 0 {
+                                ptr.resource
+                                    .axis_discrete(wl_pointer::Axis::VerticalScroll, discrete_y);
+                            }
+                            ptr.resource.axis(tms, wl_pointer::Axis::VerticalScroll, dy);
+                        }
+                        if dx != 0.0 {
+                            if ptr.resource.version() >= 5 && discrete_x != 0 {
+                                ptr.resource
+                                    .axis_discrete(wl_pointer::Axis::HorizontalScroll, discrete_x);
+                            }
+                            ptr.resource
+                                .axis(tms, wl_pointer::Axis::HorizontalScroll, dx);
                         }
                         if !defer && ptr.resource.version() >= 5 {
                             ptr.resource.frame();
@@ -2249,7 +2348,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for CompState {
             }
             wl_seat::Request::GetKeyboard { id } => {
                 let kr = data_init.init(id, ());
-                Self::send_keymap_to(&kr);
+                state.send_keymap_to(&kr);
                 let focus_surf = state.focused_win.and_then(|wid| {
                     state
                         .windows
@@ -2259,7 +2358,8 @@ impl Dispatch<wl_seat::WlSeat, ()> for CompState {
                 });
                 if let Some(surf) = focus_surf {
                     let serial = state.next_serial();
-                    kr.enter(serial, &surf, Vec::new());
+                    kr.enter(serial, &surf, state.kb_mods.pressed_keys_bytes());
+                    kr.modifiers(serial, state.kb_mods.depressed, 0, state.kb_mods.locked, 0);
                 }
                 state.keyboards.push(SeatKeyboard {
                     obj_id: kr.id(),
@@ -2511,6 +2611,8 @@ fn main() {
         xwayland,
         focused_win: None,
         input_ready_sent_for_focus: false,
+        kb_mods: KeyboardModState::new(),
+        ptr_entered: false,
         ptr_x: 0,
         ptr_y: 0,
         stop: false,

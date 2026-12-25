@@ -36,7 +36,16 @@ object CaracalProto {
     const val INPUT_MSG_BYTES = 36
     const val INPUT_READY = 1
     const val INPUT_BTN_TAP = 1 shl 16
+    const val INPUT_KEY_HAS_MODS = 1 shl 0
+    const val INPUT_KEY_MOD_SHIFT = 1 shl 0
+    const val INPUT_KEY_MOD_LOCK = 1 shl 1
+    const val INPUT_KEY_MOD_CTRL = 1 shl 2
+    const val INPUT_KEY_MOD_ALT = 1 shl 3
+    const val INPUT_KEY_MOD_NUM = 1 shl 4
+    const val INPUT_KEY_MOD_SUPER = 1 shl 6
+    const val INPUT_AXIS_FIXED256 = 1 shl 0
     const val INPUT_AXIS_DEFER_FRAME = 0x80
+    const val INPUT_PTR_LEAVE = 13
 
     const val PRESENT_FMT_RGBA8888 = 1
     const val PRESENT_FMT_SWAPCHAIN = 0x100

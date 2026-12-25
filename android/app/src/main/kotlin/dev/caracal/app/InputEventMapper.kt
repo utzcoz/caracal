@@ -1,0 +1,464 @@
+package dev.caracal.app
+
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import dev.caracal.protocol.CaracalHostNative
+import dev.caracal.protocol.CaracalProto
+import kotlin.math.roundToInt
+
+internal data class PointerButtonChange(
+    val evdevButton: Int,
+    val pressed: Boolean,
+)
+
+internal data class EncodedScroll(
+    val valueXFixed256: Int,
+    val valueYFixed256: Int,
+    val discreteX: Int,
+    val discreteY: Int,
+)
+
+internal class MouseButtonTracker {
+    private var pressedMask: Int = 0
+
+    fun update(buttonState: Int): List<PointerButtonChange> {
+        val masked = buttonState and SUPPORTED_BUTTON_MASK
+        val changes = mutableListOf<PointerButtonChange>()
+        for ((androidBtn, evdevBtn) in BUTTON_MAPPINGS) {
+            val wasPressed = (pressedMask and androidBtn) != 0
+            val isPressed = (masked and androidBtn) != 0
+            if (wasPressed != isPressed) {
+                changes.add(PointerButtonChange(evdevBtn, isPressed))
+            }
+        }
+        pressedMask = masked
+        return changes
+    }
+
+    fun releaseAll(): List<PointerButtonChange> {
+        val prev = pressedMask
+        pressedMask = 0
+        if (prev == 0) return emptyList()
+        val changes = mutableListOf<PointerButtonChange>()
+        for ((androidBtn, evdevBtn) in BUTTON_MAPPINGS) {
+            if ((prev and androidBtn) != 0) {
+                changes.add(PointerButtonChange(evdevBtn, false))
+            }
+        }
+        return changes
+    }
+
+    companion object {
+        const val BTN_LEFT = 0x110
+        const val BTN_RIGHT = 0x111
+        const val BTN_MIDDLE = 0x112
+        const val BTN_SIDE = 0x113
+        const val BTN_EXTRA = 0x114
+
+        private val BUTTON_MAPPINGS: List<Pair<Int, Int>> =
+            listOf(
+                MotionEvent.BUTTON_PRIMARY to BTN_LEFT,
+                MotionEvent.BUTTON_SECONDARY to BTN_RIGHT,
+                MotionEvent.BUTTON_TERTIARY to BTN_MIDDLE,
+                MotionEvent.BUTTON_BACK to BTN_SIDE,
+                MotionEvent.BUTTON_FORWARD to BTN_EXTRA,
+            )
+
+        private val SUPPORTED_BUTTON_MASK: Int = BUTTON_MAPPINGS.fold(0) { acc, pair -> acc or pair.first }
+    }
+}
+
+internal object InputEventMapper {
+    private const val SCROLL_FIXED_SCALE = 15f * 256f
+
+    private val SYSTEM_PASSTHROUGH_KEYS: Set<Int> =
+        setOf(
+            KeyEvent.KEYCODE_VOLUME_UP,
+            KeyEvent.KEYCODE_VOLUME_DOWN,
+            KeyEvent.KEYCODE_VOLUME_MUTE,
+            KeyEvent.KEYCODE_POWER,
+            KeyEvent.KEYCODE_BRIGHTNESS_DOWN,
+            KeyEvent.KEYCODE_BRIGHTNESS_UP,
+        )
+
+    private val KEY_TO_EVDEV: Map<Int, Int> =
+        mapOf(
+            KeyEvent.KEYCODE_ESCAPE to 1,
+            KeyEvent.KEYCODE_1 to 2,
+            KeyEvent.KEYCODE_2 to 3,
+            KeyEvent.KEYCODE_3 to 4,
+            KeyEvent.KEYCODE_4 to 5,
+            KeyEvent.KEYCODE_5 to 6,
+            KeyEvent.KEYCODE_6 to 7,
+            KeyEvent.KEYCODE_7 to 8,
+            KeyEvent.KEYCODE_8 to 9,
+            KeyEvent.KEYCODE_9 to 10,
+            KeyEvent.KEYCODE_0 to 11,
+            KeyEvent.KEYCODE_MINUS to 12,
+            KeyEvent.KEYCODE_EQUALS to 13,
+            KeyEvent.KEYCODE_DEL to 14,
+            KeyEvent.KEYCODE_TAB to 15,
+            KeyEvent.KEYCODE_Q to 16,
+            KeyEvent.KEYCODE_W to 17,
+            KeyEvent.KEYCODE_E to 18,
+            KeyEvent.KEYCODE_R to 19,
+            KeyEvent.KEYCODE_T to 20,
+            KeyEvent.KEYCODE_Y to 21,
+            KeyEvent.KEYCODE_U to 22,
+            KeyEvent.KEYCODE_I to 23,
+            KeyEvent.KEYCODE_O to 24,
+            KeyEvent.KEYCODE_P to 25,
+            KeyEvent.KEYCODE_LEFT_BRACKET to 26,
+            KeyEvent.KEYCODE_RIGHT_BRACKET to 27,
+            KeyEvent.KEYCODE_ENTER to 28,
+            KeyEvent.KEYCODE_CTRL_LEFT to 29,
+            KeyEvent.KEYCODE_A to 30,
+            KeyEvent.KEYCODE_S to 31,
+            KeyEvent.KEYCODE_D to 32,
+            KeyEvent.KEYCODE_F to 33,
+            KeyEvent.KEYCODE_G to 34,
+            KeyEvent.KEYCODE_H to 35,
+            KeyEvent.KEYCODE_J to 36,
+            KeyEvent.KEYCODE_K to 37,
+            KeyEvent.KEYCODE_L to 38,
+            KeyEvent.KEYCODE_SEMICOLON to 39,
+            KeyEvent.KEYCODE_APOSTROPHE to 40,
+            KeyEvent.KEYCODE_GRAVE to 41,
+            KeyEvent.KEYCODE_SHIFT_LEFT to 42,
+            KeyEvent.KEYCODE_BACKSLASH to 43,
+            KeyEvent.KEYCODE_Z to 44,
+            KeyEvent.KEYCODE_X to 45,
+            KeyEvent.KEYCODE_C to 46,
+            KeyEvent.KEYCODE_V to 47,
+            KeyEvent.KEYCODE_B to 48,
+            KeyEvent.KEYCODE_N to 49,
+            KeyEvent.KEYCODE_M to 50,
+            KeyEvent.KEYCODE_COMMA to 51,
+            KeyEvent.KEYCODE_PERIOD to 52,
+            KeyEvent.KEYCODE_SLASH to 53,
+            KeyEvent.KEYCODE_SHIFT_RIGHT to 54,
+            KeyEvent.KEYCODE_NUMPAD_MULTIPLY to 55,
+            KeyEvent.KEYCODE_ALT_LEFT to 56,
+            KeyEvent.KEYCODE_SPACE to 57,
+            KeyEvent.KEYCODE_CAPS_LOCK to 58,
+            KeyEvent.KEYCODE_F1 to 59,
+            KeyEvent.KEYCODE_F2 to 60,
+            KeyEvent.KEYCODE_F3 to 61,
+            KeyEvent.KEYCODE_F4 to 62,
+            KeyEvent.KEYCODE_F5 to 63,
+            KeyEvent.KEYCODE_F6 to 64,
+            KeyEvent.KEYCODE_F7 to 65,
+            KeyEvent.KEYCODE_F8 to 66,
+            KeyEvent.KEYCODE_F9 to 67,
+            KeyEvent.KEYCODE_F10 to 68,
+            KeyEvent.KEYCODE_NUM_LOCK to 69,
+            KeyEvent.KEYCODE_SCROLL_LOCK to 70,
+            KeyEvent.KEYCODE_NUMPAD_7 to 71,
+            KeyEvent.KEYCODE_NUMPAD_8 to 72,
+            KeyEvent.KEYCODE_NUMPAD_9 to 73,
+            KeyEvent.KEYCODE_NUMPAD_SUBTRACT to 74,
+            KeyEvent.KEYCODE_NUMPAD_4 to 75,
+            KeyEvent.KEYCODE_NUMPAD_5 to 76,
+            KeyEvent.KEYCODE_NUMPAD_6 to 77,
+            KeyEvent.KEYCODE_NUMPAD_ADD to 78,
+            KeyEvent.KEYCODE_NUMPAD_1 to 79,
+            KeyEvent.KEYCODE_NUMPAD_2 to 80,
+            KeyEvent.KEYCODE_NUMPAD_3 to 81,
+            KeyEvent.KEYCODE_NUMPAD_0 to 82,
+            KeyEvent.KEYCODE_NUMPAD_DOT to 83,
+            KeyEvent.KEYCODE_F11 to 87,
+            KeyEvent.KEYCODE_F12 to 88,
+            KeyEvent.KEYCODE_NUMPAD_ENTER to 96,
+            KeyEvent.KEYCODE_CTRL_RIGHT to 97,
+            KeyEvent.KEYCODE_NUMPAD_DIVIDE to 98,
+            KeyEvent.KEYCODE_SYSRQ to 99,
+            KeyEvent.KEYCODE_ALT_RIGHT to 100,
+            KeyEvent.KEYCODE_MOVE_HOME to 102,
+            KeyEvent.KEYCODE_DPAD_UP to 103,
+            KeyEvent.KEYCODE_PAGE_UP to 104,
+            KeyEvent.KEYCODE_DPAD_LEFT to 105,
+            KeyEvent.KEYCODE_DPAD_RIGHT to 106,
+            KeyEvent.KEYCODE_MOVE_END to 107,
+            KeyEvent.KEYCODE_DPAD_DOWN to 108,
+            KeyEvent.KEYCODE_PAGE_DOWN to 109,
+            KeyEvent.KEYCODE_INSERT to 110,
+            KeyEvent.KEYCODE_FORWARD_DEL to 111,
+            KeyEvent.KEYCODE_NUMPAD_EQUALS to 117,
+            KeyEvent.KEYCODE_BREAK to 119,
+            KeyEvent.KEYCODE_NUMPAD_COMMA to 121,
+            KeyEvent.KEYCODE_META_LEFT to 125,
+            KeyEvent.KEYCODE_META_RIGHT to 126,
+            KeyEvent.KEYCODE_MENU to 139,
+        )
+
+    fun androidKeyToEvdev(keyCode: Int): Int = KEY_TO_EVDEV[keyCode] ?: 0
+
+    fun isSystemPassThroughKey(keyCode: Int): Boolean = keyCode in SYSTEM_PASSTHROUGH_KEYS
+
+    fun androidMetaStateToXkbMods(metaState: Int): Int {
+        var mods = 0
+        if ((metaState and KeyEvent.META_SHIFT_ON) != 0) mods = mods or CaracalProto.INPUT_KEY_MOD_SHIFT
+        if ((metaState and KeyEvent.META_CAPS_LOCK_ON) != 0) mods = mods or CaracalProto.INPUT_KEY_MOD_LOCK
+        if ((metaState and KeyEvent.META_CTRL_ON) != 0) mods = mods or CaracalProto.INPUT_KEY_MOD_CTRL
+        if ((metaState and KeyEvent.META_ALT_ON) != 0) mods = mods or CaracalProto.INPUT_KEY_MOD_ALT
+        if ((metaState and KeyEvent.META_NUM_LOCK_ON) != 0) mods = mods or CaracalProto.INPUT_KEY_MOD_NUM
+        if ((metaState and KeyEvent.META_META_ON) != 0) mods = mods or CaracalProto.INPUT_KEY_MOD_SUPER
+        return mods
+    }
+
+    fun encodeScrollAxes(vScroll: Float, hScroll: Float): EncodedScroll? {
+        if (vScroll == 0f && hScroll == 0f) return null
+        val vx = (hScroll * SCROLL_FIXED_SCALE).roundToInt()
+        val vy = (-vScroll * SCROLL_FIXED_SCALE).roundToInt()
+        val dx = discreteStep(hScroll)
+        val dy = discreteStep(-vScroll)
+        return EncodedScroll(vx, vy, dx, dy)
+    }
+
+    fun scaleToSurface(
+        x: Float,
+        y: Float,
+        viewW: Int,
+        viewH: Int,
+        surfW: Int,
+        surfH: Int,
+    ): Pair<Int, Int> {
+        val targetW = if (surfW > 0) surfW else viewW
+        val targetH = if (surfH > 0) surfH else viewH
+        val sx =
+            if (viewW > 0 && targetW > 0) {
+                (x * targetW.toFloat() / viewW.toFloat()).roundToInt().coerceIn(0, targetW - 1)
+            } else {
+                x.roundToInt().coerceAtLeast(0)
+            }
+        val sy =
+            if (viewH > 0 && targetH > 0) {
+                (y * targetH.toFloat() / viewH.toFloat()).roundToInt().coerceIn(0, targetH - 1)
+            } else {
+                y.roundToInt().coerceAtLeast(0)
+            }
+        return sx to sy
+    }
+
+    fun dispatchKeyEvent(event: KeyEvent, pressed: Boolean): Boolean {
+        val evdev = androidKeyToEvdev(event.keyCode)
+        if (evdev == 0) return false
+        if (!(pressed && event.repeatCount > 0)) {
+            val mods = androidMetaStateToXkbMods(event.metaState)
+            CaracalHostNative.nativeSendInput(
+                CaracalWindowActivity.INPUT_KEY,
+                evdev,
+                if (pressed) 1 else 0,
+                0,
+                CaracalProto.INPUT_KEY_HAS_MODS,
+                mods,
+                0,
+            )
+        }
+        return true
+    }
+
+    fun isMouseEvent(event: MotionEvent): Boolean {
+        val tool = if (event.pointerCount > 0) event.getToolType(0) else MotionEvent.TOOL_TYPE_UNKNOWN
+        return tool == MotionEvent.TOOL_TYPE_MOUSE ||
+            event.isFromSource(InputDevice.SOURCE_MOUSE) ||
+            event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)
+    }
+
+    private fun discreteStep(value: Float): Int =
+        when {
+            value == 0f -> 0
+            value.roundToInt() != 0 -> value.roundToInt()
+            value > 0f -> 1
+            else -> -1
+        }
+}
+
+internal class CaracalInputDispatcher(
+    private val windowToken: Long,
+    private val viewSizeProvider: () -> Pair<Int, Int>,
+) : CaracalSurfaceView.InputListener {
+    private var surfaceWidth: Int = 0
+    private var surfaceHeight: Int = 0
+    private val mouseButtons = MouseButtonTracker()
+
+    fun setSurfaceSize(width: Int, height: Int) {
+        surfaceWidth = width
+        surfaceHeight = height
+    }
+
+    fun activateWindow() {
+        if (windowToken != 0L) {
+            CaracalHostNative.nativeSendActivate(windowToken)
+        }
+    }
+
+    fun releaseHeldMouseButtons() {
+        for (change in mouseButtons.releaseAll()) {
+            CaracalHostNative.nativeSendInput(
+                CaracalWindowActivity.INPUT_PTR_BUTTON,
+                change.evdevButton,
+                0,
+                0,
+                0,
+                0,
+                0,
+            )
+        }
+    }
+
+    fun forwardKeyMultiple(event: KeyEvent): Boolean {
+        val chars = event.characters
+        if (chars.isNullOrEmpty()) return false
+        CaracalHostNative.nativeSendImeCommit(chars)
+        return true
+    }
+
+    override fun onSurfaceKeyEvent(event: KeyEvent): Boolean {
+        if (InputEventMapper.isSystemPassThroughKey(event.keyCode)) return false
+        return when (event.action) {
+            KeyEvent.ACTION_DOWN -> InputEventMapper.dispatchKeyEvent(event, pressed = true)
+            KeyEvent.ACTION_UP -> InputEventMapper.dispatchKeyEvent(event, pressed = false)
+            KeyEvent.ACTION_MULTIPLE -> forwardKeyMultiple(event)
+            else -> false
+        }
+    }
+
+    override fun onSurfaceTouchEvent(event: MotionEvent): Boolean =
+        if (InputEventMapper.isMouseEvent(event)) handleMouseEvent(event) else handleTouchEvent(event)
+
+    override fun onSurfaceGenericMotionEvent(event: MotionEvent): Boolean {
+        val (sx, sy) = mapEventCoords(event)
+        return when (event.actionMasked) {
+            MotionEvent.ACTION_HOVER_ENTER,
+            MotionEvent.ACTION_HOVER_MOVE,
+            MotionEvent.ACTION_BUTTON_PRESS,
+            MotionEvent.ACTION_BUTTON_RELEASE -> {
+                activateWindow()
+                CaracalHostNative.nativeSendInput(CaracalWindowActivity.INPUT_PTR_MOTION, 0, sx, sy, 0, 0, 0)
+                syncMouseButtons(event.buttonState)
+                true
+            }
+            MotionEvent.ACTION_HOVER_EXIT -> {
+                CaracalHostNative.nativeSendInput(CaracalProto.INPUT_PTR_LEAVE, 0, 0, 0, 0, 0, 0)
+                true
+            }
+            MotionEvent.ACTION_SCROLL -> {
+                CaracalHostNative.nativeSendInput(CaracalWindowActivity.INPUT_PTR_MOTION, 0, sx, sy, 0, 0, 0)
+                val encoded =
+                    InputEventMapper.encodeScrollAxes(
+                        event.getAxisValue(MotionEvent.AXIS_VSCROLL),
+                        event.getAxisValue(MotionEvent.AXIS_HSCROLL),
+                    )
+                if (encoded != null) {
+                    CaracalHostNative.nativeSendInput(
+                        CaracalWindowActivity.INPUT_PTR_AXIS,
+                        0,
+                        encoded.valueXFixed256,
+                        encoded.valueYFixed256,
+                        CaracalProto.INPUT_AXIS_FIXED256,
+                        encoded.discreteX,
+                        encoded.discreteY,
+                    )
+                }
+                true
+            }
+            else -> false
+        }
+    }
+
+    private fun handleMouseEvent(event: MotionEvent): Boolean {
+        val (sx, sy) = mapEventCoords(event)
+        return when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN,
+            MotionEvent.ACTION_BUTTON_PRESS -> {
+                activateWindow()
+                CaracalHostNative.nativeSendInput(CaracalWindowActivity.INPUT_PTR_MOTION, 0, sx, sy, 0, 0, 0)
+                syncMouseButtons(event.buttonState)
+                true
+            }
+            MotionEvent.ACTION_MOVE,
+            MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_BUTTON_RELEASE -> {
+                CaracalHostNative.nativeSendInput(CaracalWindowActivity.INPUT_PTR_MOTION, 0, sx, sy, 0, 0, 0)
+                syncMouseButtons(event.buttonState)
+                true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                releaseHeldMouseButtons()
+                true
+            }
+            else -> false
+        }
+    }
+
+    private fun handleTouchEvent(event: MotionEvent): Boolean {
+        val (sx, sy) = mapEventCoords(event)
+        val isTouch = (event.source and InputDevice.SOURCE_TOUCHSCREEN) != 0
+        val tapFlag = if (isTouch) CaracalProto.INPUT_BTN_TAP else 0
+        return when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN,
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                activateWindow()
+                CaracalHostNative.nativeSendInput(CaracalWindowActivity.INPUT_PTR_MOTION, 0, sx, sy, 0, 0, 0)
+                CaracalHostNative.nativeSendInput(
+                    CaracalWindowActivity.INPUT_PTR_BUTTON,
+                    MouseButtonTracker.BTN_LEFT,
+                    1,
+                    0,
+                    tapFlag,
+                    0,
+                    0,
+                )
+                true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                CaracalHostNative.nativeSendInput(CaracalWindowActivity.INPUT_PTR_MOTION, 0, sx, sy, 0, 0, 0)
+                true
+            }
+            MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_POINTER_UP,
+            MotionEvent.ACTION_CANCEL -> {
+                CaracalHostNative.nativeSendInput(CaracalWindowActivity.INPUT_PTR_MOTION, 0, sx, sy, 0, 0, 0)
+                CaracalHostNative.nativeSendInput(
+                    CaracalWindowActivity.INPUT_PTR_BUTTON,
+                    MouseButtonTracker.BTN_LEFT,
+                    0,
+                    0,
+                    tapFlag,
+                    0,
+                    0,
+                )
+                true
+            }
+            else -> false
+        }
+    }
+
+    private fun syncMouseButtons(buttonState: Int) {
+        for (change in mouseButtons.update(buttonState)) {
+            CaracalHostNative.nativeSendInput(
+                CaracalWindowActivity.INPUT_PTR_BUTTON,
+                change.evdevButton,
+                if (change.pressed) 1 else 0,
+                0,
+                0,
+                0,
+                0,
+            )
+        }
+    }
+
+    private fun mapEventCoords(event: MotionEvent): Pair<Int, Int> {
+        val (viewW, viewH) = viewSizeProvider()
+        return InputEventMapper.scaleToSurface(
+            event.x,
+            event.y,
+            viewW,
+            viewH,
+            surfaceWidth,
+            surfaceHeight,
+        )
+    }
+}

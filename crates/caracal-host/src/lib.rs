@@ -11,10 +11,10 @@ use std::sync::Mutex;
 
 use broker::{
     broker_get_present_mode, broker_get_window_count, broker_get_window_stats,
-    broker_is_ctrl_connected, broker_send_clipboard, broker_send_display_metrics,
-    broker_send_ime_commit, broker_send_input, broker_send_resize, broker_set_window_surface,
-    broker_start, broker_stop, ANativeWindow_fromSurface, ANativeWindow_release, BrokerCallbacks,
-    CTRL_MAX_MIME_BYTES,
+    broker_is_ctrl_connected, broker_send_activate, broker_send_clipboard,
+    broker_send_display_metrics, broker_send_ime_commit, broker_send_input, broker_send_resize,
+    broker_set_window_surface, broker_start, broker_stop, ANativeWindow_fromSurface,
+    ANativeWindow_release, BrokerCallbacks, CTRL_MAX_MIME_BYTES,
 };
 use caracal_proto::{CtrlDisplayMetrics, CTRL_MAX_CLIP_BYTES};
 
@@ -1006,6 +1006,15 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeSendR
         height as u32,
         scale_fixed16 as u32,
     )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeSendActivate(
+    _env: *mut JNIEnv,
+    _clazz: JClass,
+    token: JLong,
+) -> JInt {
+    broker_send_activate(token as u64)
 }
 
 #[no_mangle]

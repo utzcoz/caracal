@@ -92,7 +92,7 @@ fn fuzz_one(data: &[u8]) {
             if let Some(inp) = from_bytes_copy::<InputMsg>(body) {
                 let ok = inp.magic == MAGIC_INPUT
                     && inp.version == PROTO_VERSION
-                    && (INPUT_KEY..=INPUT_PINCH_END).contains(&inp.input_type);
+                    && (INPUT_KEY..=INPUT_PTR_LEAVE).contains(&inp.input_type);
                 black_box(ok);
             }
         }
