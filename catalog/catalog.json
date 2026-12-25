@@ -1,6 +1,6 @@
 {
-  "version": 1,
-  "updatedAt": "2026-12-25T00:00:00Z",
+  "version": 2,
+  "updatedAt": "2026-12-25T15:25:00Z",
   "apps": [
     {
       "id": "foot",
@@ -9,7 +9,18 @@
       "packages": ["foot", "foot-terminfo"],
       "exec": "foot",
       "quirkProfile": "wayland-native",
-      "categories": ["System", "TerminalEmulator"]
+      "categories": ["System", "TerminalEmulator"],
+      "architectures": ["arm64", "x86_64"]
+    },
+    {
+      "id": "mousepad",
+      "name": "Mousepad",
+      "summary": "Simple and responsive GTK text editor for quick note-taking and config edits.",
+      "packages": ["mousepad"],
+      "exec": "mousepad",
+      "quirkProfile": "gtk-wayland",
+      "categories": ["Development", "TextEditor"],
+      "architectures": ["arm64", "x86_64"]
     },
     {
       "id": "chromium",
@@ -18,7 +29,8 @@
       "packages": ["chromium"],
       "exec": "chromium --ozone-platform=wayland --no-sandbox",
       "quirkProfile": "chromium-ozone",
-      "categories": ["Network", "WebBrowser"]
+      "categories": ["Network", "WebBrowser"],
+      "architectures": ["arm64", "x86_64"]
     },
     {
       "id": "vscode",
@@ -27,7 +39,16 @@
       "packages": ["code"],
       "exec": "code --ozone-platform=wayland --no-sandbox",
       "quirkProfile": "electron-ozone",
-      "categories": ["Development", "IDE"]
+      "categories": ["Development", "IDE"],
+      "architectures": ["arm64", "x86_64"],
+      "archOverrides": {
+        "arm64": {
+          "debUrl": "https://code.visualstudio.com/sha/download?build=stable&os=linux-deb-arm64"
+        },
+        "x86_64": {
+          "debUrl": "https://code.visualstudio.com/sha/download?build=stable&os=linux-deb-x64"
+        }
+      }
     },
     {
       "id": "libreoffice",
@@ -36,7 +57,8 @@
       "packages": ["libreoffice", "libreoffice-gtk3"],
       "exec": "libreoffice",
       "quirkProfile": "gtk-wayland",
-      "categories": ["Office"]
+      "categories": ["Office"],
+      "architectures": ["arm64", "x86_64"]
     },
     {
       "id": "gimp",
@@ -45,7 +67,8 @@
       "packages": ["gimp"],
       "exec": "gimp",
       "quirkProfile": "gtk-xwayland",
-      "categories": ["Graphics", "RasterGraphics"]
+      "categories": ["Graphics", "RasterGraphics"],
+      "architectures": ["arm64", "x86_64"]
     },
     {
       "id": "blender",
@@ -54,7 +77,8 @@
       "packages": ["blender"],
       "exec": "blender",
       "quirkProfile": "gl-wayland",
-      "categories": ["Graphics", "3DGraphics"]
+      "categories": ["Graphics", "3DGraphics"],
+      "architectures": ["arm64", "x86_64"]
     },
     {
       "id": "vlc",
@@ -63,7 +87,8 @@
       "packages": ["vlc"],
       "exec": "vlc",
       "quirkProfile": "qt-wayland",
-      "categories": ["AudioVideo", "Player"]
+      "categories": ["AudioVideo", "Player"],
+      "architectures": ["arm64", "x86_64"]
     },
     {
       "id": "firefox-esr",
@@ -72,7 +97,28 @@
       "packages": ["firefox-esr"],
       "exec": "firefox-esr",
       "quirkProfile": "gecko-wayland",
-      "categories": ["Network", "WebBrowser"]
+      "categories": ["Network", "WebBrowser"],
+      "architectures": ["arm64", "x86_64"]
+    },
+    {
+      "id": "box64",
+      "name": "Box64",
+      "summary": "Userspace x86_64 Linux binary emulator optimized for ARM64 hosts.",
+      "packages": ["box64"],
+      "exec": "box64 --version",
+      "quirkProfile": "wayland-native",
+      "categories": ["System", "Emulator"],
+      "architectures": ["arm64"]
+    },
+    {
+      "id": "wine",
+      "name": "Wine",
+      "summary": "Compatibility layer for running Windows desktop applications on x86_64 Linux.",
+      "packages": ["wine"],
+      "exec": "winecfg",
+      "quirkProfile": "x11-xwayland",
+      "categories": ["System", "Emulator"],
+      "architectures": ["x86_64"]
     }
   ]
 }

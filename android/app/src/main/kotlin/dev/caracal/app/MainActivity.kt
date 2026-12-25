@@ -2,6 +2,7 @@ package dev.caracal.app
 
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
@@ -60,6 +61,10 @@ class MainActivity : Activity() {
                 text = "Caracal (${BuildConfig.FLAVOR})"
                 textSize = TITLE_TEXT_SIZE_SP
             }
+        val storeBtn =
+            actionButton("Open App Store") {
+                startActivity(Intent(this@MainActivity, AppStoreActivity::class.java))
+            }
         val showcaseBtn =
             actionButton("Run Full Core Showcase") {
                 executor.execute { FullShowcaseRunner(this@MainActivity, backend, ::appendLog, ::runInPty).run() }
@@ -96,6 +101,7 @@ class MainActivity : Activity() {
 
         root.addView(title)
         buildPhantomBanner()?.let { root.addView(it) }
+        root.addView(storeBtn)
         root.addView(showcaseBtn)
         root.addView(buildActionRow())
         root.addView(compositorBtn)

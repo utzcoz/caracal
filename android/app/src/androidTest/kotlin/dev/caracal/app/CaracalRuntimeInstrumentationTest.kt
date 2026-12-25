@@ -209,6 +209,39 @@ class CaracalRuntimeInstrumentationTest {
         assertTrue(status.summary.isNotBlank())
     }
 
+    @Test
+    fun appStoreFiltersCatalogByHostArchitectureAndReadsInstalledDebs() {
+        val hostArch = HostArchitecture.detect()
+        val expectedFromAbi =
+            if (android.os.Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a") {
+                HostArchitecture.ARM64
+            } else {
+                HostArchitecture.X86_64
+            }
+        assertEquals(expectedFromAbi, hostArch)
+
+        val catalog = CatalogManager.loadVerifiedCatalog(context)
+        val compatible = catalog.compatibleApps(hostArch)
+        assertTrue(compatible.any { it.id == "foot" })
+        val vscode = compatible.first { it.id == "vscode" }
+        val resolvedVscode = vscode.resolveFor(hostArch)
+        if (hostArch == HostArchitecture.ARM64) {
+            assertTrue(resolvedVscode.debUrl.orEmpty().contains("linux-deb-arm64"))
+            assertTrue(compatible.any { it.id == "box64" })
+            assertFalse(compatible.any { it.id == "wine" })
+        } else {
+            assertTrue(resolvedVscode.debUrl.orEmpty().contains("linux-deb-x64"))
+            assertTrue(compatible.any { it.id == "wine" })
+            assertFalse(compatible.any { it.id == "box64" })
+        }
+
+        val rootfs = File(context.filesDir, "rootfs")
+        if (File(rootfs, "var/lib/dpkg/status").isFile) {
+            val installed = AppStoreManager.detectInstalledPackages(rootfs, hostArch)
+            assertTrue("Expected dpkg in installed packages for ${hostArch.debianArch}", "dpkg" in installed)
+        }
+    }
+
     private fun readPtyOutput(session: dev.caracal.protocol.PtySession): String {
         val sb = StringBuilder()
         val buf = ByteArray(4096)

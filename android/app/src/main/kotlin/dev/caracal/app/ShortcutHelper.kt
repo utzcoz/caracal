@@ -28,7 +28,7 @@ object ShortcutHelper {
                 ShortcutInfo.Builder(context, shortcutId)
                     .setShortLabel(label)
                     .setLongLabel(label)
-                    .setIcon(Icon.createWithResource(context, android.R.drawable.sym_def_app_icon))
+                    .setIcon(Icon.createWithResource(context, R.mipmap.ic_launcher))
                     .setIntent(safeIntent)
                     .build()
             manager.requestPinShortcut(info, null)

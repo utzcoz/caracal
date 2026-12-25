@@ -105,6 +105,13 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".AppStoreActivity"
+            android:exported="false"
+            android:label="Caracal App Store"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|uiMode" />
+
         <service
             android:name=".ScreencastService"
             android:exported="false"

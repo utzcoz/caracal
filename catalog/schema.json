@@ -24,10 +24,37 @@
     }
   },
   "$defs": {
+    "archName": {
+      "type": "string",
+      "enum": ["arm64", "x86_64"]
+    },
+    "archOverride": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "packages": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "exec": {
+          "type": "string",
+          "minLength": 1
+        },
+        "debUrl": {
+          "type": "string",
+          "format": "uri",
+          "minLength": 1
+        }
+      }
+    },
     "app": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "name", "summary", "packages", "exec", "quirkProfile", "categories"],
+      "required": ["id", "name", "summary", "packages", "exec", "quirkProfile", "categories", "architectures"],
       "properties": {
         "id": {
           "type": "string",
@@ -63,6 +90,25 @@
           "items": {
             "type": "string",
             "minLength": 1
+          }
+        },
+        "architectures": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/archName"
+          }
+        },
+        "archOverrides": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "arm64": {
+              "$ref": "#/$defs/archOverride"
+            },
+            "x86_64": {
+              "$ref": "#/$defs/archOverride"
+            }
           }
         }
       }

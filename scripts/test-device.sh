@@ -89,8 +89,9 @@ if grep -qE "FAILURES!!!|Process crashed|INSTRUMENTATION_ABORTED" <<<"${INSTR_OU
   echo "error: instrumentation suite reported failures" >&2
   exit 1
 fi
-if ! grep -q "OK (16 tests)" <<<"${INSTR_OUT}"; then
-  echo "error: expected 'OK (16 tests)' from instrumentation suite" >&2
+TEST_COUNT="$(echo "${INSTR_OUT}" | sed -n 's/.*OK (\([0-9][0-9]*\) tests).*/\1/p' | tail -n 1)"
+if [[ -z "${TEST_COUNT}" ]] || [[ "${TEST_COUNT}" -lt 17 ]]; then
+  echo "error: expected 'OK (<count> tests)' with count >= 17 from instrumentation suite" >&2
   exit 1
 fi
 
