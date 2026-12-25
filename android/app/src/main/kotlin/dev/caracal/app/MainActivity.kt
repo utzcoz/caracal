@@ -3,6 +3,7 @@ package dev.caracal.app
 import android.content.Intent
 import android.os.Bundle
 import android.util.Log
+import android.view.Display
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -184,12 +185,18 @@ class MainActivity : ComponentActivity() {
                     }
                 },
                 onLaunch = { app ->
+                    val starterDisplayId = display?.displayId ?: Display.DEFAULT_DISPLAY
                     runStoreOp(
                         label = "Launching ${app.name}\u2026",
                         appId = app.id,
                         buttonLabel = "Opening\u2026",
                     ) { log ->
-                        storeManager.launchApp(app, hostArch, log)
+                        storeManager.launchApp(
+                            app = app,
+                            hostArch = hostArch,
+                            onOutput = log,
+                            launchDisplayId = starterDisplayId,
+                        )
                     }
                 },
                 onPin = { app ->

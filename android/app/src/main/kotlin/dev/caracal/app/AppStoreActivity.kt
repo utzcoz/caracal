@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.Log
+import android.view.Display
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -135,7 +136,7 @@ class AppStoreActivity : Activity() {
             appendLog("Shortcut app '$targetId' is unavailable on ${hostArch.displayLabel}")
             return
         }
-        runAppOperation(app, storeManager::launchApp)
+        runAppOperation(app) { a, arch, log -> launchOnStarterDisplay(a, arch, log) }
     }
 
     private fun renderCategories() {
@@ -169,7 +170,9 @@ class AppStoreActivity : Activity() {
             AppStoreViews.CardCallbacks(
                 onInstall = { runAppOperation(it, storeManager::installApp) },
                 onUninstall = { runAppOperation(it, storeManager::uninstallApp) },
-                onLaunch = { runAppOperation(it, storeManager::launchApp) },
+                onLaunch = {
+                    runAppOperation(it) { app, arch, log -> launchOnStarterDisplay(app, arch, log) }
+                },
                 onPin = ::pinShortcut,
             )
         for (app in filtered) {
@@ -197,6 +200,18 @@ class AppStoreActivity : Activity() {
             }
         }
     }
+
+    private fun launchOnStarterDisplay(
+        app: CatalogManager.CatalogApp,
+        hostArch: HostArchitecture,
+        log: (String) -> Unit,
+    ): StoreOpResult =
+        storeManager.launchApp(
+            app = app,
+            hostArch = hostArch,
+            onOutput = log,
+            launchDisplayId = display?.displayId ?: Display.DEFAULT_DISPLAY,
+        )
 
     private fun pinShortcut(app: CatalogManager.CatalogApp) {
         val launchIntent = AppStoreManager.buildShortcutLaunchIntent(this, app.id)

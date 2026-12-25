@@ -9,6 +9,19 @@ import android.util.Log
 import android.view.Display
 import dev.caracal.protocol.CaracalHostNative
 
+internal object DisplayScalePolicy {
+    const val SCALE_1X_FIXED16 = 65_536
+    private const val HIDPI_THRESHOLD = 1.75f
+    private const val SCALE_HIDPI = 2
+
+    fun computeScaleFactor(density: Float): Int = if (density >= HIDPI_THRESHOLD) SCALE_HIDPI else 1
+
+    fun logicalDimension(physicalPx: Int, scaleFactor: Int): Int =
+        if (physicalPx <= 0) 0 else (physicalPx / scaleFactor.coerceAtLeast(1)).coerceAtLeast(1)
+
+    fun scaleFixed16(scaleFactor: Int): Int = scaleFactor.coerceAtLeast(1) * SCALE_1X_FIXED16
+}
+
 internal class DesktopBridgeSync(
     private val context: Context,
     private val mainHandler: Handler,
@@ -42,7 +55,7 @@ internal class DesktopBridgeSync(
         try {
             displayManager?.registerDisplayListener(displayListener, mainHandler)
             clipboardManager?.addPrimaryClipChangedListener(clipListener)
-            pushDisplayMetrics(Display.DEFAULT_DISPLAY)
+            pushDisplayMetrics(CaracalHostService.activeTargetDisplayId ?: Display.DEFAULT_DISPLAY)
         } catch (e: SecurityException) {
             Log.w(TAG, "DesktopBridgeSync start security error: ${e.message}")
         } catch (e: IllegalStateException) {
@@ -79,11 +92,12 @@ internal class DesktopBridgeSync(
         }
     }
 
-    private fun pushDisplayMetrics(displayId: Int) {
+    internal fun pushDisplayMetrics(displayId: Int) {
         val display = displayManager?.getDisplay(displayId) ?: return
         val mode = display.mode
         val metrics = context.createDisplayContext(display).resources.displayMetrics
-        val scaleFixed16 = (metrics.density * SCALE_1X_FIXED16).toInt()
+        val scaleFactor = DisplayScalePolicy.computeScaleFactor(metrics.density)
+        val scaleFixed16 = DisplayScalePolicy.scaleFixed16(scaleFactor)
         val refreshMhz = (mode.refreshRate * MHZ_PER_HZ).toInt()
         try {
             CaracalHostNative.nativeSendDisplayMetrics(
@@ -142,7 +156,6 @@ internal class DesktopBridgeSync(
         private const val CLIP_LABEL = "Caracal"
         private const val MIME_TEXT_PLAIN_PREFIX = "text/plain"
         private const val MIME_TEXT_PLAIN_UTF8 = "text/plain;charset=utf-8"
-        private const val SCALE_1X_FIXED16 = 65_536f
         private const val MHZ_PER_HZ = 1_000f
     }
 }

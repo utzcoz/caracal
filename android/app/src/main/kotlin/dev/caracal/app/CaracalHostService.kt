@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
+import android.view.Display
 import dev.caracal.protocol.CaracalHostNative
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -61,6 +62,7 @@ class CaracalHostService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         desktopBridgeSync = DesktopBridgeSync(applicationContext, mainHandler)
         ensureNotificationChannel()
     }
@@ -89,8 +91,15 @@ class CaracalHostService : Service() {
         return START_STICKY
     }
 
+    internal fun requestDisplayMetricsSync(displayId: Int) {
+        if (::desktopBridgeSync.isInitialized) {
+            mainHandler.post { desktopBridgeSync.pushDisplayMetrics(displayId) }
+        }
+    }
+
     override fun onDestroy() {
         Log.i(TAG, "CaracalHostService stopping broker")
+        activeInstance = null
         if (::desktopBridgeSync.isInitialized) {
             desktopBridgeSync.stop()
         }
@@ -113,11 +122,15 @@ class CaracalHostService : Service() {
                     putExtra(CaracalWindowActivity.EXTRA_WINDOW_HEIGHT, height)
                     putExtra(CaracalWindowActivity.EXTRA_WINDOW_TITLE, title)
                 }
-            val displayId = targetDisplayId
-            if (displayId != null) {
-                val options = ActivityOptions.makeBasic().setLaunchDisplayId(displayId).toBundle()
+            val displayId = resolveLaunchDisplayId(activeTargetDisplayId)
+            val options = ActivityOptions.makeBasic().setLaunchDisplayId(displayId).toBundle()
+            try {
                 startActivity(launch, options)
-            } else {
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Launch on display $displayId denied (${e.message}); retrying default")
+                startActivity(launch)
+            } catch (e: IllegalStateException) {
+                Log.w(TAG, "Launch on display $displayId failed (${e.message}); retrying default")
                 startActivity(launch)
             }
         } catch (e: ActivityNotFoundException) {
@@ -158,14 +171,15 @@ class CaracalHostService : Service() {
         private const val NOTIFICATION_ID = 1001
         private const val EALREADY_RC = -114
 
-        @Volatile private var targetDisplayId: Int? = null
+        @Volatile internal var activeTargetDisplayId: Int? = null
         @Volatile private var autoLaunchWindowActivity = true
+        @Volatile internal var activeInstance: CaracalHostService? = null
         private val brokerStarted = AtomicBoolean(false)
         private val activeWindowsMap = ConcurrentHashMap<Long, WindowInfo>()
         private val destroyListeners = ConcurrentHashMap<Long, () -> Unit>()
 
         fun setTargetDisplayId(displayId: Int?) {
-            targetDisplayId = displayId
+            activeTargetDisplayId = displayId
         }
 
         fun setAutoLaunchWindowActivity(enabled: Boolean) {
@@ -199,4 +213,12 @@ class CaracalHostService : Service() {
             destroyListeners.remove(token)
         }
     }
+}
+
+internal fun resolveLaunchDisplayId(
+    explicitDisplayId: Int? = CaracalHostService.activeTargetDisplayId,
+): Int = explicitDisplayId ?: Display.DEFAULT_DISPLAY
+
+internal fun syncHostDisplayMetrics(displayId: Int = resolveLaunchDisplayId()) {
+    CaracalHostService.activeInstance?.requestDisplayMetricsSync(displayId)
 }

@@ -92,15 +92,22 @@ class AppStoreManager(
         app: CatalogManager.CatalogApp,
         hostArch: HostArchitecture = HostArchitecture.detect(),
         onOutput: (String) -> Unit = {},
+        launchDisplayId: Int? = null,
     ): StoreOpResult {
         val guard = StoreRuntime.preflightFailure(isRootfsReady(), app, hostArch)
         val sessionDir = CaracalHostService.sessionDir(appContext).apply { mkdirs() }
         val xdgDir = CaracalHostService.xdgDir(appContext).apply { mkdirs() }
+        if (launchDisplayId != null) {
+            CaracalHostService.setTargetDisplayId(launchDisplayId)
+        }
         return when {
             guard != null -> guard
             !StoreRuntime.ensureBrokerAndCompositor(env, sessionDir, xdgDir, onOutput) ->
                 StoreOpResult(success = false, exitCode = -1, message = "Compositor failed to connect")
-            else -> StoreRuntime.launchDesktopApp(env, xdgDir, app, hostArch, onOutput)
+            else -> {
+                syncHostDisplayMetrics(resolveLaunchDisplayId(launchDisplayId))
+                StoreRuntime.launchDesktopApp(env, xdgDir, app, hostArch, onOutput)
+            }
         }
     }
 
