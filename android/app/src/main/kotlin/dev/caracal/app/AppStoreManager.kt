@@ -392,18 +392,26 @@ private object StoreRuntime {
     }
 }
 
-internal fun buildGuestLaunchCommand(exec: String, shimPresent: Boolean): String =
-    if (shimPresent) {
-        "export LD_LIBRARY_PATH=/usr/local/lib LD_PRELOAD=/usr/local/lib/libcaracal_shim.so; $exec"
-    } else {
-        "export LD_LIBRARY_PATH=/usr/local/lib; $exec"
-    }
+internal fun buildGuestLaunchCommand(
+    exec: String,
+    shimPresent: Boolean,
+    workDir: String = SubsystemMigrator.DEFAULT_HOME,
+): String {
+    val qDir = AppStoreManager.shellQuote(workDir)
+    val ldVars =
+        if (shimPresent) {
+            "LD_LIBRARY_PATH=/usr/local/lib LD_PRELOAD=/usr/local/lib/libcaracal_shim.so"
+        } else {
+            "LD_LIBRARY_PATH=/usr/local/lib"
+        }
+    return "cd $qDir 2>/dev/null || cd /; export PWD=\$(pwd) $ldVars; $exec"
+}
 
 private object StoreProcessBuilder {
     private const val USER_GROUPS = "1000,27,29,44,46"
 
     fun build(env: StoreEnvironment, spec: ShellLaunchSpec): ProcessBuilder {
-        val allBinds = spec.binds + resolveDnsBinds(env)
+        val allBinds = spec.binds + resolveDnsBinds(env) + resolveProcVersionBind(env)
         val args =
             ArrayList<String>().apply {
                 add(env.backend.traceboxFile.absolutePath)
@@ -435,6 +443,17 @@ private object StoreProcessBuilder {
         val hostResolv = File(env.appContext.filesDir, "run/resolv.conf")
         val resolvFile = HostDnsResolver.syncResolvConf(env.appContext, hostResolv)
         return listOf(resolvFile.absolutePath to "/etc/resolv.conf")
+    }
+
+    private fun resolveProcVersionBind(env: StoreEnvironment): Pair<String, String> {
+        val procVersion = File(env.appContext.filesDir, "run/proc-version")
+        if (!procVersion.isFile || procVersion.length() == 0L) {
+            procVersion.parentFile?.mkdirs()
+            val kernel = System.getProperty("os.version") ?: "6.1.0"
+            procVersion.writeText("Linux version $kernel-caracal (caracal@android) #1 SMP PREEMPT\n")
+            procVersion.setReadable(true, false)
+        }
+        return procVersion.absolutePath to "/proc/version"
     }
 
     private fun personaFlags(persona: TraceboxPersona): List<String> =

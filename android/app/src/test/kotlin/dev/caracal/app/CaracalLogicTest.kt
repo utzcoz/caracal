@@ -153,11 +153,13 @@ class CaracalLogicTest {
     @Test
     fun buildGuestLaunchCommandExportsGuestLinkerVarsInsideShell() {
         val withShim = buildGuestLaunchCommand("libreoffice", shimPresent = true)
+        assertTrue(withShim.contains("cd '/home/caracal' 2>/dev/null || cd /; export PWD=$(pwd)"))
         assertTrue(withShim.contains("LD_LIBRARY_PATH=/usr/local/lib"))
         assertTrue(withShim.contains("LD_PRELOAD=/usr/local/lib/libcaracal_shim.so"))
         assertTrue(withShim.endsWith("; libreoffice"))
 
         val withoutShim = buildGuestLaunchCommand("libreoffice", shimPresent = false)
+        assertTrue(withoutShim.contains("cd '/home/caracal' 2>/dev/null || cd /; export PWD=$(pwd)"))
         assertTrue(withoutShim.contains("LD_LIBRARY_PATH=/usr/local/lib"))
         assertFalse(withoutShim.contains("LD_PRELOAD"))
         assertTrue(withoutShim.endsWith("; libreoffice"))
