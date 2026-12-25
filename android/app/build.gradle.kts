@@ -43,6 +43,10 @@ android {
         }
     }
 
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -58,6 +62,7 @@ dependencies {
     implementation(project(":backend-root"))
     implementation(project(":gpu-host"))
     add("fossImplementation", project(":bridge-template"))
+    testImplementation("junit:junit:4.13.2")
 }
 
 val guestOverlayOut = layout.buildDirectory.dir("generated/guestOverlayAssets")

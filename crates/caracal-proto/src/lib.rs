@@ -988,4 +988,233 @@ mod tests {
         };
         assert_eq!(from_bytes_copy::<PortalHdr>(as_bytes(&pt)), Some(pt));
     }
+
+    #[test]
+    fn validate_hdr_covers_all_magics_and_rejections() {
+        let magics = [
+            MAGIC_CTRL,
+            MAGIC_INPUT,
+            MAGIC_META,
+            MAGIC_TRLR,
+            MAGIC_CAM,
+            MAGIC_USB,
+            MAGIC_UBLK,
+            MAGIC_GPU,
+            MAGIC_BIND,
+            MAGIC_PORTAL,
+        ];
+        let max_payload = 1024u32;
+        for magic in magics {
+            let ok = MsgHdr {
+                magic,
+                version: PROTO_VERSION,
+                msg_type: 1,
+                payload_len: max_payload,
+                flags: 0,
+            };
+            assert_eq!(validate_hdr(&ok, magic, max_payload), Ok(()));
+
+            let bad_magic = MsgHdr {
+                magic: magic ^ 1,
+                ..ok
+            };
+            assert_eq!(
+                validate_hdr(&bad_magic, magic, max_payload),
+                Err(-libc::EPROTO)
+            );
+
+            let bad_version = MsgHdr {
+                version: PROTO_VERSION + 1,
+                ..ok
+            };
+            assert_eq!(
+                validate_hdr(&bad_version, magic, max_payload),
+                Err(-libc::EPROTONOSUPPORT)
+            );
+
+            let overflow = MsgHdr {
+                payload_len: max_payload + 1,
+                ..ok
+            };
+            assert_eq!(
+                validate_hdr(&overflow, magic, max_payload),
+                Err(-libc::EMSGSIZE)
+            );
+        }
+    }
+
+    #[test]
+    fn validate_camera_req_bounds_and_formats() {
+        for fmt in [CAMERA_FMT_YUYV, CAMERA_FMT_NV12, CAMERA_FMT_I420] {
+            for (w, h) in [
+                (CAMERA_MIN_WIDTH, CAMERA_MIN_HEIGHT),
+                (CAMERA_DEFAULT_WIDTH, CAMERA_DEFAULT_HEIGHT),
+                (CAMERA_MAX_WIDTH, CAMERA_MAX_HEIGHT),
+            ] {
+                let req = CameraReq {
+                    magic: MAGIC_CAM,
+                    version: PROTO_VERSION,
+                    flags: 0,
+                    width: w,
+                    height: h,
+                    format: fmt,
+                };
+                assert_eq!(validate_camera_req(&req), Ok(()));
+            }
+        }
+        let base = CameraReq {
+            magic: MAGIC_CAM,
+            version: PROTO_VERSION,
+            flags: 0,
+            width: CAMERA_DEFAULT_WIDTH,
+            height: CAMERA_DEFAULT_HEIGHT,
+            format: CAMERA_FMT_YUYV,
+        };
+        assert_eq!(
+            validate_camera_req(&CameraReq {
+                magic: MAGIC_CTRL,
+                ..base
+            }),
+            Err(-libc::EPROTO)
+        );
+        assert_eq!(
+            validate_camera_req(&CameraReq {
+                version: PROTO_VERSION + 1,
+                ..base
+            }),
+            Err(-libc::EPROTONOSUPPORT)
+        );
+        for bad in [
+            CameraReq {
+                width: CAMERA_MIN_WIDTH - 2,
+                ..base
+            },
+            CameraReq {
+                height: CAMERA_MIN_HEIGHT - 2,
+                ..base
+            },
+            CameraReq {
+                width: CAMERA_MAX_WIDTH + 2,
+                ..base
+            },
+            CameraReq {
+                height: CAMERA_MAX_HEIGHT + 2,
+                ..base
+            },
+            CameraReq { width: 641, ..base },
+            CameraReq {
+                height: 481,
+                ..base
+            },
+            CameraReq {
+                format: 0xDEAD_BEEF,
+                ..base
+            },
+        ] {
+            assert_eq!(validate_camera_req(&bad), Err(-libc::EINVAL));
+        }
+    }
+
+    #[test]
+    fn validate_present_meta_swapchain_and_overflow() {
+        let valid_single = PresentMeta {
+            magic: MAGIC_META,
+            width: 320,
+            height: 240,
+            stride_bytes: 320 * 4,
+            size: (trailer_offset(320 * 4, 240) as u32) + PRESENT_TRAILER_BYTES as u32,
+            format: PRESENT_FMT_RGBA8888,
+            count: 1,
+        };
+        assert_eq!(validate_present_meta(&valid_single, 1), Ok(()));
+
+        let valid_swap = PresentMeta {
+            format: PRESENT_FMT_RGBA8888 | PRESENT_FMT_SWAPCHAIN,
+            count: PRESENT_SWAPCHAIN_SLOTS,
+            ..valid_single
+        };
+        assert_eq!(
+            validate_present_meta(&valid_swap, PRESENT_SWAPCHAIN_SLOTS),
+            Ok(())
+        );
+
+        for (m, fds) in [
+            (
+                PresentMeta {
+                    count: 0,
+                    ..valid_single
+                },
+                0,
+            ),
+            (
+                PresentMeta {
+                    count: 4,
+                    ..valid_swap
+                },
+                4,
+            ),
+            (
+                PresentMeta {
+                    width: 0,
+                    ..valid_single
+                },
+                1,
+            ),
+            (
+                PresentMeta {
+                    height: 0,
+                    ..valid_single
+                },
+                1,
+            ),
+            (
+                PresentMeta {
+                    stride_bytes: 320 * 4 - 4,
+                    ..valid_single
+                },
+                1,
+            ),
+            (
+                PresentMeta {
+                    size: (320 * 4 * 240 - 1) as u32,
+                    ..valid_single
+                },
+                1,
+            ),
+            (
+                PresentMeta {
+                    stride_bytes: u32::MAX,
+                    height: 2,
+                    ..valid_single
+                },
+                1,
+            ),
+        ] {
+            assert_eq!(validate_present_meta(&m, fds), Err(-libc::EINVAL));
+        }
+    }
+
+    #[test]
+    fn trailer_rwlock_timeout_and_recovery() {
+        let mut tr = PresentTrailer {
+            magic: MAGIC_TRLR,
+            lock_state: PRESENT_WRITER_BIT,
+            ..Default::default()
+        };
+        let ptr: *mut PresentTrailer = &mut tr;
+        unsafe {
+            // Contended lock force-takes after deadline (returns true) and recovers cleanly.
+            assert!(trailer_write_lock(ptr));
+            assert_eq!(tr.lock_state, PRESENT_WRITER_BIT);
+            trailer_write_unlock(ptr);
+            assert_eq!(tr.lock_state, 0);
+
+            // Uncontended acquire now succeeds immediately (returns false).
+            assert!(!trailer_write_lock(ptr));
+            trailer_write_unlock(ptr);
+            assert!(!trailer_read_lock(ptr));
+            trailer_read_unlock(ptr);
+            assert_eq!(tr.lock_state, 0);
+        }
+    }
 }

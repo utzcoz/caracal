@@ -1236,4 +1236,86 @@ mod tests {
         fill_synthetic_camera_frame(&mut b, w, h, CAMERA_FMT_YUYV, 1);
         assert_ne!(a, b);
     }
+
+    #[test]
+    fn camera_frame_len_and_planar_formats() {
+        assert_eq!(
+            camera_frame_len(640, 480, CAMERA_FMT_YUYV),
+            Some(640 * 480 * 2)
+        );
+        assert_eq!(
+            camera_frame_len(640, 480, CAMERA_FMT_NV12),
+            Some(640 * 480 * 3 / 2)
+        );
+        assert_eq!(
+            camera_frame_len(640, 480, CAMERA_FMT_I420),
+            Some(640 * 480 * 3 / 2)
+        );
+        assert_eq!(camera_frame_len(640, 480, 0xDEAD_BEEF), None);
+        assert_eq!(camera_frame_len(u32::MAX, u32::MAX, CAMERA_FMT_YUYV), None);
+
+        for fmt in [CAMERA_FMT_NV12, CAMERA_FMT_I420] {
+            let len = camera_frame_len(160, 120, fmt).unwrap();
+            let mut a = vec![0u8; len];
+            let mut b = vec![0u8; len];
+            fill_synthetic_camera_frame(&mut a, 160, 120, fmt, 0);
+            fill_synthetic_camera_frame(&mut b, 160, 120, fmt, 1);
+            assert!(a.iter().any(|&v| v != 0));
+            assert_ne!(a, b);
+        }
+    }
+
+    #[test]
+    fn portal_rejects_bad_header_without_breaking_server() {
+        let _guard = lock_unpoison(&TEST_LOCK);
+        TEST_PORTAL_OPS.store(0, Ordering::Release);
+
+        let dir = temp_dir("portal-bad");
+        assert_eq!(bridges_start(&dir, test_callbacks()), 0);
+        let sock_path = format!("{dir}/{PORTAL_SOCK_NAME}");
+
+        // Bad magic should close/reject cleanly.
+        {
+            let mut s = UnixStream::connect(&sock_path).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let bad = PortalHdr {
+                magic: 0xDEAD_BEEF,
+                version: PROTO_VERSION,
+                op: PORTAL_OP_NOTIFY,
+                payload_len: 0,
+                flags: 0,
+            };
+            s.write_all(as_bytes(&bad)).unwrap();
+            let mut resp = [0u8; size_of::<PortalHdr>()];
+            let r = s.read_exact(&mut resp);
+            assert!(
+                r.is_err() || from_bytes_copy::<PortalHdr>(&resp).unwrap().flags != PORTAL_FLAG_OK
+            );
+        }
+
+        // Valid request afterward must still succeed.
+        {
+            let mut s = UnixStream::connect(&sock_path).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let hdr = PortalHdr {
+                magic: MAGIC_PORTAL,
+                version: PROTO_VERSION,
+                op: PORTAL_OP_NOTIFY,
+                payload_len: 2,
+                flags: 0,
+            };
+            s.write_all(as_bytes(&hdr)).unwrap();
+            s.write_all(b"ok").unwrap();
+            let mut resp_buf = [0u8; size_of::<PortalHdr>()];
+            s.read_exact(&mut resp_buf).unwrap();
+            let resp = from_bytes_copy::<PortalHdr>(&resp_buf).unwrap();
+            assert_eq!(resp.flags, PORTAL_FLAG_OK);
+            let mut body = vec![0u8; resp.payload_len as usize];
+            s.read_exact(&mut body).unwrap();
+            assert_eq!(&body, b"op=1:ok");
+        }
+
+        bridges_stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -1035,3 +1035,207 @@ fn last_errno() -> i32 {
         .raw_os_error()
         .unwrap_or(libc::EIO)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixStream;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    fn unique_dir(tag: &str) -> PathBuf {
+        let ns = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        std::env::temp_dir().join(format!("caracal-gpu-{tag}-{}-{ns}", unsafe {
+            libc::getpid()
+        }))
+    }
+
+    fn send_req(
+        fd: RawFd,
+        opcode: u16,
+        res_id: u64,
+        args: (u64, u64),
+        fence_id: u64,
+        payload: &[u8],
+        fds: &[RawFd],
+    ) -> (GpuResp, Vec<u8>, Option<RawFd>) {
+        let req = GpuReq {
+            magic: MAGIC_GPU,
+            version: PROTO_VERSION,
+            opcode,
+            flags: 0,
+            payload_len: payload.len() as u32,
+            ctx_id: 1,
+            res_id,
+            arg0: args.0,
+            arg1: args.1,
+            arg2: 0,
+            fence_id,
+        };
+        send_with_fds(fd, as_bytes(&req), fds).expect("send gpu req");
+        if !payload.is_empty() {
+            write_all(fd, payload).expect("send gpu payload");
+        }
+        let mut resp_buf = [0u8; size_of::<GpuResp>()];
+        let mut out_fds = [-1 as RawFd; 2];
+        let (n, nfd) = recv_with_fds(fd, &mut resp_buf, &mut out_fds).expect("recv gpu resp");
+        assert_eq!(n, size_of::<GpuResp>());
+        let resp = from_bytes_copy::<GpuResp>(&resp_buf).expect("decode GpuResp");
+        let mut body = vec![0u8; resp.payload_len as usize];
+        if !body.is_empty() {
+            pread_stream_exact(fd, &mut body);
+        }
+        let got_fd = if nfd > 0 { Some(out_fds[0]) } else { None };
+        (resp, body, got_fd)
+    }
+
+    fn pread_stream_exact(fd: RawFd, buf: &mut [u8]) {
+        let mut off = 0usize;
+        while off < buf.len() {
+            let n = unsafe { libc::recv(fd, buf[off..].as_mut_ptr().cast(), buf.len() - off, 0) };
+            assert!(n > 0, "short gpu response read");
+            off += n as usize;
+        }
+    }
+
+    #[test]
+    fn gpu_resource_io_bounds_and_import() {
+        let res = GpuResource::allocate(16, 8, 64, true, false).expect("alloc");
+        assert_eq!(res.dims_packed(), 16u64 | (8u64 << 32));
+        res.write_at(4, b"hello").expect("write_at");
+        assert_eq!(res.read_at(4, 5).expect("read_at"), b"hello");
+        assert_eq!(res.write_at(62, b"abcd"), Err(-libc::EINVAL));
+        assert_eq!(res.write_at(usize::MAX, b"x"), Err(-libc::EINVAL));
+        assert_eq!(res.read_at(65, 1), Err(-libc::EINVAL));
+
+        let dup_fd = unsafe { libc::fcntl(res.fd, libc::F_DUPFD_CLOEXEC, 0) };
+        assert!(dup_fd >= 0);
+        let imported = GpuResource::from_imported_fd(dup_fd, 8).expect("import");
+        assert_eq!(imported.read_at(4, 5).expect("read imported"), b"hello");
+    }
+
+    #[test]
+    fn client_state_fence_history_eviction() {
+        let mut st = ClientState::new();
+        assert!(st.is_fence_completed(0));
+        assert!(!st.is_fence_completed(1));
+
+        let f1 = st.record_fence(0);
+        assert_eq!(f1, 1);
+        assert!(st.is_fence_completed(f1));
+
+        assert_eq!(st.record_fence(99_999), 99_999);
+        assert!(st.is_fence_completed(99_999));
+
+        for i in 0..MAX_FENCE_HISTORY {
+            st.record_fence(100_000 + i as u64);
+        }
+        assert!(st.completed_fences.len() <= MAX_FENCE_HISTORY);
+        assert!(!st.is_fence_completed(99_999));
+    }
+
+    #[test]
+    fn gpu_server_opcodes_export_import_and_errors() {
+        let dir = unique_dir("srv");
+        let mut srv = GpuServer::start(&dir, false).expect("start server");
+        let stream = UnixStream::connect(srv.socket_path()).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        use std::os::fd::AsRawFd;
+        let fd = stream.as_raw_fd();
+
+        // PING & GET_PARAM & GET_CAPS.
+        let (r, _, _) = send_req(fd, GPU_OP_PING, 0, (77, 0), 0, &[], &[]);
+        assert_eq!((r.status, r.value0), (GPU_STATUS_OK, 77));
+        for key in [
+            GPU_PARAM_VULKAN_API,
+            GPU_PARAM_AHB_SUPPORTED,
+            GPU_PARAM_MAX_CONTEXTS,
+            GPU_PARAM_MAX_RESOURCES,
+        ] {
+            let (r, _, _) = send_req(fd, GPU_OP_GET_PARAM, 0, (key, 0), 0, &[], &[]);
+            assert_eq!(r.status, GPU_STATUS_OK);
+        }
+        let (bad_p, _, _) = send_req(fd, GPU_OP_GET_PARAM, 0, (999, 0), 0, &[], &[]);
+        assert_eq!(bad_p.status, GPU_STATUS_ERR_UNSUPPORTED);
+        let (caps_r, caps_body, _) = send_req(fd, GPU_OP_GET_CAPS, 0, (0, 0), 0, &[], &[]);
+        assert_eq!(caps_r.status, GPU_STATUS_OK);
+        assert!(!caps_body.is_empty());
+
+        // Context + 3D + Blob + Transfer + Export + Import + Execbuffer + Wait + Unref.
+        let (ctx_r, _, _) = send_req(fd, GPU_OP_CONTEXT_INIT, 0, (0, 0), 0, &[], &[]);
+        assert_eq!(ctx_r.status, GPU_STATUS_OK);
+        let (r3d, _, _) = send_req(fd, GPU_OP_RESOURCE_CREATE_3D, 0, (16, 16), 0, &[], &[]);
+        assert_eq!(r3d.status, GPU_STATUS_OK);
+        let (rblob, _, _) = send_req(fd, GPU_OP_RESOURCE_CREATE_BLOB, 0, (128, 0), 0, &[], &[]);
+        assert_eq!(rblob.status, GPU_STATUS_OK);
+        let blob_id = rblob.value0;
+
+        let (tw, _, _) = send_req(
+            fd,
+            GPU_OP_TRANSFER_TO_HOST,
+            blob_id,
+            (8, 0),
+            0,
+            b"gpu-data",
+            &[],
+        );
+        assert_eq!(tw.status, GPU_STATUS_OK);
+        let (tr, body, _) = send_req(fd, GPU_OP_TRANSFER_FROM_HOST, blob_id, (8, 8), 0, &[], &[]);
+        assert_eq!(tr.status, GPU_STATUS_OK);
+        assert_eq!(&body, b"gpu-data");
+
+        let (exp, _, efd) = send_req(fd, GPU_OP_EXPORT_BLOB, blob_id, (0, 0), 0, &[], &[]);
+        assert_eq!(exp.status, GPU_STATUS_OK);
+        let exported_fd = efd.expect("exported fd");
+        let mut check = [0u8; 8];
+        pread_all(exported_fd, &mut check, 8).expect("read exported");
+        assert_eq!(&check, b"gpu-data");
+
+        let (imp, _, _) = send_req(fd, GPU_OP_IMPORT_FD, 0, (128, 0), 0, &[], &[exported_fd]);
+        assert_eq!(imp.status, GPU_STATUS_OK);
+        unsafe { libc::close(exported_fd) };
+
+        let (eb, _, _) = send_req(fd, GPU_OP_EXECBUFFER, blob_id, (0, 0), 0, b"cmd", &[]);
+        assert_eq!(eb.status, GPU_STATUS_OK);
+        let (wr, _, _) = send_req(fd, GPU_OP_WAIT, 0, (0, 0), eb.value0, &[], &[]);
+        assert_eq!(wr.status, GPU_STATUS_OK);
+
+        let (ur, _, _) = send_req(fd, GPU_OP_RESOURCE_UNREF, blob_id, (0, 0), 0, &[], &[]);
+        assert_eq!(ur.status, GPU_STATUS_OK);
+        let (gone, _, _) = send_req(fd, GPU_OP_RESOURCE_INFO, blob_id, (0, 0), 0, &[], &[]);
+        assert_eq!(gone.status, GPU_STATUS_ERR_INVALID);
+
+        // Unknown opcode -> UNSUPPORTED; bad magic -> INVALID.
+        let (unk, _, _) = send_req(fd, 999, 0, (0, 0), 0, &[], &[]);
+        assert_eq!(unk.status, GPU_STATUS_ERR_UNSUPPORTED);
+        let bad_req = GpuReq {
+            magic: 0xBAD0_0000,
+            version: PROTO_VERSION,
+            opcode: GPU_OP_PING,
+            flags: 0,
+            payload_len: 0,
+            ctx_id: 1,
+            res_id: 0,
+            arg0: 0,
+            arg1: 0,
+            arg2: 0,
+            fence_id: 0,
+        };
+        send_with_fds(fd, as_bytes(&bad_req), &[]).unwrap();
+        let mut rbuf = [0u8; size_of::<GpuResp>()];
+        let mut fds = [-1 as RawFd; 1];
+        recv_with_fds(fd, &mut rbuf, &mut fds).unwrap();
+        assert_eq!(
+            from_bytes_copy::<GpuResp>(&rbuf).unwrap().status,
+            GPU_STATUS_ERR_INVALID
+        );
+
+        drop(stream);
+        srv.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

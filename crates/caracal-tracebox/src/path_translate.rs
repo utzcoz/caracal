@@ -434,4 +434,128 @@ mod tests {
             Err(-libc::ENOSPC)
         );
     }
+
+    #[test]
+    fn normalize_and_dir_prefix_boundaries() {
+        assert_eq!(path_normalize(b""), Ok(b"/".to_vec()));
+        assert_eq!(path_normalize(b"/"), Ok(b"/".to_vec()));
+        assert_eq!(path_normalize(b"///a//./b/../c///"), Ok(b"/a/c".to_vec()));
+        assert_eq!(path_normalize(b"/../../../a"), Ok(b"/a".to_vec()));
+
+        let too_many_segs = "/a".repeat(257);
+        assert_eq!(
+            path_normalize(too_many_segs.as_bytes()),
+            Err(-libc::ENAMETOOLONG)
+        );
+
+        let too_long = format!("/{}", "x".repeat(PATH_MAX));
+        assert_eq!(
+            path_normalize(too_long.as_bytes()),
+            Err(-libc::ENAMETOOLONG)
+        );
+
+        assert!(starts_with_dir(b"/mnt", b"/mnt"));
+        assert!(starts_with_dir(b"/mnt/file", b"/mnt"));
+        assert!(!starts_with_dir(b"/mnt2/file", b"/mnt"));
+        assert!(starts_with_dir(b"/anything", b"/"));
+        assert!(!starts_with_dir(b"relative", b"/"));
+    }
+
+    #[test]
+    fn default_binds_nested_prefix_and_host_to_guest() {
+        let mut ctx = PathCtx::new(b"/tmp").expect("PathCtx::new(/tmp)");
+        ctx.add_default_binds();
+        let pid = unsafe { libc::getpid() };
+        assert_eq!(
+            ctx.guest_to_host_ex(pid, libc::AT_FDCWD, b"/proc/self", false),
+            Ok((b"/proc/self".to_vec(), false))
+        );
+        assert_eq!(
+            ctx.guest_to_host_ex(pid, libc::AT_FDCWD, b"/dev/null", false),
+            Ok((b"/dev/null".to_vec(), false))
+        );
+        assert_eq!(
+            ctx.guest_to_host_ex(pid, libc::AT_FDCWD, b"/sys/kernel", false),
+            Ok((b"/sys/kernel".to_vec(), false))
+        );
+
+        // Nested bind should match longest guest prefix.
+        assert_eq!(ctx.add_bind(b"/var", b"/mnt/a"), Ok(()));
+        assert_eq!(ctx.add_bind_with_flags(b"/etc", b"/mnt/a/b", true), Ok(()));
+        assert_eq!(
+            ctx.guest_to_host_ex(pid, libc::AT_FDCWD, b"/mnt/a/b/hosts", false),
+            Ok((b"/etc/hosts".to_vec(), true))
+        );
+        assert_eq!(
+            ctx.guest_to_host_ex(pid, libc::AT_FDCWD, b"/mnt/a/log", false),
+            Ok((b"/var/log".to_vec(), false))
+        );
+        // Unmapped host path stays unchanged.
+        assert_eq!(
+            ctx.host_to_guest(b"/nonexistent_host_dir/x"),
+            b"/nonexistent_host_dir/x"
+        );
+    }
+
+    #[test]
+    fn symlink_confinement_cycles_and_nametoolong() {
+        let uniq = format!(
+            "caracal-pt-{}-{}",
+            unsafe { libc::getpid() },
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let root = std::env::temp_dir().join(uniq);
+        std::fs::create_dir_all(root.join("dir")).unwrap();
+        std::fs::write(root.join("dir/target.txt"), b"ok").unwrap();
+        std::os::unix::fs::symlink("/dir/target.txt", root.join("abs_link")).unwrap();
+        std::os::unix::fs::symlink("../dir/target.txt", root.join("dir/rel_link")).unwrap();
+        std::os::unix::fs::symlink("cyc_b", root.join("cyc_a")).unwrap();
+        std::os::unix::fs::symlink("cyc_a", root.join("cyc_b")).unwrap();
+
+        let ctx = PathCtx::new(root.to_str().unwrap().as_bytes()).unwrap();
+        let pid = unsafe { libc::getpid() };
+        let expected_target = root
+            .canonicalize()
+            .unwrap()
+            .join("dir/target.txt")
+            .into_os_string()
+            .into_string()
+            .unwrap()
+            .into_bytes();
+
+        // Absolute symlink inside rootfs stays confined to rootfs (not host /dir/target.txt).
+        assert_eq!(
+            ctx.guest_to_host_ex(pid, libc::AT_FDCWD, b"/abs_link", true),
+            Ok((expected_target.clone(), false))
+        );
+        let no_follow = ctx
+            .guest_to_host_ex(pid, libc::AT_FDCWD, b"/abs_link", false)
+            .unwrap()
+            .0;
+        assert!(no_follow.ends_with(b"/abs_link"));
+
+        // Relative symlink inside rootfs resolves within rootfs.
+        assert_eq!(
+            ctx.guest_to_host_ex(pid, libc::AT_FDCWD, b"/dir/rel_link", true),
+            Ok((expected_target, false))
+        );
+
+        // Symlink cycle returns -ELOOP.
+        assert_eq!(
+            ctx.guest_to_host_ex(pid, libc::AT_FDCWD, b"/cyc_a", true),
+            Err(-libc::ELOOP)
+        );
+
+        // Component longer than NAME_MAX returns -ENAMETOOLONG.
+        let long_name = format!("/{}", "n".repeat(NAME_MAX + 1));
+        assert_eq!(
+            ctx.guest_to_host_ex(pid, libc::AT_FDCWD, long_name.as_bytes(), false),
+            Err(-libc::ENAMETOOLONG)
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

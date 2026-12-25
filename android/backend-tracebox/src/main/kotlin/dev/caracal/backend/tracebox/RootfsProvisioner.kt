@@ -336,7 +336,7 @@ private object GuestOverlayInstaller {
         .getOrDefault(false)
 }
 
-private data class TarHeader(
+internal data class TarHeader(
     val baseName: String,
     val mode: Int,
     val size: Long,
@@ -344,7 +344,7 @@ private data class TarHeader(
     val rawLink: String,
 )
 
-private object TarHeaderParser {
+internal object TarHeaderParser {
     private const val NAME_OFF = 0
     private const val NAME_LEN = 100
     private const val MODE_OFF = 100
@@ -406,7 +406,7 @@ private object TarHeaderParser {
     }
 }
 
-private object TarStreamUtils {
+internal object TarStreamUtils {
     const val BLOCK_SIZE = 512
     private const val TRASH_BUF_BYTES = 8192
 

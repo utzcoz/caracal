@@ -1,0 +1,91 @@
+package dev.caracal.protocol
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CaracalProtoTest {
+    @Test
+    fun wireMagicsMatchFourCcAscii() {
+        assertEquals("CRCW", toFourCc(CaracalProto.MAGIC_CTRL))
+        assertEquals("CRNP", toFourCc(CaracalProto.MAGIC_INPUT))
+        assertEquals("CRDB", toFourCc(CaracalProto.MAGIC_META))
+        assertEquals("CRTR", toFourCc(CaracalProto.MAGIC_TRLR))
+        assertEquals("CRCM", toFourCc(CaracalProto.MAGIC_CAM))
+        assertEquals("CRUS", toFourCc(CaracalProto.MAGIC_USB))
+        assertEquals("CRBK", toFourCc(CaracalProto.MAGIC_UBLK))
+        assertEquals("CRGS", toFourCc(CaracalProto.MAGIC_GPU))
+        assertEquals("CRLB", toFourCc(CaracalProto.MAGIC_BIND))
+        assertEquals("CRPT", toFourCc(CaracalProto.MAGIC_PORTAL))
+    }
+
+    @Test
+    fun structSizesAndAudioConstantsAreConsistent() {
+        assertEquals(1, CaracalProto.PROTO_VERSION)
+        assertEquals(152, CaracalProto.CTRL_WINDOW_CREATE_BYTES)
+        assertEquals(24, CaracalProto.CTRL_WINDOW_RESIZE_BYTES)
+        assertEquals(8, CaracalProto.CTRL_WINDOW_ID_BYTES)
+        assertEquals(24, CaracalProto.CTRL_DISPLAY_METRICS_BYTES)
+        assertEquals(16, CaracalProto.CTRL_CLIPBOARD_HDR_BYTES)
+        assertEquals(16, CaracalProto.CTRL_IME_COMMIT_HDR_BYTES)
+        assertEquals(16, CaracalProto.PRESENT_HELLO_BYTES)
+        assertEquals(36, CaracalProto.INPUT_MSG_BYTES)
+        assertEquals(64, CaracalProto.PRESENT_TRAILER_BYTES)
+        assertEquals(3, CaracalProto.PRESENT_SWAPCHAIN_SLOTS)
+        assertEquals(CaracalProto.AUDIO_CHANNELS * 2, CaracalProto.AUDIO_BYTES_PER_FRAME)
+        assertEquals(48_000, CaracalProto.AUDIO_RATE)
+        assertEquals(16 * 1024 * 1024, CaracalProto.GPU_MAX_PAYLOAD)
+    }
+
+    @Test
+    fun opcodeTablesAreUniqueAndOrdered() {
+        val ctrlOps =
+            listOf(
+                CaracalProto.CTRL_WINDOW_CREATE,
+                CaracalProto.CTRL_WINDOW_DESTROY,
+                CaracalProto.CTRL_WINDOW_TITLE,
+                CaracalProto.CTRL_WINDOW_RESIZE,
+                CaracalProto.CTRL_WINDOW_ACTIVATE,
+                CaracalProto.CTRL_DISPLAY_METRICS,
+                CaracalProto.CTRL_EXEC_COMMAND,
+                CaracalProto.CTRL_CLIPBOARD_SET,
+                CaracalProto.CTRL_IME_COMMIT,
+            )
+        assertEquals((1..9).toList(), ctrlOps)
+
+        val usbOps =
+            listOf(
+                CaracalProto.USB_OP_LIST,
+                CaracalProto.USB_OP_OPEN,
+                CaracalProto.USB_OP_CLOSE,
+                CaracalProto.USB_OP_CONTROL,
+                CaracalProto.USB_OP_BULK_IO,
+            )
+        assertEquals((1..5).toList(), usbOps)
+
+        val ublkOps = listOf(CaracalProto.UBLK_OP_INFO, CaracalProto.UBLK_OP_READ, CaracalProto.UBLK_OP_WRITE)
+        assertEquals((1..3).toList(), ublkOps)
+
+        val portalOps =
+            listOf(
+                CaracalProto.PORTAL_OP_NOTIFY,
+                CaracalProto.PORTAL_OP_SECRET_PUT,
+                CaracalProto.PORTAL_OP_SECRET_GET,
+                CaracalProto.PORTAL_OP_SECRET_DEL,
+                CaracalProto.PORTAL_OP_OPEN_URL,
+                CaracalProto.PORTAL_OP_PRINT_PDF,
+                CaracalProto.PORTAL_OP_SCREENCAST_START,
+                CaracalProto.PORTAL_OP_SCREENCAST_STOP,
+            )
+        assertEquals((1..8).toList(), portalOps)
+        assertTrue(CaracalProto.CAMERA_MAX_WIDTH >= CaracalProto.CAMERA_DEFAULT_WIDTH)
+        assertTrue(CaracalProto.CAMERA_MAX_HEIGHT >= CaracalProto.CAMERA_DEFAULT_HEIGHT)
+    }
+
+    private fun toFourCc(value: Int): String {
+        val bytes = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(value).array()
+        return String(bytes, Charsets.US_ASCII)
+    }
+}

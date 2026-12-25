@@ -25,3 +25,13 @@ pub fn landlock_abi() -> i32 {
         0
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn landlock_abi_is_non_negative() {
+        assert!(landlock_abi() >= 0);
+    }
+}

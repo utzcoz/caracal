@@ -692,4 +692,31 @@ mod tests {
         assert_eq!(K_SINE_1KHZ_48[24], 0);
         assert_eq!(K_SINE_1KHZ_48[36], -16_000);
     }
+
+    #[test]
+    fn spsc_ring_backpressure_empty_and_reset() {
+        let ring = SpscRing::new();
+        let mut empty = [0u8; 64];
+        assert_eq!(ring.read(&mut empty), 0);
+        assert_eq!(ring.write(&[]), 0);
+        assert_eq!(ring.read(&mut []), 0);
+
+        // Fill to capacity; extra write must return 0.
+        let full = vec![0x5Au8; RING_SIZE + 1024];
+        assert_eq!(ring.write(&full), RING_SIZE);
+        assert_eq!(ring.write(&[1, 2, 3]), 0);
+
+        // Reset discards buffered bytes.
+        ring.reset();
+        assert_eq!(ring.read(&mut empty), 0);
+
+        // Repeated small wraparounds preserve exact FIFO order.
+        let mut out = [0u8; 3000];
+        for i in 0u8..40 {
+            let chunk = vec![i; 3000];
+            assert_eq!(ring.write(&chunk), 3000);
+            assert_eq!(ring.read(&mut out), 3000);
+            assert!(out.iter().all(|&b| b == i));
+        }
+    }
 }

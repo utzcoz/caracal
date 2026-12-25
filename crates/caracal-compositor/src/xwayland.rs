@@ -266,3 +266,56 @@ impl Drop for XwaylandManager {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixStream;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn x11_ime_socket_lifecycle_and_framing() {
+        let ns = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("caracal-xw-{}-{ns}", unsafe { libc::getpid() }));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock_path = dir.join(X11_IME_SOCK_NAME);
+
+        {
+            let mut mgr = XwaylandManager::start(dir.to_str().unwrap(), "wayland-test");
+            assert!(mgr.ime_listen_fd() >= 0);
+            let mode = std::fs::metadata(&sock_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+
+            let mut client = UnixStream::connect(&sock_path).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            mgr.accept_ime_clients();
+            assert_eq!(mgr.ime_clients().len(), 1);
+
+            // Empty text must emit nothing.
+            mgr.forward_ime_commit("");
+            mgr.forward_ime_commit("café");
+
+            let mut len_buf = [0u8; 4];
+            client.read_exact(&mut len_buf).unwrap();
+            let len = u32::from_le_bytes(len_buf) as usize;
+            let mut payload = vec![0u8; len];
+            client.read_exact(&mut payload).unwrap();
+            assert_eq!(payload, "café".as_bytes());
+
+            let cfd = mgr.ime_clients()[0];
+            mgr.handle_ime_client_event(cfd, libc::POLLHUP);
+            assert!(mgr.ime_clients().is_empty());
+        }
+
+        assert!(!sock_path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

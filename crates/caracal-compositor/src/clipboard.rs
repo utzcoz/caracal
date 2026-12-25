@@ -377,3 +377,107 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for CompState {
         state.clipboard.devices.retain(|d| d.obj_id != oid);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ctrl_clipboard_encode_parse_and_capping() {
+        let encoded = ClipboardState::encode_ctrl_clipboard("text/plain;charset=utf-8", b"hi", 9);
+        let parsed = ClipboardState::parse_ctrl_clipboard(&encoded).unwrap();
+        assert_eq!(parsed.mime, "text/plain;charset=utf-8");
+        assert_eq!(parsed.data, b"hi");
+
+        // NUL-terminated MIME trimming.
+        let hdr = CtrlClipboardHdr {
+            mime_len: 12,
+            data_len: 3,
+            serial: 1,
+            flags: 0,
+        };
+        let mut raw = Vec::new();
+        raw.extend_from_slice(as_bytes(&hdr));
+        raw.extend_from_slice(b"text/plain\0x");
+        raw.extend_from_slice(b"abc");
+        let nul_parsed = ClipboardState::parse_ctrl_clipboard(&raw).unwrap();
+        assert_eq!(nul_parsed.mime, "text/plain");
+        assert_eq!(nul_parsed.data, b"abc");
+
+        // Invalid UTF-8 MIME is rejected.
+        let mut bad_utf8 = raw.clone();
+        bad_utf8[size_of::<CtrlClipboardHdr>()] = 0xFF;
+        assert!(ClipboardState::parse_ctrl_clipboard(&bad_utf8).is_none());
+
+        // Truncated payload and oversized lengths are rejected.
+        assert!(ClipboardState::parse_ctrl_clipboard(&encoded[..encoded.len() - 1]).is_none());
+        let bad_hdr = CtrlClipboardHdr {
+            mime_len: CTRL_MAX_CLIP_BYTES + 1,
+            data_len: 0,
+            serial: 0,
+            flags: 0,
+        };
+        assert!(ClipboardState::parse_ctrl_clipboard(as_bytes(&bad_hdr)).is_none());
+
+        // Oversized MIME and data are capped cleanly to CTRL_MAX_CLIP_BYTES.
+        let big_data = vec![0x42u8; CTRL_MAX_CLIP_BYTES as usize + 500];
+        let capped = ClipboardState::encode_ctrl_clipboard("text/plain", &big_data, 2);
+        assert_eq!(capped.len(), CTRL_MAX_CLIP_BYTES as usize);
+        let capped_parsed = ClipboardState::parse_ctrl_clipboard(&capped).unwrap();
+        assert_eq!(capped_parsed.mime, "text/plain");
+        assert_eq!(
+            capped_parsed.data.len(),
+            CTRL_MAX_CLIP_BYTES as usize - size_of::<CtrlClipboardHdr>() - "text/plain".len()
+        );
+    }
+
+    #[test]
+    fn pick_mime_priority_and_pending_read_timeouts() {
+        let s = |v: &str| v.to_string();
+        assert_eq!(ClipboardState::pick_mime(&[]), None);
+        assert_eq!(
+            ClipboardState::pick_mime(&[s("application/octet-stream")]),
+            Some(s("application/octet-stream"))
+        );
+        assert_eq!(
+            ClipboardState::pick_mime(&[s("custom/x"), s("text/plain")]),
+            Some(s("text/plain"))
+        );
+        assert_eq!(
+            ClipboardState::pick_mime(&[s("text/plain"), s("text/uri-list")]),
+            Some(s("text/uri-list"))
+        );
+        assert_eq!(
+            ClipboardState::pick_mime(&[s("text/uri-list"), s("image/png")]),
+            Some(s("image/png"))
+        );
+        assert_eq!(
+            ClipboardState::pick_mime(&[s("image/png"), s("text/plain;charset=utf-8")]),
+            Some(s("text/plain;charset=utf-8"))
+        );
+
+        let mut st = ClipboardState::new();
+        assert_eq!(st.next_timeout_ms(), None);
+
+        // Dummy fd = -1 so Drop does not close a real descriptor.
+        st.pending_reads.push(PendingClipRead {
+            fd: -1,
+            mime: s("text/plain"),
+            serial: 1,
+            buf: Vec::new(),
+            started: Instant::now() - Duration::from_secs(5),
+        });
+        st.pending_reads.push(PendingClipRead {
+            fd: -1,
+            mime: s("image/png"),
+            serial: 2,
+            buf: Vec::new(),
+            started: Instant::now(),
+        });
+        assert_eq!(st.next_timeout_ms(), Some(0));
+        st.reap_expired_reads();
+        assert_eq!(st.pending_reads.len(), 1);
+        assert_eq!(st.pending_reads[0].serial, 2);
+        assert!(st.next_timeout_ms().is_some_and(|ms| ms > 0));
+    }
+}

@@ -994,3 +994,48 @@ pub unsafe extern "C" fn semctl(semid: c_int, semnum: c_int, cmd: c_int, arg: us
     }
     ret
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::UnsafeCell;
+    use std::sync::Arc;
+    use std::thread;
+
+    #[test]
+    fn futex_mutex_contended_increments_and_c_strlen() {
+        struct SharedCounter {
+            mu: FutexMutex,
+            val: UnsafeCell<usize>,
+        }
+        unsafe impl Sync for SharedCounter {}
+        unsafe impl Send for SharedCounter {}
+
+        let shared = Arc::new(SharedCounter {
+            mu: FutexMutex::new(),
+            val: UnsafeCell::new(0),
+        });
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let s = Arc::clone(&shared);
+                thread::spawn(move || {
+                    for _ in 0..1000 {
+                        let _g = FutexGuard::acquire(&s.mu);
+                        unsafe {
+                            *s.val.get() += 1;
+                        }
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(unsafe { *shared.val.get() }, 4000);
+
+        unsafe {
+            assert_eq!(c_strlen(c"caracal".as_ptr()), 7);
+            assert_eq!(c_strlen(c"".as_ptr()), 0);
+        }
+    }
+}

@@ -174,3 +174,62 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for CompState {
         state.ime.inputs.retain(|t| t.obj_id != oid);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use caracal_proto::as_bytes;
+
+    fn encode_ime(text: &[u8]) -> Vec<u8> {
+        let hdr = CtrlImeCommitHdr {
+            text_len: text.len() as u32,
+            cursor_pos: text.len() as i32,
+            flags: 0,
+            reserved: 0,
+        };
+        let mut out = Vec::with_capacity(size_of::<CtrlImeCommitHdr>() + text.len());
+        out.extend_from_slice(as_bytes(&hdr));
+        out.extend_from_slice(text);
+        out
+    }
+
+    #[test]
+    fn parse_ctrl_ime_commit_utf8_and_bounds() {
+        assert_eq!(
+            ImeState::parse_ctrl_ime_commit(&encode_ime(b"hello")),
+            Some("hello".to_string())
+        );
+        assert_eq!(
+            ImeState::parse_ctrl_ime_commit(&encode_ime("日本語🚀".as_bytes())),
+            Some("日本語🚀".to_string())
+        );
+        assert_eq!(
+            ImeState::parse_ctrl_ime_commit(&encode_ime(b"ab\0cd\0")),
+            Some("abcd".to_string())
+        );
+        assert_eq!(
+            ImeState::parse_ctrl_ime_commit(&encode_ime(b"")),
+            Some(String::new())
+        );
+        // Invalid UTF-8 is decoded lossily instead of panicking.
+        let lossy = ImeState::parse_ctrl_ime_commit(&encode_ime(&[b'a', 0xFF, b'b'])).unwrap();
+        assert_eq!(lossy, "a\u{FFFD}b");
+
+        // Short header -> None.
+        assert_eq!(ImeState::parse_ctrl_ime_commit(&[0u8; 4]), None);
+
+        // Truncated payload -> None.
+        let mut trunc = encode_ime(b"abcdef");
+        trunc.pop();
+        assert_eq!(ImeState::parse_ctrl_ime_commit(&trunc), None);
+
+        // Oversized text_len -> None.
+        let too_big = CtrlImeCommitHdr {
+            text_len: CTRL_MAX_CLIP_BYTES + 1,
+            cursor_pos: 0,
+            flags: 0,
+            reserved: 0,
+        };
+        assert_eq!(ImeState::parse_ctrl_ime_commit(as_bytes(&too_big)), None);
+    }
+}

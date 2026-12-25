@@ -511,4 +511,84 @@ mod tests {
         // Socket must be unlinked on server drop.
         assert!(!sock.exists());
     }
+
+    #[test]
+    fn late_bind_validation_rejects_bad_ops_nul_and_truncated_clients() {
+        let sock = unique_sock_path("val");
+        let ctx = PathCtx::new(b"/tmp").expect("PathCtx::new");
+        let paths = Arc::new(Mutex::new(ctx));
+        let _srv = LateBindServer::start(sock.clone(), Arc::clone(&paths), false).expect("start");
+
+        let base = BindMountReq {
+            magic: MAGIC_BIND,
+            version: PROTO_VERSION,
+            op: BIND_OP_ADD,
+            flags: 0,
+            host_len: 4,
+            guest_len: 4,
+            reserved: 0,
+        };
+
+        // Unknown op -> -EINVAL.
+        assert_eq!(
+            send_rpc(&sock, BindMountReq { op: 99, ..base }, b"/etc", b"/mnt"),
+            -libc::EINVAL
+        );
+
+        // NUL byte inside host or guest path -> -EINVAL.
+        assert_eq!(send_rpc(&sock, base, b"/e\0c", b"/mnt"), -libc::EINVAL);
+        assert_eq!(send_rpc(&sock, base, b"/etc", b"/m\0t"), -libc::EINVAL);
+
+        // Relative host path -> -EINVAL.
+        let rel_host = b"rel/path";
+        assert_eq!(
+            send_rpc(
+                &sock,
+                BindMountReq {
+                    host_len: rel_host.len() as u32,
+                    ..base
+                },
+                rel_host,
+                b"/mnt"
+            ),
+            -libc::EINVAL
+        );
+
+        // Oversized guest path -> -EMSGSIZE.
+        assert_eq!(
+            send_rpc(
+                &sock,
+                BindMountReq {
+                    guest_len: (MAX_BIND_PATH_LEN + 1) as u32,
+                    ..base
+                },
+                b"/etc",
+                &[]
+            ),
+            -libc::EMSGSIZE
+        );
+
+        // Remove "/" -> -EINVAL.
+        assert_eq!(
+            send_rpc(
+                &sock,
+                BindMountReq {
+                    op: BIND_OP_REMOVE,
+                    host_len: 0,
+                    guest_len: 1,
+                    ..base
+                },
+                &[],
+                b"/"
+            ),
+            -libc::EINVAL
+        );
+
+        // Truncated header disconnect must not crash server.
+        {
+            let mut trunc = UnixStream::connect(&sock).expect("connect trunc");
+            trunc.write_all(&[1, 2, 3]).expect("write trunc");
+        }
+        assert_eq!(send_rpc(&sock, base, b"/etc", b"/mnt"), 0);
+    }
 }

@@ -182,7 +182,7 @@ class CaracalDocumentsProvider : DocumentsProvider() {
                 .add(Root.COLUMN_AVAILABLE_BYTES, dir.usableSpace)
         }
 
-        private fun verifyCanonicalBound(rootDir: File, candidate: File, docId: String): File {
+        internal fun verifyCanonicalBound(rootDir: File, candidate: File, docId: String): File {
             val rootCanonical = rootDir.canonicalPath
             val targetCanonical = candidate.canonicalPath
             val inside = targetCanonical == rootCanonical || targetCanonical.startsWith(rootCanonical + File.separator)
@@ -192,7 +192,7 @@ class CaracalDocumentsProvider : DocumentsProvider() {
             return File(targetCanonical)
         }
 
-        private fun sanitizeChildName(displayName: String): String {
+        internal fun sanitizeChildName(displayName: String): String {
             val invalid =
                 displayName.isBlank() ||
                     displayName == "." ||

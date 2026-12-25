@@ -64,7 +64,7 @@ fn trace_sys(f: &mut Vec<SockFilter>, nr: u32) {
     emit(f, BPF_RET | BPF_K, 0, 0, SECCOMP_RET_TRACE);
 }
 
-pub fn install_seccomp(fake_root: bool, anon_exec: bool) -> Result<(), i32> {
+fn build_seccomp_filter(fake_root: bool, anon_exec: bool) -> Vec<SockFilter> {
     let mut f = Vec::with_capacity(128);
 
     // Load syscall number.
@@ -174,6 +174,11 @@ pub fn install_seccomp(fake_root: bool, anon_exec: bool) -> Result<(), i32> {
     }
 
     emit(&mut f, BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW);
+    f
+}
+
+pub fn install_seccomp(fake_root: bool, anon_exec: bool) -> Result<(), i32> {
+    let f = build_seccomp_filter(fake_root, anon_exec);
 
     let prog = SockFprog {
         len: f.len() as libc::c_ushort,
@@ -196,4 +201,105 @@ pub fn install_seccomp(fake_root: bool, anon_exec: bool) -> Result<(), i32> {
         return Err(-crate::mem_io::errno());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn eval_bpf(filter: &[SockFilter], nr: u32, args: [u64; 6]) -> u32 {
+        let mut pc = 0usize;
+        let mut acc = 0u32;
+        while pc < filter.len() {
+            let insn = filter[pc];
+            match insn.code {
+                c if c == (BPF_LD | BPF_W | BPF_ABS) => {
+                    acc = match insn.k {
+                        OFF_NR => nr,
+                        OFF_ARGS_2 => args[2] as u32,
+                        OFF_ARGS_3 => args[3] as u32,
+                        other => panic!("unexpected BPF offset {other}"),
+                    };
+                    pc += 1;
+                }
+                c if c == (BPF_JMP | BPF_JEQ | BPF_K) => {
+                    pc += 1 + if acc == insn.k {
+                        insn.jt as usize
+                    } else {
+                        insn.jf as usize
+                    };
+                }
+                c if c == (BPF_JMP | BPF_JSET | BPF_K) => {
+                    pc += 1 + if (acc & insn.k) != 0 {
+                        insn.jt as usize
+                    } else {
+                        insn.jf as usize
+                    };
+                }
+                c if c == (BPF_RET | BPF_K) => return insn.k,
+                other => panic!("unexpected BPF opcode {other:#x}"),
+            }
+        }
+        panic!("BPF filter fell off the end");
+    }
+
+    #[test]
+    fn seccomp_filter_bounds_and_actions() {
+        let base = build_seccomp_filter(false, false);
+        assert_eq!(base.last().map(|i| i.k), Some(SECCOMP_RET_ALLOW));
+        for (idx, insn) in base.iter().enumerate() {
+            if (insn.code & 0x07) == BPF_JMP {
+                assert!(idx + 1 + (insn.jt as usize) < base.len());
+                assert!(idx + 1 + (insn.jf as usize) < base.len());
+            }
+        }
+
+        for nr in [
+            libc::SYS_execve,
+            libc::SYS_execveat,
+            libc::SYS_openat,
+            libc::SYS_bind,
+            libc::SYS_connect,
+        ] {
+            assert_eq!(eval_bpf(&base, nr as u32, [0; 6]), SECCOMP_RET_TRACE);
+        }
+        for nr in [
+            libc::SYS_read,
+            libc::SYS_write,
+            libc::SYS_close,
+            libc::SYS_clock_gettime,
+            libc::SYS_getuid,
+            libc::SYS_geteuid,
+            libc::SYS_capget,
+            libc::SYS_mmap,
+        ] {
+            assert_eq!(eval_bpf(&base, nr as u32, [0; 6]), SECCOMP_RET_ALLOW);
+        }
+
+        let fr = build_seccomp_filter(true, false);
+        for nr in [libc::SYS_getuid, libc::SYS_geteuid, libc::SYS_capget] {
+            assert_eq!(eval_bpf(&fr, nr as u32, [0; 6]), SECCOMP_RET_TRACE);
+        }
+
+        let ae = build_seccomp_filter(false, true);
+        let rw = [0, 0, (libc::PROT_READ | libc::PROT_WRITE) as u64, 0, 0, 0];
+        let exec_anon = [
+            0,
+            0,
+            (libc::PROT_READ | libc::PROT_EXEC) as u64,
+            libc::MAP_ANONYMOUS as u64,
+            0,
+            0,
+        ];
+        let exec_file = [0, 0, (libc::PROT_READ | libc::PROT_EXEC) as u64, 0, 0, 0];
+        assert_eq!(eval_bpf(&ae, libc::SYS_mmap as u32, rw), SECCOMP_RET_ALLOW);
+        assert_eq!(
+            eval_bpf(&ae, libc::SYS_mmap as u32, exec_anon),
+            SECCOMP_RET_ALLOW
+        );
+        assert_eq!(
+            eval_bpf(&ae, libc::SYS_mmap as u32, exec_file),
+            SECCOMP_RET_TRACE
+        );
+    }
 }

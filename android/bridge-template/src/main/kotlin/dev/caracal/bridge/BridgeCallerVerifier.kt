@@ -37,7 +37,7 @@ object BridgeCallerVerifier {
         }
     }
 
-    private fun decodeSha256Hex(hex: String): ByteArray? {
+    internal fun decodeSha256Hex(hex: String): ByteArray? {
         val normalized = hex.trim().lowercase().replace(":", "")
         if (normalized.length != SHA256_HEX_LEN || normalized.any { !it.isHexDigit() }) {
             return null

@@ -766,3 +766,33 @@ pub unsafe extern "C" fn read(fd: c_int, buf: *mut c_void, count: libc::size_t) 
     let f: ReadFn = core::mem::transmute(ptr);
     f(fd, buf, count)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v4l2_state_defaults_and_format_calc() {
+        let st = V4l2FdState::empty();
+        assert!(!st.used);
+        assert_eq!(st.vfd, -1);
+        assert_eq!(st.sock_fd, -1);
+        assert_eq!(st.width, CAMERA_DEFAULT_WIDTH);
+        assert_eq!(st.height, CAMERA_DEFAULT_HEIGHT);
+        assert_eq!(st.pixelformat, CAMERA_FMT_YUYV);
+        assert_eq!(st.frame_len(), 640 * 480 * 2);
+
+        let pix = st.to_pix_format();
+        assert_eq!(pix.width, 640);
+        assert_eq!(pix.height, 480);
+        assert_eq!(pix.bytesperline, 1280);
+        assert_eq!(pix.sizeimage, 640 * 480 * 2);
+        assert_eq!(pix.field, V4L2_FIELD_NONE);
+        assert_eq!(pix.colorspace, V4L2_COLORSPACE_SRGB);
+
+        assert_eq!(clamp_even(10, CAMERA_MIN_WIDTH, CAMERA_MAX_WIDTH), 160);
+        assert_eq!(clamp_even(641, CAMERA_MIN_WIDTH, CAMERA_MAX_WIDTH), 640);
+        assert_eq!(clamp_even(9999, CAMERA_MIN_WIDTH, CAMERA_MAX_WIDTH), 1920);
+        assert_eq!(clamp_even(121, CAMERA_MIN_HEIGHT, CAMERA_MAX_HEIGHT), 120);
+    }
+}

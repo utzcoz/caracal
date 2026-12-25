@@ -23,7 +23,11 @@ object PhantomProcessDetector {
                     summary = "Phantom Process Monitor unreadable (may be enabled by default)",
                 )
             }
-        return when (rawValue?.lowercase()) {
+        return classifySetting(rawValue, Build.VERSION.RELEASE)
+    }
+
+    internal fun classifySetting(rawValue: String?, release: String): Status =
+        when (rawValue?.lowercase()) {
             "false",
             "0" ->
                 Status(
@@ -39,7 +43,7 @@ object PhantomProcessDetector {
             null ->
                 Status(
                     monitoringEnabled = true,
-                    summary = "Phantom Process Monitor active by default (Android ${Build.VERSION.RELEASE})",
+                    summary = "Phantom Process Monitor active by default (Android $release)",
                 )
             else ->
                 Status(
@@ -47,7 +51,6 @@ object PhantomProcessDetector {
                     summary = "Phantom Process Monitor state unknown ($SETTING_KEY=$rawValue)",
                 )
         }
-    }
 
     fun devOptionsIntent(): Intent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
 }

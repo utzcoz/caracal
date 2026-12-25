@@ -2276,4 +2276,36 @@ mod tests {
             libc::close(sv[1]);
         }
     }
+
+    #[test]
+    fn clipboard_overflow_and_ime_empty_roundtrip() {
+        let overflow = CtrlClipboardHdr {
+            mime_len: u32::MAX,
+            data_len: 10,
+            serial: 1,
+            flags: 0,
+        };
+        assert_eq!(validate_clipboard_hdr(&overflow, 10), Err(-libc::EMSGSIZE));
+
+        let empty_ime = encode_ime_commit_packet(b"").unwrap();
+        let hdr = from_bytes_copy::<MsgHdr>(&empty_ime[..size_of::<MsgHdr>()]).unwrap();
+        assert_eq!(hdr.magic, MAGIC_CTRL);
+        assert_eq!(hdr.version, PROTO_VERSION);
+        assert_eq!(hdr.msg_type, CTRL_IME_COMMIT);
+        assert_eq!(hdr.payload_len as usize, size_of::<CtrlImeCommitHdr>());
+        let body = from_bytes_copy::<CtrlImeCommitHdr>(&empty_ime[size_of::<MsgHdr>()..]).unwrap();
+        assert_eq!(body.text_len, 0);
+        assert_eq!(body.cursor_pos, 0);
+
+        let exact_cb = encode_clipboard_packet(
+            &vec![b'm'; CTRL_MAX_MIME_BYTES],
+            &vec![b'd'; CTRL_MAX_CLIP_BYTES as usize],
+            u32::MAX,
+        )
+        .unwrap();
+        let cb_hdr = from_bytes_copy::<MsgHdr>(&exact_cb[..size_of::<MsgHdr>()]).unwrap();
+        let cb_meta =
+            from_bytes_copy::<CtrlClipboardHdr>(&exact_cb[size_of::<MsgHdr>()..]).unwrap();
+        assert_eq!(validate_clipboard_hdr(&cb_meta, cb_hdr.payload_len), Ok(()));
+    }
 }

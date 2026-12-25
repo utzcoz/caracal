@@ -19,4 +19,5 @@ android {
 dependencies {
     api(project(":backend-api"))
     api(project(":core-protocol"))
+    testImplementation("junit:junit:4.13.2")
 }

@@ -144,5 +144,21 @@ mod tests {
             find_profile("CHROMIUM").unwrap().display_mode,
             DisplayMode::Wayland
         );
+        assert_eq!(DisplayMode::Wayland.as_str(), "wayland");
+        assert_eq!(DisplayMode::Xwayland.as_str(), "xwayland");
+        for profile in QUIRK_PROFILES {
+            assert!(
+                !profile.env_vars.is_empty(),
+                "empty env for {}",
+                profile.name
+            );
+            assert!(
+                !profile.gpu_ozone_flags.is_empty(),
+                "empty flags for {}",
+                profile.name
+            );
+            assert!(print_quirk_env(profile.name));
+        }
+        assert!(!print_quirk_env("no-such-app"));
     }
 }

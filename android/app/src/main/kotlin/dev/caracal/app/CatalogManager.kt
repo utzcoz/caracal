@@ -1,13 +1,13 @@
 package dev.caracal.app
 
 import android.content.Context
-import android.util.Base64
 import android.util.Log
 import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyFactory
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
+import java.util.Base64
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -63,8 +63,8 @@ object CatalogManager {
 
     fun verifyRaw(data: ByteArray, sigBase64: String, pubkeyBase64: String): Boolean =
         try {
-            val sigBytes = Base64.decode(sigBase64.trim(), Base64.DEFAULT)
-            val keyBytes = Base64.decode(pubkeyBase64.trim(), Base64.DEFAULT)
+            val sigBytes = Base64.getMimeDecoder().decode(sigBase64.trim())
+            val keyBytes = Base64.getMimeDecoder().decode(pubkeyBase64.trim())
             val pubKey = KeyFactory.getInstance(SIGNATURE_ALGO).generatePublic(X509EncodedKeySpec(keyBytes))
             val verifier = Signature.getInstance(SIGNATURE_ALGO)
             verifier.initVerify(pubKey)

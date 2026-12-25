@@ -62,4 +62,4 @@ jobs:
           ./catalog/verify-catalog.sh
       - name: Check formatting, static analysis, unit tests, and build Play and FOSS debug APKs
         working-directory: android
-        run: gradle spotlessCheck detekt :bridge-template:testDebugUnitTest :backend-shizuku:testDebugUnitTest :backend-avf:testDebugUnitTest :backend-root:testDebugUnitTest :app:assemblePlayDebug :app:assembleFossDebug --no-daemon
+        run: gradle spotlessCheck detekt :core-protocol:testDebugUnitTest :backend-tracebox:testDebugUnitTest :bridge-template:testDebugUnitTest :backend-shizuku:testDebugUnitTest :backend-avf:testDebugUnitTest :backend-root:testDebugUnitTest :app:testPlayDebugUnitTest :app:assemblePlayDebug :app:assembleFossDebug --no-daemon
