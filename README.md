@@ -127,6 +127,7 @@ caracal/
 ## Documentation
 
 - [App Structure & UI Design](docs/APP_UI_DESIGN.md)
+- [Linux Subsystem Update & User Architecture](docs/LINUX_SUBSYSTEM_UPDATE_AND_USERS.md)
 - [Architecture Design](docs/ARCHITECTURE.md)
 - [Wire Protocol Specification (`v1`)](docs/PROTOCOL.md)
 - [Security Architecture & Threat Model](docs/SECURITY.md)
