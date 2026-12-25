@@ -92,7 +92,7 @@ class CaracalRuntimeInstrumentationTest {
     fun documentsProviderCrudAndRootDeleteRejected() {
         val resolver = context.contentResolver
         val authority = "${context.packageName}.documents"
-        val rootUri = DocumentsContract.buildDocumentUri(authority, CaracalDocumentsProvider.ROOT_ROOT)
+        val rootUri = DocumentsContract.buildDocumentUri(authority, CaracalDocumentsProvider.ROOT_HOME)
         val docName = "caracal_inst_${System.nanoTime()}.txt"
         val docUri = DocumentsContract.createDocument(resolver, rootUri, "text/plain", docName)
         assertNotNull(docUri)

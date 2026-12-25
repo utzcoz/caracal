@@ -159,6 +159,7 @@ object RootfsProvisioner {
 
     fun applyGuestOverlay(context: Context, rootfsDir: File) {
         GuestOverlayInstaller.apply(context, rootfsDir)
+        SubsystemMigrator.ensureStandardUserAndMigrateRoot(rootfsDir)
     }
 
     private fun streamUrlToFile(
@@ -328,15 +329,24 @@ private object GuestOverlayInstaller {
         if (entries.isEmpty()) {
             val dest = File(rootfsDir, relOut)
             dest.parentFile?.mkdirs()
-            if (dest.exists() || isSymlink(dest)) dest.delete()
+            val tmp = File(dest.parentFile, "${dest.name}.caracal-tmp")
             am.open(assetPath).use { input ->
-                FileOutputStream(dest).use { output -> input.copyTo(output) }
+                FileOutputStream(tmp).use { output ->
+                    input.copyTo(output)
+                    runCatching { output.fd.sync() }
+                }
             }
             val isExec =
                 relOut.startsWith("usr/local/bin/") ||
+                    relOut.startsWith("usr/local/libexec/") ||
                     relOut.startsWith("usr/sbin/") ||
                     (relOut.startsWith("usr/local/lib/") && relOut.endsWith(".so"))
-            runCatching { Os.chmod(dest.absolutePath, if (isExec) MODE_EXEC else MODE_FILE) }
+            runCatching { Os.chmod(tmp.absolutePath, if (isExec) MODE_EXEC else MODE_FILE) }
+            runCatching { Os.rename(tmp.absolutePath, dest.absolutePath) }
+                .onFailure {
+                    tmp.delete()
+                    throw it
+                }
             return
         }
         for (child in entries) {

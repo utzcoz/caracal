@@ -89,7 +89,7 @@ internal class BridgesDemoRunner(
     private fun verifyDocumentsProvider(): Boolean {
         val resolver = context.contentResolver
         val authority = "${context.packageName}.documents"
-        val rootUri = DocumentsContract.buildDocumentUri(authority, CaracalDocumentsProvider.ROOT_ROOT)
+        val rootUri = DocumentsContract.buildDocumentUri(authority, CaracalDocumentsProvider.ROOT_HOME)
         val docUri = DocumentsContract.createDocument(resolver, rootUri, "text/plain", DOC_TEST_FILENAME)
         if (docUri == null) {
             log("Bridges: docs createDocument returned null")

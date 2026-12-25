@@ -19,8 +19,7 @@ class CaracalDocumentsProvider : DocumentsProvider() {
     override fun queryRoots(projection: Array<out String>?): Cursor {
         val ctx = context ?: throw FileNotFoundException("Provider context unavailable")
         val cursor = MatrixCursor(projection ?: DEFAULT_ROOT_PROJECTION)
-        addRootRow(cursor, ROOT_HOME, "Caracal Home", resolveRootDir(ctx, ROOT_HOME))
-        addRootRow(cursor, ROOT_ROOT, "Caracal Root", resolveRootDir(ctx, ROOT_ROOT))
+        addRootRow(cursor, ROOT_HOME, ROOT_HOME_TITLE, resolveRootDir(ctx, ROOT_HOME))
         return cursor
     }
 
@@ -139,6 +138,8 @@ class CaracalDocumentsProvider : DocumentsProvider() {
     companion object {
         const val ROOT_HOME = "home"
         const val ROOT_ROOT = "root"
+        internal const val ROOT_HOME_TITLE = "Caracal Files"
+        private const val ROOT_HOME_SUBDIR = "rootfs/home/caracal"
         private const val OCTET_STREAM_MIME = "application/octet-stream"
 
         private val DEFAULT_ROOT_PROJECTION =
@@ -161,15 +162,14 @@ class CaracalDocumentsProvider : DocumentsProvider() {
                 Document.COLUMN_FLAGS,
             )
 
-        private fun resolveRootDir(context: Context, rootId: String): File {
-            val subDir =
-                when (rootId) {
-                    ROOT_HOME -> "rootfs/home"
-                    ROOT_ROOT -> "rootfs/root"
-                    else -> throw FileNotFoundException("Unknown root ID '$rootId'")
-                }
-            return File(context.filesDir, subDir).apply { if (!exists()) mkdirs() }
-        }
+        internal fun rootSubdirFor(rootId: String): String =
+            when (rootId) {
+                ROOT_HOME -> ROOT_HOME_SUBDIR
+                else -> throw FileNotFoundException("Unknown root ID '$rootId'")
+            }
+
+        private fun resolveRootDir(context: Context, rootId: String): File =
+            File(context.filesDir, rootSubdirFor(rootId)).apply { if (!exists()) mkdirs() }
 
         private fun addRootRow(cursor: MatrixCursor, rootId: String, title: String, dir: File) {
             val flags = Root.FLAG_LOCAL_ONLY or Root.FLAG_SUPPORTS_CREATE or Root.FLAG_SUPPORTS_IS_CHILD

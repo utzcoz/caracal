@@ -3,7 +3,9 @@ package dev.caracal.app
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import dev.caracal.backend.tracebox.HostDnsResolver
 import dev.caracal.backend.tracebox.RootfsProvisioner
+import dev.caracal.backend.tracebox.SubsystemMigrator
 import dev.caracal.backend.tracebox.TraceboxBackend
 import dev.caracal.protocol.CaracalHostNative
 import java.io.File
@@ -19,12 +21,19 @@ data class StoreOpResult(
     val message: String,
 )
 
+data class SystemUpdateInfo(
+    val upgradableCount: Int,
+    val packageNames: List<String>,
+    val summary: String,
+)
+
 class AppStoreManager(
     private val context: Context,
     private val backend: TraceboxBackend,
 ) {
     private val appContext = context.applicationContext
     private val rootfsDir = File(appContext.filesDir, "rootfs")
+    private val env = StoreEnvironment(appContext, backend, rootfsDir)
 
     fun isRootfsReady(): Boolean = File(rootfsDir, "etc/debian_version").isFile
 
@@ -37,32 +46,28 @@ class AppStoreManager(
         }
     }
 
-    fun updatePackages(onOutput: (String) -> Unit = {}): StoreOpResult {
+    fun readSchemaVersion(): Int = SubsystemMigrator.readSchemaVersion(rootfsDir)
+
+    fun updatePackages(onOutput: (String) -> Unit = {}): StoreOpResult =
         if (!isRootfsReady()) {
-            return StoreOpResult(
-                success = false,
-                exitCode = -1,
-                message = "Debian 13 environment is not initialized yet.",
-            )
+            StoreRuntime.notReadyResult()
+        } else {
+            StorePackages.updateIndex(env, onOutput)
         }
-        onOutput("Updating APT package index...")
-        val exitCode =
-            StoreRuntime.runRootfsShell(
-                backend,
-                rootfsDir,
-                "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get update",
-                emptyList(),
-                emptyMap(),
-                onOutput,
-            )
-        val msg =
-            if (exitCode == 0) {
-                "Package index updated"
-            } else {
-                "apt-get update failed (exit=$exitCode)"
-            }
-        return StoreOpResult(success = exitCode == 0, exitCode = exitCode, message = msg)
-    }
+
+    fun checkSystemUpdates(onOutput: (String) -> Unit = {}): SystemUpdateInfo =
+        if (!isRootfsReady()) {
+            SystemUpdateInfo(0, emptyList(), "Debian 13 environment is not initialized yet.")
+        } else {
+            StorePackages.checkSystemUpdates(env, onOutput)
+        }
+
+    fun upgradeSystemPackages(onOutput: (String) -> Unit = {}): StoreOpResult =
+        if (!isRootfsReady()) {
+            StoreRuntime.notReadyResult()
+        } else {
+            StorePackages.upgradeSystemPackages(env, onOutput)
+        }
 
     fun detectInstalledPackages(hostArch: HostArchitecture = HostArchitecture.detect()): Set<String> =
         detectInstalledPackages(rootfsDir, hostArch)
@@ -71,114 +76,39 @@ class AppStoreManager(
         app: CatalogManager.CatalogApp,
         hostArch: HostArchitecture = HostArchitecture.detect(),
         onOutput: (String) -> Unit = {},
-    ): StoreOpResult {
-        val guard = preflightFailure(app, hostArch)
-        return guard ?: runInstall(app.resolveFor(hostArch), onOutput)
-    }
+    ): StoreOpResult =
+        StoreRuntime.preflightFailure(isRootfsReady(), app, hostArch)
+            ?: StorePackages.runInstall(env, app.resolveFor(hostArch), onOutput)
 
     fun uninstallApp(
         app: CatalogManager.CatalogApp,
         hostArch: HostArchitecture = HostArchitecture.detect(),
         onOutput: (String) -> Unit = {},
-    ): StoreOpResult {
-        val guard = preflightFailure(app, hostArch)
-        return guard ?: runUninstall(app.resolveFor(hostArch), onOutput)
-    }
+    ): StoreOpResult =
+        StoreRuntime.preflightFailure(isRootfsReady(), app, hostArch)
+            ?: StorePackages.runUninstall(env, app.resolveFor(hostArch), onOutput)
 
     fun launchApp(
         app: CatalogManager.CatalogApp,
         hostArch: HostArchitecture = HostArchitecture.detect(),
         onOutput: (String) -> Unit = {},
     ): StoreOpResult {
-        val guard = preflightFailure(app, hostArch)
+        val guard = StoreRuntime.preflightFailure(isRootfsReady(), app, hostArch)
         val sessionDir = CaracalHostService.sessionDir(appContext).apply { mkdirs() }
         val xdgDir = CaracalHostService.xdgDir(appContext).apply { mkdirs() }
         return when {
             guard != null -> guard
-            !StoreRuntime.ensureBrokerAndCompositor(
-                appContext,
-                backend,
-                rootfsDir,
-                sessionDir,
-                xdgDir,
-                onOutput,
-            ) -> StoreOpResult(success = false, exitCode = -1, message = "Compositor failed to connect")
-            else -> {
-                val spec = app.resolveFor(hostArch)
-                val env =
-                    mapOf(
-                        "CARACAL_HOST_DIR" to GUEST_SESSION_DIR,
-                        "XDG_RUNTIME_DIR" to GUEST_XDG_DIR,
-                        "WAYLAND_DISPLAY" to "wayland-0",
-                        "LD_LIBRARY_PATH" to "/usr/local/lib",
-                        "CARACAL_QUIRK_PROFILE" to app.quirkProfile,
-                    )
-                val binds =
-                    listOf(sessionDir.absolutePath to GUEST_SESSION_DIR, xdgDir.absolutePath to GUEST_XDG_DIR)
-                onOutput("Launching ${app.name} (${hostArch.catalogArch}): ${spec.exec}")
-                StoreRuntime.startDetachedShell(
-                    backend,
-                    rootfsDir,
-                    spec.exec,
-                    binds,
-                    env,
-                    onOutput,
-                    "app_${app.id}",
-                )
-                StoreOpResult(success = true, exitCode = 0, message = "Launched ${app.name}")
-            }
+            !StoreRuntime.ensureBrokerAndCompositor(env, sessionDir, xdgDir, onOutput) ->
+                StoreOpResult(success = false, exitCode = -1, message = "Compositor failed to connect")
+            else -> StoreRuntime.launchDesktopApp(env, xdgDir, app, hostArch, onOutput)
         }
-    }
-
-    private fun preflightFailure(app: CatalogManager.CatalogApp, hostArch: HostArchitecture): StoreOpResult? =
-        when {
-            !app.supports(hostArch) ->
-                StoreOpResult(
-                    success = false,
-                    exitCode = -1,
-                    message = "${app.name} does not support ${hostArch.displayLabel}",
-                )
-            !isRootfsReady() ->
-                StoreOpResult(
-                    success = false,
-                    exitCode = -1,
-                    message = "Debian 13 rootfs not ready. Return to Home and tap Bootstrap first.",
-                )
-            else -> null
-        }
-
-    private fun runInstall(spec: CatalogManager.ResolvedAppSpec, onOutput: (String) -> Unit): StoreOpResult =
-        try {
-            if (spec.debUrl != null) {
-                StoreRuntime.installFromDebUrl(appContext, backend, rootfsDir, spec, onOutput)
-            } else {
-                StoreRuntime.installViaApt(backend, rootfsDir, spec, onOutput)
-            }
-        } catch (e: IOException) {
-            onOutput("Install error: ${e.message}")
-            StoreOpResult(success = false, exitCode = -1, message = "Install failed: ${e.message}")
-        } catch (e: InterruptedException) {
-            Thread.currentThread().interrupt()
-            StoreOpResult(success = false, exitCode = -1, message = "Install interrupted")
-        }
-
-    private fun runUninstall(
-        spec: CatalogManager.ResolvedAppSpec,
-        onOutput: (String) -> Unit,
-    ): StoreOpResult {
-        val pkgArgs = spec.packages.joinToString(" ") { shellQuote(it) }
-        val cmd = "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get remove -y -- $pkgArgs"
-        onOutput("Removing ${spec.app.name} (${spec.hostArch.catalogArch})...")
-        val exitCode = StoreRuntime.runRootfsShell(backend, rootfsDir, cmd, emptyList(), emptyMap(), onOutput)
-        val msg = if (exitCode == 0) "Removed ${spec.app.name}" else "apt-get remove failed (exit=$exitCode)"
-        return StoreOpResult(success = exitCode == 0, exitCode = exitCode, message = msg)
     }
 
     companion object {
         private const val TAG = "CaracalStore"
         internal const val GUEST_STAGE_DIR = "/tmp/store-install"
         internal const val GUEST_SESSION_DIR = "/run/caracal-host/session"
-        internal const val GUEST_XDG_DIR = "/run/xdg"
+        internal const val GUEST_XDG_DIR = "/run/user/1000"
 
         fun detectInstalledPackages(
             rootfs: File,
@@ -225,6 +155,15 @@ class AppStoreManager(
             return installed
         }
 
+        internal fun parseUpgradablePackages(simulationOutput: String): List<String> =
+            simulationOutput
+                .lineSequence()
+                .filter { it.startsWith("Inst ") }
+                .map { it.removePrefix("Inst ").substringBefore(' ').trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .toList()
+
         fun isInstalled(
             app: CatalogManager.CatalogApp,
             installedPackages: Set<String>,
@@ -249,95 +188,71 @@ class AppStoreManager(
     }
 }
 
+private enum class TraceboxPersona {
+    ADMIN,
+    COMPOSITOR,
+    USER,
+}
+
+private data class StoreEnvironment(
+    val appContext: Context,
+    val backend: TraceboxBackend,
+    val rootfsDir: File,
+)
+
+private data class ShellLaunchSpec(
+    val command: String,
+    val binds: List<Pair<String, String>> = emptyList(),
+    val extraEnv: Map<String, String> = emptyMap(),
+    val persona: TraceboxPersona = TraceboxPersona.ADMIN,
+)
+
 private object StoreRuntime {
     private const val OP_TIMEOUT_SECONDS = 300L
     private const val COMPOSITOR_TIMEOUT_MS = 5_000L
     private const val POLL_MS = 50L
-    private const val CONNECT_TIMEOUT_MS = 20_000
-    private const val READ_TIMEOUT_MS = 120_000
-    private const val HTTP_OK_START = 200
-    private const val HTTP_OK_END = 299
+    private const val GUEST_PULSE_SERVER = "unix:/run/user/1000/pulse/native"
+    private const val GUEST_SHIM_SO = "/usr/local/lib/libcaracal_shim.so"
 
-    fun installViaApt(
-        backend: TraceboxBackend,
-        rootfsDir: File,
-        spec: CatalogManager.ResolvedAppSpec,
-        onOutput: (String) -> Unit,
-    ): StoreOpResult {
-        val pkgArgs = spec.packages.joinToString(" ") { AppStoreManager.shellQuote(it) }
-        val archOpt = AppStoreManager.shellQuote("APT::Architecture=${spec.hostArch.debianArch}")
-        val cmd =
-            "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get update && " +
-                "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get install -y -o $archOpt -- $pkgArgs"
-        val pkgs = spec.packages.joinToString(" ")
-        onOutput("Installing ${spec.app.name} via APT (${spec.hostArch.debianArch}): $pkgs")
-        val exitCode = runRootfsShell(backend, rootfsDir, cmd, emptyList(), emptyMap(), onOutput)
-        val msg =
-            if (exitCode == 0) {
-                "Installed ${spec.app.name} (${spec.hostArch.catalogArch})"
-            } else {
-                "apt-get install failed (exit=$exitCode)"
-            }
-        return StoreOpResult(success = exitCode == 0, exitCode = exitCode, message = msg)
-    }
+    fun notReadyResult(): StoreOpResult =
+        StoreOpResult(
+            success = false,
+            exitCode = -1,
+            message = "Debian 13 environment is not initialized yet.",
+        )
 
-    fun installFromDebUrl(
-        appContext: Context,
-        backend: TraceboxBackend,
-        rootfsDir: File,
-        spec: CatalogManager.ResolvedAppSpec,
-        onOutput: (String) -> Unit,
-    ): StoreOpResult {
-        val debUrl = requireNotNull(spec.debUrl)
-        val stageDir = File(appContext.filesDir, "tmp/store-install").apply { mkdirs() }
-        val debFile = File(stageDir, "${spec.app.id}-${spec.hostArch.catalogArch}.deb")
-        return try {
-            onOutput("Downloading ${spec.app.name} (${spec.hostArch.catalogArch})...")
-            downloadDeb(debUrl, debFile)
-            val guestDeb = "${AppStoreManager.GUEST_STAGE_DIR}/${debFile.name}"
-            val archOpt = AppStoreManager.shellQuote("APT::Architecture=${spec.hostArch.debianArch}")
-            val cmd =
-                "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get update && " +
-                    "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get install -y " +
-                    "-o $archOpt ${AppStoreManager.shellQuote(guestDeb)}"
-            val binds = listOf(stageDir.absolutePath to AppStoreManager.GUEST_STAGE_DIR)
-            onOutput("Installing ${debFile.name} via apt-get...")
-            val exitCode = runRootfsShell(backend, rootfsDir, cmd, binds, emptyMap(), onOutput)
-            val msg =
-                if (exitCode == 0) {
-                    "Installed ${spec.app.name} (${spec.hostArch.catalogArch})"
-                } else {
-                    ".deb install failed (exit=$exitCode)"
-                }
-            StoreOpResult(success = exitCode == 0, exitCode = exitCode, message = msg)
-        } finally {
-            debFile.delete()
+    fun preflightFailure(
+        rootfsReady: Boolean,
+        app: CatalogManager.CatalogApp,
+        hostArch: HostArchitecture,
+    ): StoreOpResult? =
+        when {
+            !app.supports(hostArch) ->
+                StoreOpResult(
+                    success = false,
+                    exitCode = -1,
+                    message = "${app.name} does not support ${hostArch.displayLabel}",
+                )
+            !rootfsReady ->
+                StoreOpResult(
+                    success = false,
+                    exitCode = -1,
+                    message = "Debian 13 rootfs not ready. Return to Home and tap Bootstrap first.",
+                )
+            else -> null
         }
-    }
 
     fun ensureBrokerAndCompositor(
-        appContext: Context,
-        backend: TraceboxBackend,
-        rootfsDir: File,
+        env: StoreEnvironment,
         sessionDir: File,
         xdgDir: File,
         onOutput: (String) -> Unit,
     ): Boolean {
         val ctrlSock = File(sessionDir, "ctrl.sock")
-        CaracalHostService.start(appContext)
+        CaracalHostService.start(env.appContext)
         val brokerReady =
             awaitCondition(COMPOSITOR_TIMEOUT_MS) { ctrlSock.exists() && CaracalHostService.isRunning() }
-        var compBin =
-            listOf("/usr/local/bin/caracal-compositor", "/usr/bin/caracal-compositor").firstOrNull {
-                File(rootfsDir, it.removePrefix("/")).exists()
-            }
-        if (compBin == null) {
-            runCatching { RootfsProvisioner.applyGuestOverlay(appContext, rootfsDir) }
-            compBin =
-                listOf("/usr/local/bin/caracal-compositor", "/usr/bin/caracal-compositor").firstOrNull {
-                    File(rootfsDir, it.removePrefix("/")).exists()
-                }
-        }
+        val compBin = findOrRestoreCompositor(env)
         return when {
             !brokerReady -> false
             CaracalHostNative.nativeIsCtrlConnected() -> true
@@ -346,49 +261,73 @@ private object StoreRuntime {
                 false
             }
             else -> {
-                val binds =
-                    listOf(
-                        sessionDir.absolutePath to AppStoreManager.GUEST_SESSION_DIR,
-                        xdgDir.absolutePath to AppStoreManager.GUEST_XDG_DIR,
+                val spec =
+                    ShellLaunchSpec(
+                        command = "exec $compBin",
+                        binds =
+                            listOf(
+                                sessionDir.absolutePath to AppStoreManager.GUEST_SESSION_DIR,
+                                xdgDir.absolutePath to AppStoreManager.GUEST_XDG_DIR,
+                            ),
+                        extraEnv =
+                            mapOf(
+                                "CARACAL_HOST_DIR" to AppStoreManager.GUEST_SESSION_DIR,
+                                "XDG_RUNTIME_DIR" to AppStoreManager.GUEST_XDG_DIR,
+                                "WAYLAND_DISPLAY" to "wayland-0",
+                                "LD_LIBRARY_PATH" to "/usr/local/lib",
+                                "PULSE_SERVER" to GUEST_PULSE_SERVER,
+                            ),
+                        persona = TraceboxPersona.COMPOSITOR,
                     )
-                val env =
-                    mapOf(
-                        "CARACAL_HOST_DIR" to AppStoreManager.GUEST_SESSION_DIR,
-                        "XDG_RUNTIME_DIR" to AppStoreManager.GUEST_XDG_DIR,
-                        "WAYLAND_DISPLAY" to "wayland-0",
-                        "LD_LIBRARY_PATH" to "/usr/local/lib",
-                    )
-                startDetachedShell(backend, rootfsDir, "exec $compBin", binds, env, onOutput, "compositor")
+                startDetachedShell(env, spec, onOutput, "compositor")
                 awaitCondition(COMPOSITOR_TIMEOUT_MS) { CaracalHostNative.nativeIsCtrlConnected() }
             }
         }
     }
 
-    fun runRootfsShell(
-        backend: TraceboxBackend,
-        rootfsDir: File,
-        command: String,
-        binds: List<Pair<String, String>>,
-        extraEnv: Map<String, String>,
+    fun launchDesktopApp(
+        env: StoreEnvironment,
+        xdgDir: File,
+        app: CatalogManager.CatalogApp,
+        hostArch: HostArchitecture,
         onOutput: (String) -> Unit,
-    ): Int {
-        val proc = buildTraceboxProcess(backend, rootfsDir, command, binds, extraEnv).start()
+    ): StoreOpResult {
+        val resolved = app.resolveFor(hostArch)
+        val spec =
+            ShellLaunchSpec(
+                command = resolved.exec,
+                binds = listOf(xdgDir.absolutePath to AppStoreManager.GUEST_XDG_DIR),
+                extraEnv =
+                    mapOf(
+                        "XDG_RUNTIME_DIR" to AppStoreManager.GUEST_XDG_DIR,
+                        "WAYLAND_DISPLAY" to "wayland-0",
+                        "LD_LIBRARY_PATH" to "/usr/local/lib",
+                        "LD_PRELOAD" to GUEST_SHIM_SO,
+                        "PULSE_SERVER" to GUEST_PULSE_SERVER,
+                        "CARACAL_QUIRK_PROFILE" to app.quirkProfile,
+                    ),
+                persona = TraceboxPersona.USER,
+            )
+        onOutput("Launching ${app.name} (${hostArch.catalogArch}): ${resolved.exec}")
+        startDetachedShell(env, spec, onOutput, "app_${app.id}")
+        return StoreOpResult(success = true, exitCode = 0, message = "Launched ${app.name}")
+    }
+
+    fun runRootfsShell(env: StoreEnvironment, spec: ShellLaunchSpec, onOutput: (String) -> Unit): Int {
+        val proc = StoreProcessBuilder.build(env, spec).start()
         proc.inputStream.bufferedReader().useLines { lines -> lines.forEach { onOutput(it) } }
         val exited = proc.waitFor(OP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         if (!exited) proc.destroyForcibly()
         return if (exited) proc.exitValue() else -1
     }
 
-    fun startDetachedShell(
-        backend: TraceboxBackend,
-        rootfsDir: File,
-        command: String,
-        binds: List<Pair<String, String>>,
-        extraEnv: Map<String, String>,
+    private fun startDetachedShell(
+        env: StoreEnvironment,
+        spec: ShellLaunchSpec,
         onOutput: (String) -> Unit,
         prefix: String,
     ): Process =
-        buildTraceboxProcess(backend, rootfsDir, command, binds, extraEnv).start().also { proc ->
+        StoreProcessBuilder.build(env, spec).start().also { proc ->
             Thread {
                 runCatching {
                     proc.inputStream.bufferedReader().useLines { lines ->
@@ -401,6 +340,260 @@ private object StoreRuntime {
                     start()
                 }
         }
+
+    private fun findOrRestoreCompositor(env: StoreEnvironment): String? {
+        val candidates = listOf("/usr/local/bin/caracal-compositor", "/usr/bin/caracal-compositor")
+        val existing = candidates.firstOrNull { File(env.rootfsDir, it.removePrefix("/")).exists() }
+        if (existing != null) return existing
+        runCatching { RootfsProvisioner.applyGuestOverlay(env.appContext, env.rootfsDir) }
+        return candidates.firstOrNull { File(env.rootfsDir, it.removePrefix("/")).exists() }
+    }
+
+    private fun awaitCondition(timeoutMs: Long, predicate: () -> Boolean): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (predicate()) return true
+            Thread.sleep(POLL_MS)
+        }
+        return predicate()
+    }
+}
+
+private object StoreProcessBuilder {
+    private const val USER_GROUPS = "1000,27,29,44,46"
+
+    fun build(env: StoreEnvironment, spec: ShellLaunchSpec): ProcessBuilder {
+        val allBinds = spec.binds + resolveDnsBinds(env)
+        val args =
+            ArrayList<String>().apply {
+                add(env.backend.traceboxFile.absolutePath)
+                add("-r")
+                add(env.rootfsDir.absolutePath)
+                add("-l")
+                add(env.backend.loaderFile.absolutePath)
+                addAll(personaFlags(spec.persona))
+                add("--anon-exec")
+                for ((host, guest) in allBinds) {
+                    add("-b")
+                    add("$host:$guest")
+                }
+                add("--")
+                add("/bin/sh")
+                add("-c")
+                add(spec.command)
+            }
+        val pb =
+            ProcessBuilder(args)
+                .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
+                .redirectErrorStream(true)
+        pb.environment().putAll(personaBaseEnv(spec.persona) + spec.extraEnv)
+        return pb
+    }
+
+    private fun resolveDnsBinds(env: StoreEnvironment): List<Pair<String, String>> {
+        if (!HostDnsResolver.shouldBindDynamicResolv(env.rootfsDir)) return emptyList()
+        val hostResolv = File(env.appContext.filesDir, "run/resolv.conf")
+        val resolvFile = HostDnsResolver.syncResolvConf(env.appContext, hostResolv)
+        return listOf(resolvFile.absolutePath to "/etc/resolv.conf")
+    }
+
+    private fun personaFlags(persona: TraceboxPersona): List<String> =
+        when (persona) {
+            TraceboxPersona.ADMIN -> listOf("-0", "--landlock-profile", "admin")
+            TraceboxPersona.COMPOSITOR ->
+                listOf(
+                    "--uid",
+                    SubsystemMigrator.DEFAULT_UID.toString(),
+                    "--gid",
+                    SubsystemMigrator.DEFAULT_UID.toString(),
+                    "--landlock-profile",
+                    "compositor",
+                )
+            TraceboxPersona.USER ->
+                listOf(
+                    "--uid",
+                    SubsystemMigrator.DEFAULT_UID.toString(),
+                    "--gid",
+                    SubsystemMigrator.DEFAULT_UID.toString(),
+                    "--groups",
+                    USER_GROUPS,
+                    "--landlock-profile",
+                    "user",
+                )
+        }
+
+    private fun personaBaseEnv(persona: TraceboxPersona): Map<String, String> =
+        when (persona) {
+            TraceboxPersona.ADMIN ->
+                mapOf(
+                    "PATH" to MainActivity.GUEST_PATH,
+                    "HOME" to "/root",
+                    "XZ_OPT" to "-T1",
+                    "ZSTD_NBTHREADS" to "1",
+                )
+            TraceboxPersona.COMPOSITOR,
+            TraceboxPersona.USER ->
+                mapOf(
+                    "PATH" to MainActivity.GUEST_PATH,
+                    "USER" to SubsystemMigrator.DEFAULT_USER,
+                    "LOGNAME" to SubsystemMigrator.DEFAULT_USER,
+                    "HOME" to SubsystemMigrator.DEFAULT_HOME,
+                )
+        }
+}
+
+private object StorePackages {
+    private const val CONNECT_TIMEOUT_MS = 20_000
+    private const val READ_TIMEOUT_MS = 120_000
+    private const val HTTP_OK_START = 200
+    private const val HTTP_OK_END = 299
+
+    fun updateIndex(env: StoreEnvironment, onOutput: (String) -> Unit): StoreOpResult {
+        onOutput("Updating APT package index...")
+        val cmd = "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get update"
+        val exitCode = StoreRuntime.runRootfsShell(env, ShellLaunchSpec(cmd), onOutput)
+        val msg = if (exitCode == 0) "Package index updated" else "apt-get update failed (exit=$exitCode)"
+        return StoreOpResult(success = exitCode == 0, exitCode = exitCode, message = msg)
+    }
+
+    fun checkSystemUpdates(env: StoreEnvironment, onOutput: (String) -> Unit): SystemUpdateInfo {
+        onOutput("Refreshing package lists...")
+        val updateExit =
+            StoreRuntime.runRootfsShell(
+                env,
+                ShellLaunchSpec("DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get update"),
+                onOutput,
+            )
+        val info =
+            if (updateExit != 0) {
+                SystemUpdateInfo(0, emptyList(), "apt-get update failed (exit=$updateExit)")
+            } else {
+                val lines = ArrayList<String>()
+                val simCmd = "/usr/bin/apt-get -s -o Debug::NoLocking=true upgrade"
+                val simExit = StoreRuntime.runRootfsShell(env, ShellLaunchSpec(simCmd)) { lines.add(it) }
+                if (simExit != 0) {
+                    SystemUpdateInfo(0, emptyList(), "Update check failed (exit=$simExit)")
+                } else {
+                    val packages = AppStoreManager.parseUpgradablePackages(lines.joinToString("\n"))
+                    val summary =
+                        when (packages.size) {
+                            0 -> "System is up to date"
+                            1 -> "1 package update available"
+                            else -> "${packages.size} package updates available"
+                        }
+                    onOutput(summary)
+                    SystemUpdateInfo(packages.size, packages, summary)
+                }
+            }
+        return info
+    }
+
+    fun upgradeSystemPackages(env: StoreEnvironment, onOutput: (String) -> Unit): StoreOpResult {
+        val dpkgUpdates = File(env.rootfsDir, "var/lib/dpkg/updates").listFiles().orEmpty()
+        if (dpkgUpdates.isNotEmpty()) {
+            onOutput("Recovering interrupted dpkg transaction...")
+            val recoverCmd = "DEBIAN_FRONTEND=noninteractive /usr/bin/dpkg --configure -a"
+            val recoverExit = StoreRuntime.runRootfsShell(env, ShellLaunchSpec(recoverCmd), onOutput)
+            if (recoverExit != 0) {
+                return StoreOpResult(
+                    success = false,
+                    exitCode = recoverExit,
+                    message = "dpkg recovery failed (exit=$recoverExit)",
+                )
+            }
+        }
+        onOutput("Upgrading system packages...")
+        val cmd = "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get upgrade -y"
+        val exitCode = StoreRuntime.runRootfsShell(env, ShellLaunchSpec(cmd), onOutput)
+        val msg = if (exitCode == 0) "System packages upgraded" else "apt-get upgrade failed (exit=$exitCode)"
+        return StoreOpResult(success = exitCode == 0, exitCode = exitCode, message = msg)
+    }
+
+    fun runInstall(
+        env: StoreEnvironment,
+        spec: CatalogManager.ResolvedAppSpec,
+        onOutput: (String) -> Unit,
+    ): StoreOpResult =
+        try {
+            if (spec.debUrl != null) {
+                installFromDebUrl(env, spec, onOutput)
+            } else {
+                installViaApt(env, spec, onOutput)
+            }
+        } catch (e: IOException) {
+            onOutput("Install error: ${e.message}")
+            StoreOpResult(success = false, exitCode = -1, message = "Install failed: ${e.message}")
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            StoreOpResult(success = false, exitCode = -1, message = "Install interrupted")
+        }
+
+    fun runUninstall(
+        env: StoreEnvironment,
+        spec: CatalogManager.ResolvedAppSpec,
+        onOutput: (String) -> Unit,
+    ): StoreOpResult {
+        val pkgArgs = spec.packages.joinToString(" ") { AppStoreManager.shellQuote(it) }
+        val cmd = "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get remove -y -- $pkgArgs"
+        onOutput("Removing ${spec.app.name} (${spec.hostArch.catalogArch})...")
+        val exitCode = StoreRuntime.runRootfsShell(env, ShellLaunchSpec(cmd), onOutput)
+        val msg = if (exitCode == 0) "Removed ${spec.app.name}" else "apt-get remove failed (exit=$exitCode)"
+        return StoreOpResult(success = exitCode == 0, exitCode = exitCode, message = msg)
+    }
+
+    private fun installViaApt(
+        env: StoreEnvironment,
+        spec: CatalogManager.ResolvedAppSpec,
+        onOutput: (String) -> Unit,
+    ): StoreOpResult {
+        val pkgArgs = spec.packages.joinToString(" ") { AppStoreManager.shellQuote(it) }
+        val archOpt = AppStoreManager.shellQuote("APT::Architecture=${spec.hostArch.debianArch}")
+        val cmd =
+            "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get update && " +
+                "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get install -y -o $archOpt -- $pkgArgs"
+        val pkgs = spec.packages.joinToString(" ")
+        onOutput("Installing ${spec.app.name} via APT (${spec.hostArch.debianArch}): $pkgs")
+        val exitCode = StoreRuntime.runRootfsShell(env, ShellLaunchSpec(cmd), onOutput)
+        val msg =
+            if (exitCode == 0) {
+                "Installed ${spec.app.name} (${spec.hostArch.catalogArch})"
+            } else {
+                "apt-get install failed (exit=$exitCode)"
+            }
+        return StoreOpResult(success = exitCode == 0, exitCode = exitCode, message = msg)
+    }
+
+    private fun installFromDebUrl(
+        env: StoreEnvironment,
+        spec: CatalogManager.ResolvedAppSpec,
+        onOutput: (String) -> Unit,
+    ): StoreOpResult {
+        val debUrl = requireNotNull(spec.debUrl)
+        val stageDir = File(env.appContext.filesDir, "tmp/store-install").apply { mkdirs() }
+        val debFile = File(stageDir, "${spec.app.id}-${spec.hostArch.catalogArch}.deb")
+        return try {
+            onOutput("Downloading ${spec.app.name} (${spec.hostArch.catalogArch})...")
+            downloadDeb(debUrl, debFile)
+            val guestDeb = "${AppStoreManager.GUEST_STAGE_DIR}/${debFile.name}"
+            val archOpt = AppStoreManager.shellQuote("APT::Architecture=${spec.hostArch.debianArch}")
+            val cmd =
+                "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get update && " +
+                    "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get install -y " +
+                    "-o $archOpt ${AppStoreManager.shellQuote(guestDeb)}"
+            val binds = listOf(stageDir.absolutePath to AppStoreManager.GUEST_STAGE_DIR)
+            onOutput("Installing ${debFile.name} via apt-get...")
+            val exitCode = StoreRuntime.runRootfsShell(env, ShellLaunchSpec(cmd, binds), onOutput)
+            val msg =
+                if (exitCode == 0) {
+                    "Installed ${spec.app.name} (${spec.hostArch.catalogArch})"
+                } else {
+                    ".deb install failed (exit=$exitCode)"
+                }
+            StoreOpResult(success = exitCode == 0, exitCode = exitCode, message = msg)
+        } finally {
+            debFile.delete()
+        }
+    }
 
     private fun downloadDeb(urlString: String, target: File) {
         val conn =
@@ -420,47 +613,5 @@ private object StoreRuntime {
         } finally {
             conn.disconnect()
         }
-    }
-
-    private fun buildTraceboxProcess(
-        backend: TraceboxBackend,
-        rootfsDir: File,
-        command: String,
-        binds: List<Pair<String, String>>,
-        extraEnv: Map<String, String>,
-    ): ProcessBuilder {
-        val args =
-            ArrayList<String>().apply {
-                add(backend.traceboxFile.absolutePath)
-                add("-r")
-                add(rootfsDir.absolutePath)
-                add("-l")
-                add(backend.loaderFile.absolutePath)
-                add("-0")
-                add("--anon-exec")
-                for ((host, guest) in binds) {
-                    add("-b")
-                    add("$host:$guest")
-                }
-                add("--")
-                add("/bin/sh")
-                add("-c")
-                add(command)
-            }
-        val pb =
-            ProcessBuilder(args)
-                .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
-                .redirectErrorStream(true)
-        pb.environment().putAll(mapOf("PATH" to MainActivity.GUEST_PATH, "HOME" to "/root") + extraEnv)
-        return pb
-    }
-
-    private fun awaitCondition(timeoutMs: Long, predicate: () -> Boolean): Boolean {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            if (predicate()) return true
-            Thread.sleep(POLL_MS)
-        }
-        return predicate()
     }
 }

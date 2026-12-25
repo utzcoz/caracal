@@ -63,6 +63,18 @@ class CaracalDocumentsProviderSecurityTest {
         }
     }
 
+    @Test
+    fun rootScopingUsesCaracalUserHomeAndRejectsRootAccount() {
+        assertEquals("Caracal Files", CaracalDocumentsProvider.ROOT_HOME_TITLE)
+        assertEquals(
+            "rootfs/home/caracal",
+            CaracalDocumentsProvider.rootSubdirFor(CaracalDocumentsProvider.ROOT_HOME),
+        )
+        assertThrowsNotFound {
+            CaracalDocumentsProvider.rootSubdirFor(CaracalDocumentsProvider.ROOT_ROOT)
+        }
+    }
+
     private fun assertThrowsNotFound(block: () -> Unit) {
         val threw =
             try {
