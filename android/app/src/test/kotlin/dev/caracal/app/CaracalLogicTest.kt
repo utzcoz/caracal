@@ -19,7 +19,7 @@ import org.robolectric.shadows.ShadowAlertDialog
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
-class CaracalLogicRobolectricTest {
+class CaracalLogicTest {
     private val context: Context
         get() = ApplicationProvider.getApplicationContext()
 

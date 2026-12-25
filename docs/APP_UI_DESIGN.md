@@ -216,6 +216,6 @@ APK assets/
 ## UI & Logic Testing (Robolectric)
 
 `:app` enables `unitTests.isIncludeAndroidResources = true` and runs Robolectric `4.18.1` (`@Config(sdk = [35])`) JVM tests with zero emulator overhead:
-- `CaracalLogicRobolectricTest` — verifies `PhantomProcessDetector` against real `Settings.Global` values, `CaracalPreferences` persistence, bundled Ed25519 catalog loading, bundled `Apache-2.0` license asset loading, and `DebInstallerActivity` confirmation dialog creation.
-- `CaracalScreensRobolectricTest` — renders `SetupScreen` (including conditional Background Process Limit visibility and expanded two-pane layout), `AppsScreen` (uninstall confirmation dialog), `StoreScreen` (expanded List-Detail + category filtering), `SettingsScreen` (license navigation & hidden disabled hint), and `LicensesScreen` (compact push-detail & medium two-pane search).
+- `CaracalLogicTest` — verifies `PhantomProcessDetector` against real `Settings.Global` values, `CaracalPreferences` persistence, bundled Ed25519 catalog loading, bundled `Apache-2.0` license asset loading, and `DebInstallerActivity` confirmation dialog creation.
+- `CaracalScreensTest` — renders `SetupScreen` (including conditional Background Process Limit visibility and expanded two-pane layout), `AppsScreen` (uninstall confirmation dialog), `StoreScreen` (expanded List-Detail + category filtering), `SettingsScreen` (license navigation & hidden disabled hint), and `LicensesScreen` (compact push-detail & medium two-pane search).
 - `AdaptiveLayoutAndLicenseTest` — unit-tests width breakpoints, label formatters, and license catalog completeness/filtering.

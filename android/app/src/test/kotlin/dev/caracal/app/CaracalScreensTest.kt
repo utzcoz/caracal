@@ -22,7 +22,7 @@ import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
-class CaracalScreensRobolectricTest {
+class CaracalScreensTest {
     @get:Rule val composeRule = createComposeRule()
 
     private val context: Context
