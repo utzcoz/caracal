@@ -85,9 +85,22 @@ val copyCatalogAssets =
         into(catalogAssetsOut.map { it.dir("catalog") })
     }
 
+val guestBinsSrc = rootProject.file("../build/guest")
+val guestBinsOut = layout.buildDirectory.dir("generated/guestBinAssets")
+val copyGuestBins =
+    tasks.register<Copy>("copyGuestBins") {
+        from(guestBinsSrc)
+        into(guestBinsOut.map { it.dir("guest-bins") })
+        doFirst {
+            guestBinsOut.get().asFile.deleteRecursively()
+            guestBinsOut.get().dir("guest-bins").asFile.mkdirs()
+        }
+    }
+
 android.sourceSets.named("main") {
     assets.directories.add(guestOverlayOut.get().asFile.absolutePath)
     assets.directories.add(catalogAssetsOut.get().asFile.absolutePath)
+    assets.directories.add(guestBinsOut.get().asFile.absolutePath)
 }
 
 tasks
@@ -95,4 +108,5 @@ tasks
     .configureEach {
         dependsOn(copyGuestOverlay)
         dependsOn(copyCatalogAssets)
+        dependsOn(copyGuestBins)
     }

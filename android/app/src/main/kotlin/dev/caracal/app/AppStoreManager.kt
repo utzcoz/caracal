@@ -3,6 +3,7 @@ package dev.caracal.app
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import dev.caracal.backend.tracebox.RootfsProvisioner
 import dev.caracal.backend.tracebox.TraceboxBackend
 import dev.caracal.protocol.CaracalHostNative
 import java.io.File
@@ -26,6 +27,42 @@ class AppStoreManager(
     private val rootfsDir = File(appContext.filesDir, "rootfs")
 
     fun isRootfsReady(): Boolean = File(rootfsDir, "etc/debian_version").isFile
+
+    fun readDebianVersion(): String {
+        val verFile = File(rootfsDir, "etc/debian_version")
+        return if (verFile.isFile) {
+            runCatching { verFile.readText(Charsets.UTF_8).trim() }.getOrDefault("13").ifEmpty { "13" }
+        } else {
+            "13"
+        }
+    }
+
+    fun updatePackages(onOutput: (String) -> Unit = {}): StoreOpResult {
+        if (!isRootfsReady()) {
+            return StoreOpResult(
+                success = false,
+                exitCode = -1,
+                message = "Debian 13 environment is not initialized yet.",
+            )
+        }
+        onOutput("Updating APT package index...")
+        val exitCode =
+            StoreRuntime.runRootfsShell(
+                backend,
+                rootfsDir,
+                "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get update",
+                emptyList(),
+                emptyMap(),
+                onOutput,
+            )
+        val msg =
+            if (exitCode == 0) {
+                "Package index updated"
+            } else {
+                "apt-get update failed (exit=$exitCode)"
+            }
+        return StoreOpResult(success = exitCode == 0, exitCode = exitCode, message = msg)
+    }
 
     fun detectInstalledPackages(hostArch: HostArchitecture = HostArchitecture.detect()): Set<String> =
         detectInstalledPackages(rootfsDir, hostArch)
@@ -290,10 +327,17 @@ private object StoreRuntime {
         CaracalHostService.start(appContext)
         val brokerReady =
             awaitCondition(COMPOSITOR_TIMEOUT_MS) { ctrlSock.exists() && CaracalHostService.isRunning() }
-        val compBin =
+        var compBin =
             listOf("/usr/local/bin/caracal-compositor", "/usr/bin/caracal-compositor").firstOrNull {
                 File(rootfsDir, it.removePrefix("/")).exists()
             }
+        if (compBin == null) {
+            runCatching { RootfsProvisioner.applyGuestOverlay(appContext, rootfsDir) }
+            compBin =
+                listOf("/usr/local/bin/caracal-compositor", "/usr/bin/caracal-compositor").firstOrNull {
+                    File(rootfsDir, it.removePrefix("/")).exists()
+                }
+        }
         return when {
             !brokerReady -> false
             CaracalHostNative.nativeIsCtrlConnected() -> true

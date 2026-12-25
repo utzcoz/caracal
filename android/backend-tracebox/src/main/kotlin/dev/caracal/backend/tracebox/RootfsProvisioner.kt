@@ -154,6 +154,9 @@ object RootfsProvisioner {
         return stats.freeze()
     }
 
+    fun isGuestRuntimePresent(rootfsDir: File): Boolean =
+        File(rootfsDir, "usr/local/bin/caracal-compositor").isFile
+
     fun applyGuestOverlay(context: Context, rootfsDir: File) {
         GuestOverlayInstaller.apply(context, rootfsDir)
     }
@@ -304,6 +307,7 @@ private object GuestOverlayInstaller {
 
     fun apply(context: Context, rootfsDir: File) {
         copyTree(context, rootfsDir, "guest-overlay", "")
+        copyTree(context, rootfsDir, "guest-bins/${RootfsProvisioner.hostDebianArch()}", "")
         val binDir = File(rootfsDir, "usr/local/bin")
         if (File(binDir, "caracal-apt").isFile) {
             for (tool in listOf("apt", "apt-get", "dpkg", "apt-cache")) {
@@ -328,7 +332,10 @@ private object GuestOverlayInstaller {
             am.open(assetPath).use { input ->
                 FileOutputStream(dest).use { output -> input.copyTo(output) }
             }
-            val isExec = relOut.startsWith("usr/local/bin/") || relOut.startsWith("usr/sbin/")
+            val isExec =
+                relOut.startsWith("usr/local/bin/") ||
+                    relOut.startsWith("usr/sbin/") ||
+                    (relOut.startsWith("usr/local/lib/") && relOut.endsWith(".so"))
             runCatching { Os.chmod(dest.absolutePath, if (isExec) MODE_EXEC else MODE_FILE) }
             return
         }

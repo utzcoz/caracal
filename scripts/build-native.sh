@@ -59,6 +59,17 @@ build_host() {
     exit 1
   fi
 
+  # Stage amd64 guest binaries for APK asset bundling (from-zero self-contained install).
+  local stage="${ROOT}/build/guest/amd64"
+  rm -rf "${stage}"
+  mkdir -p "${stage}/usr/local/lib" "${stage}/usr/local/bin"
+  cp "${out}/libcaracal_shim.so" "${stage}/usr/local/lib/libcaracal_shim.so"
+  chmod 755 "${stage}/usr/local/lib/libcaracal_shim.so"
+  for b in test_shim test_compat test_v4l2_bridge caracal-compositor caracal-audio-fwd test_wl_client caracal-gpu-probe; do
+    cp "${out}/${b}" "${stage}/usr/local/bin/${b}"
+    chmod 755 "${stage}/usr/local/bin/${b}"
+  done
+
   echo "[host] OK -> ${out}"
   ls -lh "${out}"
 }

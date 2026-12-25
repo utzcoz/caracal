@@ -1,42 +1,89 @@
 package dev.caracal.app
 
 import android.app.Activity
-import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
 import android.util.Log
+import android.view.Gravity
 import android.view.View
-import android.widget.Button
-import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import dev.caracal.backend.tracebox.RootfsProvisioner
 import dev.caracal.backend.tracebox.TraceboxBackend
-import dev.caracal.protocol.GuestPtyNative
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.Executors
+import org.json.JSONException
 
 class MainActivity : Activity() {
+    internal enum class Tab {
+        APPS,
+        STORE,
+        SETTINGS,
+    }
+
     private val executor = Executors.newSingleThreadExecutor()
     private lateinit var backend: TraceboxBackend
-    private lateinit var logView: TextView
-    private lateinit var cmdInput: EditText
+    private lateinit var hostArch: HostArchitecture
+    private lateinit var storeManager: AppStoreManager
+    private lateinit var cardCallbacks: AppStoreViews.CardCallbacks
+    private lateinit var storeController: StoreTabController
+    private var storeView: View? = null
+    private lateinit var contentFrame: FrameLayout
+    private lateinit var navRow: LinearLayout
+
+    private var activeTab: Tab = Tab.APPS
+    private var inShell: Boolean = false
+    private var compatibleApps: List<CatalogManager.CatalogApp> = emptyList()
+    private var hiddenCount: Int = 0
+    private var installedPackages: Set<String> = emptySet()
+    private var busyMessage: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         backend = TraceboxBackend(applicationContext)
-        setContentView(buildMainLayout())
+        hostArch = HostArchitecture.detect()
+        storeManager = AppStoreManager(applicationContext, backend)
+        cardCallbacks =
+            AppStoreViews.CardCallbacks(
+                onInstall = {
+                    runStoreOp("Installing ${it.name}...") { log ->
+                        storeManager.installApp(it, hostArch, log)
+                    }
+                },
+                onUninstall = {
+                    runStoreOp("Uninstalling ${it.name}...") { log ->
+                        storeManager.uninstallApp(it, hostArch, log)
+                    }
+                },
+                onLaunch = {
+                    runStoreOp("Launching ${it.name}...") { log -> storeManager.launchApp(it, hostArch, log) }
+                },
+                onPin = ::pinShortcut,
+            )
+        storeController = StoreTabController(this, hostArch, cardCallbacks)
 
-        val caps = backend.probeCapabilities()
-        appendLog(
-            "probe: available=${caps.available} abi=${caps.abi} " +
-                "pageSize=${caps.pageSizeBytes} landlockAbi=${caps.landlockAbi} note=${caps.note}",
-        )
-        handleAutostartIntent()
+        if (hasAutostartIntent(intent)) {
+            startHeadlessAutostart()
+            return
+        }
+
+        val rootfs = File(filesDir, "rootfs")
+        if (storeManager.isRootfsReady() && RootfsProvisioner.isGuestRuntimePresent(rootfs)) {
+            showMainShell()
+        } else {
+            showSetup()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (inShell) refreshState()
     }
 
     override fun onDestroy() {
@@ -44,256 +91,238 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    private fun actionButton(label: String, onClick: () -> Unit): Button =
-        Button(this).apply {
-            text = label
-            setOnClickListener { onClick() }
-        }
-
-    private fun buildMainLayout(): LinearLayout {
+    private fun startHeadlessAutostart() {
+        val logView = AppStoreViews.buildLogPanel(this)
         val root =
             LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(PADDING_SIDE, PADDING_TOP, PADDING_SIDE, PADDING_SIDE)
-            }
-        val title =
-            TextView(this).apply {
-                text = "Caracal (${BuildConfig.FLAVOR})"
-                textSize = TITLE_TEXT_SIZE_SP
-            }
-        val bridgesBackendsRow =
-            LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                val weightLp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                val bridges =
-                    actionButton("Run Host Bridges Test") {
-                        executor.execute { BridgesDemoRunner(applicationContext, backend, ::appendLog).run() }
-                    }
-                val backends =
-                    actionButton("Run Backends & Security Test") {
-                        executor.execute { BackendsDemoRunner(applicationContext, ::appendLog).run() }
-                    }
-                addView(bridges, weightLp)
-                addView(backends, weightLp)
-            }
-        logView =
-            TextView(this).apply {
-                textSize = LOG_TEXT_SIZE_SP
-                typeface = Typeface.MONOSPACE
-                setTextIsSelectable(true)
-            }
-
-        root.addView(title)
-        buildPhantomBanner()?.let { root.addView(it) }
-        root.addView(
-            actionButton("Open App Store") { startActivity(Intent(this, AppStoreActivity::class.java)) },
-        )
-        root.addView(
-            actionButton("Run Full Core Showcase") {
-                val runner = FullShowcaseRunner(this@MainActivity, backend, ::appendLog, ::runInPty)
-                executor.execute { runner.run() }
-            },
-        )
-        root.addView(buildActionRow())
-        root.addView(
-            actionButton("Launch Compositor Demo") {
-                executor.execute { CompositorDemoRunner(applicationContext, backend, ::appendLog).run() }
-            },
-        )
-        root.addView(
-            actionButton("Run GPU & Slots Test") {
-                executor.execute { GpuIsolationDemoRunner(applicationContext, backend, ::appendLog).run() }
-            },
-        )
-        root.addView(bridgesBackendsRow)
-        root.addView(buildPtyRow())
-        root.addView(ScrollView(this).apply { addView(logView) }, LinearLayout.LayoutParams(-1, 0, 1f))
-        return root
-    }
-
-    private fun buildPhantomBanner(): View? {
-        val status = PhantomProcessDetector.check(this)
-        if (!status.monitoringEnabled) return null
-        val banner =
-            LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setBackgroundColor(Color.parseColor(BANNER_BG_COLOR))
-                setPadding(BANNER_PAD_H, BANNER_PAD_V, BANNER_PAD_H, BANNER_PAD_V)
-            }
-        val label =
-            TextView(this).apply {
-                text = status.summary
-                textSize = BANNER_TEXT_SIZE_SP
-                setTextColor(Color.WHITE)
-            }
-        val openBtn =
-            Button(this).apply {
-                text = "Open Dev Options"
-                setOnClickListener {
-                    try {
-                        startActivity(PhantomProcessDetector.devOptionsIntent())
-                    } catch (e: ActivityNotFoundException) {
-                        appendLog("Failed to open Developer Options: ${e.message}")
-                    } catch (e: SecurityException) {
-                        appendLog("Failed to open Developer Options: ${e.message}")
-                    }
-                }
-            }
-        banner.addView(label, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        banner.addView(openBtn)
-        return banner
-    }
-
-    private fun buildActionRow(): LinearLayout =
-        LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(
-                Button(this@MainActivity).apply {
-                    text = "Bootstrap"
-                    setOnClickListener { bootstrapDebian() }
-                },
-            )
-            addView(
-                Button(this@MainActivity).apply {
-                    text = "Run Guest Self-Test"
-                    setOnClickListener {
-                        executor.execute {
-                            SelfTestRunner(applicationContext, backend, ::appendLog, ::runInPty).run()
-                        }
-                    }
-                },
-            )
-        }
-
-    private fun buildPtyRow(): LinearLayout {
-        cmdInput =
-            EditText(this).apply {
-                hint = "Guest command (e.g. uname -a)"
-                setSingleLine(true)
-            }
-        val runBtn =
-            Button(this).apply {
-                text = "Run PTY"
-                setOnClickListener {
-                    val cmd = cmdInput.text.toString().trim()
-                    if (cmd.isNotEmpty()) runInPty(cmd)
-                }
-            }
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(cmdInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            addView(runBtn)
-        }
-    }
-
-    private fun handleAutostartIntent() {
-        when {
-            intent?.getBooleanExtra("autostart_media_capture", false) == true ->
-                executor.execute { MediaCaptureRunner(this@MainActivity, backend, ::appendLog).run(intent) }
-            intent?.getBooleanExtra("autostart_showcase_test", false) == true ->
-                executor.execute {
-                    FullShowcaseRunner(this@MainActivity, backend, ::appendLog, ::runInPty).run()
-                }
-            intent?.getBooleanExtra("autostart_external_display_test", false) == true ->
-                executor.execute {
-                    ExternalDisplayShowcaseRunner(this@MainActivity, backend, ::appendLog).run()
-                }
-            intent?.getBooleanExtra("autostart_selftest", false) == true ->
-                executor.execute {
-                    SelfTestRunner(applicationContext, backend, ::appendLog, ::runInPty).run()
-                }
-            intent?.getBooleanExtra("autostart_compositor_test", false) == true ->
-                executor.execute { CompositorDemoRunner(applicationContext, backend, ::appendLog).run() }
-            intent?.getBooleanExtra("autostart_gpu_test", false) == true ->
-                executor.execute { GpuIsolationDemoRunner(applicationContext, backend, ::appendLog).run() }
-            intent?.getBooleanExtra("autostart_bridges_test", false) == true ->
-                executor.execute { BridgesDemoRunner(applicationContext, backend, ::appendLog).run() }
-            intent?.getBooleanExtra("autostart_backends_test", false) == true ->
-                executor.execute { BackendsDemoRunner(applicationContext, ::appendLog).run() }
-        }
-    }
-
-    private fun appendLog(line: String) {
-        Log.i(TAG, line)
-        runOnUiThread { logView.append(line + "\n") }
-    }
-
-    private fun bootstrapDebian() {
-        executor.execute {
-            runCatching {
-                val tar = File(filesDir, "rootfs.tar.gz")
-                if (!tar.isFile) {
-                    appendLog("Downloading pinned Debian 13 (${RootfsProvisioner.hostDebianArch()})...")
-                    RootfsProvisioner.downloadPinnedRootfs(tar)
-                }
-                val rootfs = File(filesDir, "rootfs")
-                val stats = RootfsProvisioner.extractTarGz(tar, rootfs)
-                RootfsProvisioner.applyGuestOverlay(applicationContext, rootfs)
-                appendLog(
-                    "Bootstrap OK: files=${stats.files} dirs=${stats.dirs} " +
-                        "symlinks=${stats.symlinks} hardlinksConverted=${stats.hardlinksConverted} " +
-                        "skipped=${stats.skippedSpecial}",
+                setBackgroundColor(Color.parseColor(CaracalUiTokens.COLOR_BG))
+                setPadding(PAD_H, PAD_H, PAD_H, PAD_H)
+                addView(
+                    ScrollView(this@MainActivity).apply { addView(logView) },
+                    LinearLayout.LayoutParams(-1, -1),
                 )
             }
-                .onFailure { appendLog("Bootstrap FAIL: ${it.message}") }
+        CaracalUiTokens.applySystemBarInsets(root)
+        setContentView(root)
+        val appendLog: (String) -> Unit = { line ->
+            Log.i(TAG, line)
+            runOnUiThread { logView.append("$line\n") }
+        }
+        val caps = backend.probeCapabilities()
+        appendLog(
+            "probe: available=${caps.available} abi=${caps.abi} " +
+                "pageSize=${caps.pageSizeBytes} landlockAbi=${caps.landlockAbi} note=${caps.note}",
+        )
+        dispatchAutostartIntent(this, backend, executor, appendLog) { cmd ->
+            runGuestPtyCommand(this, backend, cmd, appendLog)
         }
     }
 
-    private fun runInPty(shellCmd: String): Pair<Int, String> {
-        val rootfs = File(filesDir, "rootfs")
-        val ipcTmp = File(filesDir, "guest-tmp").apply { mkdirs() }
-        val argv =
-            listOf(
-                backend.traceboxFile.absolutePath,
-                "-r",
-                rootfs.absolutePath,
-                "-l",
-                backend.loaderFile.absolutePath,
-                "-0",
-                "--anon-exec",
-                "-b",
-                "${ipcTmp.absolutePath}:/tmp",
-                "--",
-                "/bin/sh",
-                "-c",
-                shellCmd,
-            )
-        val env = mapOf("PATH" to GUEST_PATH, "HOME" to "/root", "TERM" to "xterm-256color")
-        val session =
-            GuestPtyNative.spawn(argv, env, cols = PTY_COLS, rows = PTY_ROWS)
-                ?: return -1 to "GuestPtyNative.spawn returned null"
-        return session.use {
-            val sb = StringBuilder()
-            val buf = ByteArray(PTY_BUF_BYTES)
-            try {
-                while (true) {
-                    val n = it.inputStream.read(buf)
-                    if (n <= 0) break
-                    sb.append(String(buf, 0, n, Charsets.UTF_8))
+    private fun showSetup() {
+        inShell = false
+        val view =
+            SetupViewController(this, executor, hostArch) {
+                    activeTab = Tab.APPS
+                    showMainShell()
                 }
-            } catch (_: IOException) {
-                // EIO on PTY master EOF is expected once slave closes.
+                .buildView()
+        CaracalUiTokens.applySystemBarInsets(view)
+        setContentView(view)
+    }
+
+    private fun showMainShell() {
+        inShell = true
+        storeView = storeController.buildView()
+        contentFrame = FrameLayout(this)
+        val divider = View(this).apply { setBackgroundColor(Color.parseColor(CaracalUiTokens.COLOR_DIVIDER)) }
+        navRow =
+            LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setBackgroundColor(Color.parseColor(CaracalUiTokens.COLOR_NAV_BG))
+                setPadding(0, NAV_PAD_V, 0, NAV_PAD_V)
             }
-            val code = it.waitForExit()
-            val out = sb.toString()
-            appendLog("pty[$shellCmd] exit=$code out=${out.trim().replace("\n", " | ")}")
-            code to out
+        val root =
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundColor(Color.parseColor(CaracalUiTokens.COLOR_BG))
+                addView(contentFrame, LinearLayout.LayoutParams(-1, 0, 1f))
+                addView(divider, LinearLayout.LayoutParams(-1, DIVIDER_PX))
+                addView(navRow, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))
+            }
+        CaracalUiTokens.applySystemBarInsets(root)
+        setContentView(root)
+        renderShell()
+        refreshState()
+    }
+
+    private fun renderShell() {
+        populateNavRow(this, navRow, activeTab) { chosen ->
+            if (activeTab != chosen) {
+                activeTab = chosen
+                renderShell()
+            }
+        }
+        val debVer = storeManager.readDebianVersion()
+        val busy = busyMessage != null
+        val view =
+            when (activeTab) {
+                Tab.APPS ->
+                    HomeAppsTabView.buildView(
+                        this,
+                        HomeAppsTabView.HomeState(
+                            hostArch,
+                            debVer,
+                            compatibleApps,
+                            installedPackages,
+                            busyMessage,
+                        ),
+                        HomeAppsTabView.HomeCallbacks(
+                            onRefresh = ::refreshState,
+                            onOpenStore = {
+                                activeTab = Tab.STORE
+                                renderShell()
+                            },
+                            cardCallbacks = cardCallbacks,
+                        ),
+                    )
+                Tab.STORE ->
+                    (storeView ?: storeController.buildView().also { storeView = it }).also {
+                        storeController.updateState(compatibleApps, hiddenCount, installedPackages, busy)
+                    }
+                Tab.SETTINGS ->
+                    SettingsTabView.buildView(
+                        this,
+                        SettingsTabView.SettingsState(
+                            hostArch,
+                            debVer,
+                            RootfsProvisioner.isGuestRuntimePresent(File(filesDir, "rootfs")),
+                            busy,
+                        ),
+                        SettingsTabView.SettingsCallbacks(
+                            onUpdatePackages = {
+                                runStoreOp("Updating package index...") { log ->
+                                    storeManager.updatePackages(log)
+                                }
+                            },
+                            onResetConfirmed = ::resetEnvironment,
+                            onOpenDiagnostics = {
+                                startActivity(Intent(this, DiagnosticsActivity::class.java))
+                            },
+                        ),
+                    )
+            }
+        contentFrame.removeAllViews()
+        contentFrame.addView(view, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    private fun refreshState() {
+        executor.execute {
+            try {
+                val catalog = CatalogManager.loadVerifiedCatalog(applicationContext)
+                compatibleApps = catalog.compatibleApps(hostArch)
+                hiddenCount = catalog.incompatibleCount(hostArch)
+                installedPackages = storeManager.detectInstalledPackages(hostArch)
+                runOnUiThread {
+                    if (inShell) {
+                        storeController.updateState(
+                            compatibleApps,
+                            hiddenCount,
+                            installedPackages,
+                            busyMessage != null,
+                        )
+                        renderShell()
+                    }
+                }
+            } catch (e: IOException) {
+                Log.w(TAG, "Failed to load catalog: ${e.message}")
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Catalog signature invalid: ${e.message}")
+            } catch (e: JSONException) {
+                Log.w(TAG, "Catalog JSON invalid: ${e.message}")
+            }
+        }
+    }
+
+    private fun runStoreOp(label: String, op: ((String) -> Unit) -> StoreOpResult) {
+        if (busyMessage != null) return
+        busyMessage = label
+        if (inShell) renderShell()
+        executor.execute {
+            val result = op { line -> runOnUiThread { storeController.appendLog(line) } }
+            installedPackages = storeManager.detectInstalledPackages(hostArch)
+            runOnUiThread {
+                busyMessage = null
+                Toast.makeText(this, result.message, Toast.LENGTH_SHORT).show()
+                if (inShell) {
+                    storeController.updateState(compatibleApps, hiddenCount, installedPackages, busy = false)
+                    renderShell()
+                }
+            }
+        }
+    }
+
+    private fun pinShortcut(app: CatalogManager.CatalogApp) {
+        val launchIntent = AppStoreManager.buildShortcutLaunchIntent(this, app.id)
+        val pinned = ShortcutHelper.pinAppShortcut(this, "caracal-app-${app.id}", app.name, launchIntent)
+        val msg = if (pinned) "Pinned ${app.name}" else "Shortcut pinning unsupported by launcher"
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun resetEnvironment() {
+        executor.execute {
+            stopService(Intent(this, CaracalHostService::class.java))
+            File(filesDir, "rootfs").deleteRecursively()
+            File(filesDir, "rootfs.tar.gz").delete()
+            installedPackages = emptySet()
+            runOnUiThread {
+                Toast.makeText(this, "Environment reset", Toast.LENGTH_SHORT).show()
+                showSetup()
+            }
         }
     }
 
     companion object {
         private const val TAG = "Caracal"
         const val GUEST_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-        private const val PADDING_SIDE = 36
-        private const val PADDING_TOP = 48
-        private const val TITLE_TEXT_SIZE_SP = 22f
-        private const val LOG_TEXT_SIZE_SP = 13f
-        private const val BANNER_TEXT_SIZE_SP = 12f
-        private const val BANNER_PAD_H = 20
-        private const val BANNER_PAD_V = 12
-        private const val BANNER_BG_COLOR = "#664D03"
-        private const val PTY_COLS = 80
-        private const val PTY_ROWS = 24
-        private const val PTY_BUF_BYTES = 4096
+        private const val PAD_H = 24
+        private const val NAV_PAD_V = 12
+        private const val DIVIDER_PX = 2
+    }
+}
+
+private const val NAV_TEXT_SP = 13f
+private const val NAV_ITEM_PAD_V = 16
+
+private fun populateNavRow(
+    context: MainActivity,
+    row: LinearLayout,
+    activeTab: MainActivity.Tab,
+    onSelect: (MainActivity.Tab) -> Unit,
+) {
+    row.removeAllViews()
+    val tabs =
+        listOf(
+            MainActivity.Tab.APPS to "Apps",
+            MainActivity.Tab.STORE to "Store",
+            MainActivity.Tab.SETTINGS to "Settings",
+        )
+    for ((tab, label) in tabs) {
+        val active = tab == activeTab
+        val item =
+            TextView(context).apply {
+                text = label
+                textSize = NAV_TEXT_SP
+                gravity = Gravity.CENTER
+                setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
+                setTextColor(
+                    Color.parseColor(
+                        if (active) CaracalUiTokens.COLOR_ACCENT else CaracalUiTokens.COLOR_TEXT_MUTED,
+                    ),
+                )
+                setPadding(0, NAV_ITEM_PAD_V, 0, NAV_ITEM_PAD_V)
+                setOnClickListener { onSelect(tab) }
+            }
+        row.addView(item, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
     }
 }
