@@ -4,21 +4,14 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.PixelFormat
 import android.media.Image
 import android.media.ImageReader
-import android.view.View
-import android.widget.LinearLayout
-import android.widget.TextView
 import dev.caracal.backend.tracebox.TraceboxBackend
 import dev.caracal.protocol.CaracalHostNative
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import org.json.JSONException
 
 /**
@@ -39,6 +32,7 @@ internal class MediaCaptureRunner(
         val ok =
             try {
                 when (mode) {
+                    MODE_UI -> captureUiScreen(intent, name)
                     MODE_STORE -> captureAppStore(name)
                     else -> captureWayland(intent, name)
                 }
@@ -95,65 +89,57 @@ internal class MediaCaptureRunner(
         )
     }
 
-    private fun captureAppStore(name: String): Boolean {
-        val hostArch = HostArchitecture.detect()
-        val catalog = CatalogManager.loadVerifiedCatalog(appContext)
-        val rootfs = File(appContext.filesDir, "rootfs")
-        val installed = AppStoreManager.detectInstalledPackages(rootfs, hostArch)
-        val compatible = catalog.compatibleApps(hostArch)
-        val hidden = catalog.incompatibleCount(hostArch)
-
+    private fun captureUiScreen(intent: Intent?, name: String): Boolean {
+        val screen = intent?.getStringExtra(EXTRA_SCREEN).orEmpty().ifBlank { DEFAULT_SCREEN }
+        val width = intent?.getIntExtra(EXTRA_WIDTH, UI_DEFAULT_W) ?: UI_DEFAULT_W
+        val height = intent?.getIntExtra(EXTRA_HEIGHT, UI_DEFAULT_H) ?: UI_DEFAULT_H
+        val dpi = intent?.getIntExtra(EXTRA_DPI, UI_DEFAULT_DPI) ?: UI_DEFAULT_DPI
         val outDir = File(appContext.filesDir, MEDIA_ROOT).apply { mkdirs() }
         val outFile = File(outDir, "$name.png")
-        val latch = CountDownLatch(1)
-        var renderErr: Throwable? = null
-        activity.runOnUiThread {
-            try {
-                val root =
-                    MediaCaptureHelpers.buildStoreSnapshotView(
-                        activity,
-                        hostArch,
-                        compatible,
-                        hidden,
-                        installed,
-                    )
-                MediaCaptureHelpers.renderViewToPng(root, STORE_W, STORE_H, outFile)
-            } catch (e: IOException) {
-                renderErr = e
-            } catch (e: IllegalStateException) {
-                renderErr = e
-            } finally {
-                latch.countDown()
-            }
-        }
-        check(latch.await(UI_TIMEOUT_MS, TimeUnit.MILLISECONDS)) { "Timed out rendering store snapshot" }
-        renderErr?.let { throw it }
+        UiScreenshotCapture.capture(activity, backend, UiCaptureSpec(screen, width, height, dpi, outFile))
         val relPath = outFile.relativeTo(appContext.filesDir).path
-        log("CARACAL_MEDIA_CAPTURE_PASS name=$name frames=1 file=$relPath")
+        log("CARACAL_MEDIA_CAPTURE_PASS name=$name screen=$screen frames=1 file=$relPath")
+        return true
+    }
+
+    private fun captureAppStore(name: String): Boolean {
+        val outDir = File(appContext.filesDir, MEDIA_ROOT).apply { mkdirs() }
+        val outFile = File(outDir, "$name.png")
+        UiScreenshotCapture.capture(
+            activity,
+            backend,
+            UiCaptureSpec(DEFAULT_SCREEN, UI_DEFAULT_W, UI_DEFAULT_H, UI_DEFAULT_DPI, outFile),
+        )
+        val relPath = outFile.relativeTo(appContext.filesDir).path
+        log("CARACAL_MEDIA_CAPTURE_PASS name=$name screen=$DEFAULT_SCREEN frames=1 file=$relPath")
         return true
     }
 
     companion object {
         const val EXTRA_MODE = "media_mode"
         const val EXTRA_NAME = "media_name"
+        const val EXTRA_SCREEN = "media_screen"
         const val EXTRA_CMD = "media_cmd"
         const val EXTRA_WIDTH = "media_width"
         const val EXTRA_HEIGHT = "media_height"
+        const val EXTRA_DPI = "media_dpi"
         const val EXTRA_FRAMES = "media_frames"
         const val EXTRA_INTERVAL_MS = "media_interval_ms"
         const val EXTRA_RESIZE = "media_resize"
 
         private const val MODE_WAYLAND = "wayland"
         private const val MODE_STORE = "store"
+        private const val MODE_UI = "ui"
         private const val DEFAULT_NAME = "capture"
+        private const val DEFAULT_SCREEN = "store"
         private const val MEDIA_ROOT = "media"
         private const val DEFAULT_WIDTH = 840
         private const val DEFAULT_HEIGHT = 540
         private const val DEFAULT_FRAMES = 32
         private const val DEFAULT_INTERVAL_MS = 120L
-        private const val STORE_W = 840
-        private const val STORE_H = 920
-        private const val UI_TIMEOUT_MS = 10_000L
+        private const val UI_DEFAULT_W = 1680
+        private const val UI_DEFAULT_H = 1050
+        private const val UI_DEFAULT_DPI = 240
     }
 }
 
@@ -182,11 +168,6 @@ private object MediaCaptureHelpers {
     private const val RESIZE_RESTORE_OFFSET = 6
     private const val RESIZE_WIDTH = 700
     private const val RESIZE_HEIGHT = 460
-    private const val STORE_PAD = 28
-    private const val STORE_SECTION_GAP = 16
-    private const val STORE_MAX_CARDS = 4
-    private val STORE_CATEGORIES =
-        listOf("All", "Installed", "Development", "Network", "Office", "Graphics", "System")
 
     @Suppress("LongParameterList")
     fun runWaylandSession(
@@ -235,56 +216,6 @@ private object MediaCaptureHelpers {
             reader.close()
             awaitCondition(BROKER_TIMEOUT_MS) { !CaracalHostNative.nativeIsCtrlConnected() }
         }
-    }
-
-    fun buildStoreSnapshotView(
-        activity: Activity,
-        hostArch: HostArchitecture,
-        compatible: List<CatalogManager.CatalogApp>,
-        hiddenCount: Int,
-        installedPackages: Set<String>,
-    ): LinearLayout {
-        val summaryView =
-            TextView(activity).apply {
-                text = "${compatible.size} compatible · $hiddenCount other-arch hidden"
-            }
-        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val sorted = compatible.sortedByDescending {
-            AppStoreManager.isInstalled(it, installedPackages, hostArch)
-        }
-        val noop = AppStoreViews.CardCallbacks({}, {}, {}, {})
-        for (app in sorted.take(STORE_MAX_CARDS)) {
-            val isInst = AppStoreManager.isInstalled(app, installedPackages, hostArch)
-            list.addView(AppStoreViews.buildAppCard(activity, app, hostArch, isInst, false, noop))
-        }
-        val sectionLp =
-            LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                )
-                .apply { topMargin = STORE_SECTION_GAP }
-        return LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor(AppStoreViews.COLOR_BG))
-            setPadding(STORE_PAD, STORE_PAD, STORE_PAD, STORE_PAD)
-            addView(AppStoreViews.buildHeader(activity, hostArch, summaryView))
-            addView(AppStoreViews.buildSearchInput(activity), sectionLp)
-            addView(AppStoreViews.buildCategoryStrip(activity, STORE_CATEGORIES, "All") {}, sectionLp)
-            addView(list, sectionLp)
-        }
-    }
-
-    fun renderViewToPng(view: View, width: Int, height: Int, outFile: File) {
-        val wSpec = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY)
-        val hSpec = View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.AT_MOST)
-        view.measure(wSpec, hSpec)
-        val actualH = view.measuredHeight.coerceAtLeast(1)
-        view.layout(0, 0, width, actualH)
-        val bmp = Bitmap.createBitmap(width, actualH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        view.draw(canvas)
-        FileOutputStream(outFile).use { bmp.compress(Bitmap.CompressFormat.PNG, PNG_QUALITY, it) }
-        bmp.recycle()
     }
 
     private fun recordFrames(

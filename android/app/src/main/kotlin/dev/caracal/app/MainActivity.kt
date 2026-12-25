@@ -583,7 +583,7 @@ private fun pinAppShortcut(activity: ComponentActivity, app: CatalogManager.Cata
 }
 
 @Composable
-private fun AdaptiveShell(
+internal fun AdaptiveShell(
     adaptiveState: CaracalAdaptiveState,
     activeTab: MainActivity.Tab,
     installedAppCount: Int,

@@ -28,10 +28,20 @@ Recorded directly from Caracal's Wayland surfaces on a stock **Pixel 8** (`arm64
 
 ## Screenshots
 
-| Terminal (`foot 1.21.0`) | Desktop GUI (`Mousepad 0.6.3`) | Architecture-Aware App Store |
-| :---: | :---: | :---: |
-| <img src="docs/assets/media/linux-terminal.webp" alt="foot terminal screenshot" width="320" /> | <img src="docs/assets/media/linux-gui-app.webp" alt="Mousepad GTK3 screenshot" width="320" /> | <img src="docs/assets/media/caracal-app-store.webp" alt="Caracal App Store screenshot" width="210" /> |
-| Native Wayland + `wl_subcompositor` | Real GTK3 fonts, menus, and CSD | Detects `arm64` / `x86_64`, verifies Ed25519 |
+| Terminal (`foot 1.21.0`) | Desktop GUI (`Mousepad 0.6.3`) |
+| :---: | :---: |
+| <img src="docs/assets/media/linux-terminal.webp" alt="foot terminal screenshot" width="420" /> | <img src="docs/assets/media/linux-gui-app.webp" alt="Mousepad GTK3 screenshot" width="420" /> |
+| Native Wayland + `wl_subcompositor` | Real GTK3 fonts, menus, and CSD |
+
+| App Store (Adaptive Two-Pane) | Settings (Adaptive Two-Pane) |
+| :---: | :---: |
+| <img src="docs/assets/media/caracal-app-store.webp" alt="Caracal App Store adaptive screenshot" width="420" /> | <img src="docs/assets/media/caracal-settings-adaptive.webp" alt="Caracal Settings adaptive screenshot" width="420" /> |
+| Detects `arm64` / `x86_64`, verifies Ed25519 | Debian updates, `caracal` user, schema status |
+
+| Apps Home (Compact Phone) | Open-Source Licenses (Two-Pane) |
+| :---: | :---: |
+| <img src="docs/assets/media/caracal-apps-home.webp" alt="Caracal Apps home phone screenshot" width="230" /> | <img src="docs/assets/media/caracal-licenses.webp" alt="Caracal Open-Source Licenses screenshot" width="420" /> |
+| Bottom navigation bar + starter apps | Bundled Apache-2.0 and dependency notices |
 
 ## Key Features
 
