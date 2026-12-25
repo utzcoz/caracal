@@ -1,46 +1,382 @@
 {
   "version": 2,
-  "updatedAt": "2026-12-25T15:25:00Z",
+  "updatedAt": "2026-12-25T19:21:11Z",
   "apps": [
+    {
+      "id": "kde-plasma-desktop",
+      "name": "KDE Plasma 6 Desktop",
+      "summary": "Latest stable KDE Plasma 6 desktop environment configured for Wayland.",
+      "packages": [
+        "kde-plasma-desktop"
+      ],
+      "exec": "caracal-kde-session",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "System",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "konsole",
+      "name": "Konsole",
+      "summary": "Feature-rich KDE terminal emulator with tabs, splits, and profiles.",
+      "packages": [
+        "konsole"
+      ],
+      "exec": "konsole",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "System",
+        "TerminalEmulator"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "dolphin",
+      "name": "Dolphin",
+      "summary": "KDE file manager with split view, previews, and network browsing.",
+      "packages": [
+        "dolphin"
+      ],
+      "exec": "dolphin",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "System",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kate",
+      "name": "Kate",
+      "summary": "Advanced KDE multi-document text and code editor with LSP support.",
+      "packages": [
+        "kate"
+      ],
+      "exec": "kate",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Development",
+        "TextEditor"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "okular",
+      "name": "Okular",
+      "summary": "Universal KDE document viewer for PDF, EPUB, DjVu, and Markdown.",
+      "packages": [
+        "okular"
+      ],
+      "exec": "okular",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Office",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "gwenview",
+      "name": "Gwenview",
+      "summary": "Fast and clean KDE image viewer and basic photo organizer.",
+      "packages": [
+        "gwenview"
+      ],
+      "exec": "gwenview",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Graphics",
+        "RasterGraphics"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "ark",
+      "name": "Ark",
+      "summary": "KDE archive manager supporting zip, tar, 7z, and compressed archives.",
+      "packages": [
+        "ark"
+      ],
+      "exec": "ark",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Utility",
+        "System"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kcalc",
+      "name": "KCalc",
+      "summary": "Scientific calculator for KDE Plasma with hexadecimal and statistics modes.",
+      "packages": [
+        "kcalc"
+      ],
+      "exec": "kcalc",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "filelight",
+      "name": "Filelight",
+      "summary": "Interactive KDE disk usage visualizer using radial segment maps.",
+      "packages": [
+        "filelight"
+      ],
+      "exec": "filelight",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "System",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kdenlive",
+      "name": "Kdenlive",
+      "summary": "Open-source non-linear video editor powered by KDE and MLT.",
+      "packages": [
+        "kdenlive"
+      ],
+      "exec": "kdenlive",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "AudioVideo"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "krita",
+      "name": "Krita",
+      "summary": "Professional digital painting and illustration studio from KDE.",
+      "packages": [
+        "krita"
+      ],
+      "exec": "krita",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Graphics",
+        "RasterGraphics"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "elisa",
+      "name": "Elisa",
+      "summary": "Modern KDE music player with local library indexing and clean UI.",
+      "packages": [
+        "elisa"
+      ],
+      "exec": "elisa",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "AudioVideo"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "yakuake",
+      "name": "Yakuake",
+      "summary": "Drop-down Quake-style terminal emulator powered by Konsole.",
+      "packages": [
+        "yakuake"
+      ],
+      "exec": "yakuake",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "System",
+        "TerminalEmulator"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kdiff3",
+      "name": "KDiff3",
+      "summary": "Graphical diff and three-way merge tool for source files and folders.",
+      "packages": [
+        "kdiff3"
+      ],
+      "exec": "kdiff3",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Development",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "krusader",
+      "name": "Krusader",
+      "summary": "Twin-panel orthodox file manager for power users on KDE.",
+      "packages": [
+        "krusader"
+      ],
+      "exec": "krusader",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "System",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kdevelop",
+      "name": "KDevelop",
+      "summary": "Full-featured C++, Python, and PHP IDE from the KDE community.",
+      "packages": [
+        "kdevelop"
+      ],
+      "exec": "kdevelop",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Development",
+        "IDE"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "digikam",
+      "name": "digiKam",
+      "summary": "Advanced open-source digital photo management and RAW library tool.",
+      "packages": [
+        "digikam"
+      ],
+      "exec": "digikam",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Graphics",
+        "RasterGraphics"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "falkon",
+      "name": "Falkon",
+      "summary": "Lightweight Qt WebEngine browser integrated with KDE.",
+      "packages": [
+        "falkon"
+      ],
+      "exec": "falkon",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Network",
+        "WebBrowser"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
     {
       "id": "foot",
       "name": "Foot Terminal",
       "summary": "Fast, lightweight, and minimalistic Wayland terminal emulator.",
-      "packages": ["foot", "foot-terminfo"],
+      "packages": [
+        "foot",
+        "foot-terminfo"
+      ],
       "exec": "foot",
       "quirkProfile": "wayland-native",
-      "categories": ["System", "TerminalEmulator"],
-      "architectures": ["arm64", "x86_64"]
+      "categories": [
+        "System",
+        "TerminalEmulator"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
     },
     {
       "id": "mousepad",
       "name": "Mousepad",
       "summary": "Simple and responsive GTK text editor for quick note-taking and config edits.",
-      "packages": ["mousepad"],
+      "packages": [
+        "mousepad"
+      ],
       "exec": "mousepad",
       "quirkProfile": "gtk-wayland",
-      "categories": ["Development", "TextEditor"],
-      "architectures": ["arm64", "x86_64"]
-    },
-    {
-      "id": "chromium",
-      "name": "Chromium",
-      "summary": "Open-source web browser built for speed, security, and modern web standards.",
-      "packages": ["chromium"],
-      "exec": "chromium --ozone-platform=wayland --no-sandbox",
-      "quirkProfile": "chromium-ozone",
-      "categories": ["Network", "WebBrowser"],
-      "architectures": ["arm64", "x86_64"]
+      "categories": [
+        "Development",
+        "TextEditor"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
     },
     {
       "id": "vscode",
       "name": "Visual Studio Code",
       "summary": "Extensible source code editor with integrated debugging and Git support.",
-      "packages": ["code"],
+      "packages": [
+        "code"
+      ],
       "exec": "code --ozone-platform=wayland --no-sandbox",
       "quirkProfile": "electron-ozone",
-      "categories": ["Development", "IDE"],
-      "architectures": ["arm64", "x86_64"],
+      "categories": [
+        "Development",
+        "IDE"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ],
       "archOverrides": {
         "arm64": {
           "debUrl": "https://code.visualstudio.com/sha/download?build=stable&os=linux-deb-arm64"
@@ -51,74 +387,1431 @@
       }
     },
     {
-      "id": "libreoffice",
-      "name": "LibreOffice",
-      "summary": "Full-featured office productivity suite for documents, spreadsheets, and slides.",
-      "packages": ["libreoffice", "libreoffice-gtk3"],
-      "exec": "libreoffice",
+      "id": "vim",
+      "name": "Vim",
+      "summary": "Ubiquitous modal text editor favored for fast code editing.",
+      "packages": [
+        "vim"
+      ],
+      "exec": "foot -e vim",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "TextEditor"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "neovim",
+      "name": "Neovim",
+      "summary": "Modern extensible Vim fork with Lua scripting and built-in LSP.",
+      "packages": [
+        "neovim"
+      ],
+      "exec": "foot -e nvim",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "TextEditor"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "emacs",
+      "name": "GNU Emacs",
+      "summary": "Extensible, customizable, self-documenting Lisp text editor and IDE.",
+      "packages": [
+        "emacs"
+      ],
+      "exec": "emacs",
       "quirkProfile": "gtk-wayland",
-      "categories": ["Office"],
-      "architectures": ["arm64", "x86_64"]
+      "categories": [
+        "Development",
+        "TextEditor"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
     },
     {
-      "id": "gimp",
-      "name": "GIMP",
-      "summary": "GNU Image Manipulation Program for photo retouching and image composition.",
-      "packages": ["gimp"],
-      "exec": "gimp",
-      "quirkProfile": "gtk-xwayland",
-      "categories": ["Graphics", "RasterGraphics"],
-      "architectures": ["arm64", "x86_64"]
+      "id": "geany",
+      "name": "Geany",
+      "summary": "Fast and lightweight GTK integrated development environment.",
+      "packages": [
+        "geany"
+      ],
+      "exec": "geany",
+      "quirkProfile": "gtk-wayland",
+      "categories": [
+        "Development",
+        "IDE"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
     },
     {
-      "id": "blender",
-      "name": "Blender",
-      "summary": "Integrated 3D creation suite for modeling, animation, rendering, and compositing.",
-      "packages": ["blender"],
-      "exec": "blender",
-      "quirkProfile": "gl-wayland",
-      "categories": ["Graphics", "3DGraphics"],
-      "architectures": ["arm64", "x86_64"]
+      "id": "meld",
+      "name": "Meld",
+      "summary": "Visual diff and merge tool for files, directories, and version control.",
+      "packages": [
+        "meld"
+      ],
+      "exec": "meld",
+      "quirkProfile": "gtk-wayland",
+      "categories": [
+        "Development"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
     },
     {
-      "id": "vlc",
-      "name": "VLC Media Player",
-      "summary": "Versatile multimedia player supporting most audio and video codecs.",
-      "packages": ["vlc"],
-      "exec": "vlc",
+      "id": "gitg",
+      "name": "gitg",
+      "summary": "GTK graphical repository viewer and commit browser for Git.",
+      "packages": [
+        "gitg"
+      ],
+      "exec": "gitg",
+      "quirkProfile": "gtk-wayland",
+      "categories": [
+        "Development"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "gitk",
+      "name": "gitk",
+      "summary": "Classic graphical commit history browser shipped with Git.",
+      "packages": [
+        "gitk"
+      ],
+      "exec": "gitk",
+      "quirkProfile": "x11-xwayland",
+      "categories": [
+        "Development"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "sqlitebrowser",
+      "name": "DB Browser for SQLite",
+      "summary": "Visual tool to inspect, design, and edit SQLite database files.",
+      "packages": [
+        "sqlitebrowser"
+      ],
+      "exec": "sqlitebrowser",
       "quirkProfile": "qt-wayland",
-      "categories": ["AudioVideo", "Player"],
-      "architectures": ["arm64", "x86_64"]
+      "categories": [
+        "Development",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "zeal",
+      "name": "Zeal",
+      "summary": "Offline documentation browser inspired by Dash for developers.",
+      "packages": [
+        "zeal"
+      ],
+      "exec": "zeal",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Development",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "codeblocks",
+      "name": "Code::Blocks",
+      "summary": "Cross-platform C, C++, and Fortran IDE with plugin architecture.",
+      "packages": [
+        "codeblocks"
+      ],
+      "exec": "codeblocks",
+      "quirkProfile": "gtk-xwayland",
+      "categories": [
+        "Development",
+        "IDE"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "qtcreator",
+      "name": "Qt Creator",
+      "summary": "Cross-platform IDE tailored for Qt, QML, and C++ development.",
+      "packages": [
+        "qtcreator"
+      ],
+      "exec": "qtcreator",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Development",
+        "IDE"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "git",
+      "name": "Git",
+      "summary": "Distributed version control system for tracking source code.",
+      "packages": [
+        "git"
+      ],
+      "exec": "foot -e git --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "System"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "gh",
+      "name": "GitHub CLI",
+      "summary": "Official GitHub command-line tool for PRs, issues, and releases.",
+      "packages": [
+        "gh"
+      ],
+      "exec": "foot -e gh --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "Network"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "tmux",
+      "name": "tmux",
+      "summary": "Terminal multiplexer for managing persistent shell sessions.",
+      "packages": [
+        "tmux"
+      ],
+      "exec": "foot -e tmux",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "System",
+        "TerminalEmulator"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "fish",
+      "name": "Fish Shell",
+      "summary": "Friendly interactive shell with autosuggestions and syntax coloring.",
+      "packages": [
+        "fish"
+      ],
+      "exec": "foot -e fish",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "System",
+        "TerminalEmulator"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "htop",
+      "name": "htop",
+      "summary": "Interactive terminal process viewer and system resource monitor.",
+      "packages": [
+        "htop"
+      ],
+      "exec": "foot -e htop",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "System",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "btop",
+      "name": "btop++",
+      "summary": "Modern resource monitor showing CPU, memory, disk, and network graphs.",
+      "packages": [
+        "btop"
+      ],
+      "exec": "foot -e btop",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "System",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "gdb",
+      "name": "GNU Debugger",
+      "summary": "Standard symbolic debugger for native C, C++, and Rust binaries.",
+      "packages": [
+        "gdb"
+      ],
+      "exec": "foot -e gdb --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "cmake",
+      "name": "CMake",
+      "summary": "Cross-platform build system generator for C, C++, and native projects.",
+      "packages": [
+        "cmake"
+      ],
+      "exec": "foot -e cmake --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "chromium",
+      "name": "Chromium",
+      "summary": "Open-source web browser built for speed, security, and modern web standards.",
+      "packages": [
+        "chromium"
+      ],
+      "exec": "chromium --ozone-platform=wayland --no-sandbox",
+      "quirkProfile": "chromium-ozone",
+      "categories": [
+        "Network",
+        "WebBrowser"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
     },
     {
       "id": "firefox-esr",
       "name": "Firefox ESR",
       "summary": "Extended Support Release of Mozilla Firefox configured for Wayland.",
-      "packages": ["firefox-esr"],
+      "packages": [
+        "firefox-esr"
+      ],
       "exec": "firefox-esr",
       "quirkProfile": "gecko-wayland",
-      "categories": ["Network", "WebBrowser"],
-      "architectures": ["arm64", "x86_64"]
+      "categories": [
+        "Network",
+        "WebBrowser"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "epiphany-browser",
+      "name": "GNOME Web",
+      "summary": "Simple and clean GTK web browser powered by WebKitGTK.",
+      "packages": [
+        "epiphany-browser"
+      ],
+      "exec": "epiphany",
+      "quirkProfile": "gtk-wayland",
+      "categories": [
+        "Network",
+        "WebBrowser"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "thunderbird",
+      "name": "Thunderbird",
+      "summary": "Full-featured open-source email, calendar, and news feed client.",
+      "packages": [
+        "thunderbird"
+      ],
+      "exec": "thunderbird",
+      "quirkProfile": "gecko-wayland",
+      "categories": [
+        "Network",
+        "Office"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "claws-mail",
+      "name": "Claws Mail",
+      "summary": "Lightweight, fast, and extensible GTK email client.",
+      "packages": [
+        "claws-mail"
+      ],
+      "exec": "claws-mail",
+      "quirkProfile": "gtk-wayland",
+      "categories": [
+        "Network"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "filezilla",
+      "name": "FileZilla",
+      "summary": "Cross-platform FTP, FTPS, and SFTP file transfer client.",
+      "packages": [
+        "filezilla"
+      ],
+      "exec": "filezilla",
+      "quirkProfile": "gtk-xwayland",
+      "categories": [
+        "Network"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "remmina",
+      "name": "Remmina",
+      "summary": "Remote desktop client supporting RDP, VNC, SPICE, and SSH.",
+      "packages": [
+        "remmina"
+      ],
+      "exec": "remmina",
+      "quirkProfile": "gtk-wayland",
+      "categories": [
+        "Network",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "tigervnc-viewer",
+      "name": "TigerVNC Viewer",
+      "summary": "High-performance VNC remote desktop viewer.",
+      "packages": [
+        "tigervnc-viewer"
+      ],
+      "exec": "xtigervncviewer",
+      "quirkProfile": "x11-xwayland",
+      "categories": [
+        "Network",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "transmission-gtk",
+      "name": "Transmission",
+      "summary": "Fast, lightweight, and clean BitTorrent client.",
+      "packages": [
+        "transmission-gtk"
+      ],
+      "exec": "transmission-gtk",
+      "quirkProfile": "gtk-wayland",
+      "categories": [
+        "Network"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "qbittorrent",
+      "name": "qBittorrent",
+      "summary": "Feature-rich Qt BitTorrent client with search and RSS support.",
+      "packages": [
+        "qbittorrent"
+      ],
+      "exec": "qbittorrent",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Network"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "liferea",
+      "name": "Liferea",
+      "summary": "GTK desktop RSS and Atom feed aggregator.",
+      "packages": [
+        "liferea"
+      ],
+      "exec": "liferea",
+      "quirkProfile": "gtk-wayland",
+      "categories": [
+        "Network"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "wireshark",
+      "name": "Wireshark",
+      "summary": "Industry-standard network protocol analyzer and packet inspector.",
+      "packages": [
+        "wireshark"
+      ],
+      "exec": "wireshark",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Network",
+        "System"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "nmap",
+      "name": "Nmap",
+      "summary": "Network discovery, port scanning, and security auditing utility.",
+      "packages": [
+        "nmap"
+      ],
+      "exec": "foot -e nmap --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Network",
+        "System"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "dino-im",
+      "name": "Dino",
+      "summary": "Modern encrypted XMPP/Jabber desktop messaging client.",
+      "packages": [
+        "dino-im"
+      ],
+      "exec": "dino-im",
+      "quirkProfile": "gtk-wayland",
+      "categories": [
+        "Network"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "libreoffice",
+      "name": "LibreOffice",
+      "summary": "Full-featured office productivity suite for documents, spreadsheets, and slides.",
+      "packages": [
+        "libreoffice",
+        "libreoffice-gtk3"
+      ],
+      "exec": "libreoffice",
+      "quirkProfile": "gtk-wayland",
+      "categories": [
+        "Office"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "abiword",
+      "name": "AbiWord",
+      "summary": "Lightweight word processor compatible with Word and OpenDocument files.",
+      "packages": [
+        "abiword"
+      ],
+      "exec": "abiword",
+      "quirkProfile": "gtk-wayland",
+      "categories": [
+        "Office"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "gnumeric",
+      "name": "Gnumeric",
+      "summary": "Fast, accurate, and lightweight desktop spreadsheet application.",
+      "packages": [
+        "gnumeric"
+      ],
+      "exec": "gnumeric",
+      "quirkProfile": "gtk-wayland",
+      "categories": [
+        "Office"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "evince",
+      "name": "Evince",
+      "summary": "Clean GTK document viewer for PDF, PostScript, and DjVu files.",
+      "packages": [
+        "evince"
+      ],
+      "exec": "evince",
+      "quirkProfile": "gtk-wayland",
+      "categories": [
+        "Office",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "xournalpp",
+      "name": "Xournal++",
+      "summary": "Handwriting note-taking and PDF annotation app with stylus support.",
+      "packages": [
+        "xournalpp"
+      ],
+      "exec": "xournalpp",
+      "quirkProfile": "gtk-wayland",
+      "categories": [
+        "Office",
+        "Education"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "lyx",
+      "name": "LyX",
+      "summary": "Document processor encouraging structured writing backed by LaTeX.",
+      "packages": [
+        "lyx"
+      ],
+      "exec": "lyx",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Office",
+        "Science"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "scribus",
+      "name": "Scribus",
+      "summary": "Professional open-source desktop publishing and page layout tool.",
+      "packages": [
+        "scribus"
+      ],
+      "exec": "scribus",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Office",
+        "Graphics"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "gnucash",
+      "name": "GnuCash",
+      "summary": "Double-entry personal and small-business accounting suite.",
+      "packages": [
+        "gnucash"
+      ],
+      "exec": "gnucash",
+      "quirkProfile": "gtk-wayland",
+      "categories": [
+        "Office"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "homebank",
+      "name": "HomeBank",
+      "summary": "Simple personal finance manager with charts and budgeting.",
+      "packages": [
+        "homebank"
+      ],
+      "exec": "homebank",
+      "quirkProfile": "gtk-wayland",
+      "categories": [
+        "Office"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "calibre",
+      "name": "calibre",
+      "summary": "Complete e-book library manager, reader, and format converter.",
+      "packages": [
+        "calibre"
+      ],
+      "exec": "calibre",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Office",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "keepassxc",
+      "name": "KeePassXC",
+      "summary": "Cross-platform offline password manager using strong encryption.",
+      "packages": [
+        "keepassxc"
+      ],
+      "exec": "keepassxc",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Utility",
+        "System"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "zim",
+      "name": "Zim Desktop Wiki",
+      "summary": "Local personal wiki for structured notes, links, and diagrams.",
+      "packages": [
+        "zim"
+      ],
+      "exec": "zim",
+      "quirkProfile": "gtk-wayland",
+      "categories": [
+        "Office",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "cherrytree",
+      "name": "CherryTree",
+      "summary": "Hierarchical rich-text note-taking application with syntax highlighting.",
+      "packages": [
+        "cherrytree"
+      ],
+      "exec": "cherrytree",
+      "quirkProfile": "gtk-wayland",
+      "categories": [
+        "Office",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "goldendict-ng",
+      "name": "GoldenDict-ng",
+      "summary": "Fast dictionary lookup program supporting StarDict and DSL formats.",
+      "packages": [
+        "goldendict-ng"
+      ],
+      "exec": "goldendict",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Office",
+        "Education"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "gimp",
+      "name": "GIMP",
+      "summary": "GNU Image Manipulation Program for photo retouching and image composition.",
+      "packages": [
+        "gimp"
+      ],
+      "exec": "gimp",
+      "quirkProfile": "gtk-xwayland",
+      "categories": [
+        "Graphics",
+        "RasterGraphics"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "inkscape",
+      "name": "Inkscape",
+      "summary": "Vector graphics editor built around the open SVG standard.",
+      "packages": [
+        "inkscape"
+      ],
+      "exec": "inkscape",
+      "quirkProfile": "gtk-wayland",
+      "categories": [
+        "Graphics"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "blender",
+      "name": "Blender",
+      "summary": "Integrated 3D creation suite for modeling, animation, rendering, and compositing.",
+      "packages": [
+        "blender"
+      ],
+      "exec": "blender",
+      "quirkProfile": "gl-wayland",
+      "categories": [
+        "Graphics",
+        "3DGraphics"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "darktable",
+      "name": "darktable",
+      "summary": "Non-destructive RAW photography workflow and digital darkroom.",
+      "packages": [
+        "darktable"
+      ],
+      "exec": "darktable",
+      "quirkProfile": "gtk-wayland",
+      "categories": [
+        "Graphics",
+        "RasterGraphics"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "rawtherapee",
+      "name": "RawTherapee",
+      "summary": "Advanced cross-platform RAW photo processing engine.",
+      "packages": [
+        "rawtherapee"
+      ],
+      "exec": "rawtherapee",
+      "quirkProfile": "gtk-wayland",
+      "categories": [
+        "Graphics",
+        "RasterGraphics"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "mypaint",
+      "name": "MyPaint",
+      "summary": "Distraction-free digital painting canvas with expressive brushes.",
+      "packages": [
+        "mypaint"
+      ],
+      "exec": "mypaint",
+      "quirkProfile": "gtk-wayland",
+      "categories": [
+        "Graphics",
+        "RasterGraphics"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "dia",
+      "name": "Dia",
+      "summary": "Structured diagram editor for flowcharts, UML, and network maps.",
+      "packages": [
+        "dia"
+      ],
+      "exec": "dia",
+      "quirkProfile": "gtk-xwayland",
+      "categories": [
+        "Graphics",
+        "Office"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "shotwell",
+      "name": "Shotwell",
+      "summary": "Clean GTK photo manager for organizing and editing image libraries.",
+      "packages": [
+        "shotwell"
+      ],
+      "exec": "shotwell",
+      "quirkProfile": "gtk-wayland",
+      "categories": [
+        "Graphics"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "librecad",
+      "name": "LibreCAD",
+      "summary": "Open-source 2D CAD application for technical drawings and plans.",
+      "packages": [
+        "librecad"
+      ],
+      "exec": "librecad",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Graphics",
+        "Science"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "freecad",
+      "name": "FreeCAD",
+      "summary": "Parametric 3D CAD modeler for engineering and product design.",
+      "packages": [
+        "freecad"
+      ],
+      "exec": "freecad",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Graphics",
+        "3DGraphics",
+        "Science"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "openscad",
+      "name": "OpenSCAD",
+      "summary": "Script-based 3D CAD modeler for precision mechanical parts.",
+      "packages": [
+        "openscad"
+      ],
+      "exec": "openscad",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Graphics",
+        "3DGraphics"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "fontforge",
+      "name": "FontForge",
+      "summary": "Full-featured outline and bitmap font editor and creator.",
+      "packages": [
+        "fontforge"
+      ],
+      "exec": "fontforge",
+      "quirkProfile": "x11-xwayland",
+      "categories": [
+        "Graphics",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "vlc",
+      "name": "VLC Media Player",
+      "summary": "Versatile multimedia player supporting most audio and video codecs.",
+      "packages": [
+        "vlc"
+      ],
+      "exec": "vlc",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "AudioVideo",
+        "Player"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "mpv",
+      "name": "mpv",
+      "summary": "Minimalist, scriptable, hardware-friendly media player.",
+      "packages": [
+        "mpv"
+      ],
+      "exec": "mpv",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "AudioVideo",
+        "Player"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "audacity",
+      "name": "Audacity",
+      "summary": "Multi-track audio editor and recorder for podcasts and sound design.",
+      "packages": [
+        "audacity"
+      ],
+      "exec": "audacity",
+      "quirkProfile": "gtk-xwayland",
+      "categories": [
+        "AudioVideo"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "ardour",
+      "name": "Ardour",
+      "summary": "Professional digital audio workstation for recording and mixing.",
+      "packages": [
+        "ardour"
+      ],
+      "exec": "ardour",
+      "quirkProfile": "x11-xwayland",
+      "categories": [
+        "AudioVideo"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "lmms",
+      "name": "LMMS",
+      "summary": "Cross-platform music production studio with synths and sequencers.",
+      "packages": [
+        "lmms"
+      ],
+      "exec": "lmms",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "AudioVideo"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "mixxx",
+      "name": "Mixxx",
+      "summary": "Open-source DJ mixing software with waveform decks and effects.",
+      "packages": [
+        "mixxx"
+      ],
+      "exec": "mixxx",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "AudioVideo"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "strawberry",
+      "name": "Strawberry",
+      "summary": "Music player and collection organizer focused on lossless audio.",
+      "packages": [
+        "strawberry"
+      ],
+      "exec": "strawberry",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "AudioVideo"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "handbrake",
+      "name": "HandBrake",
+      "summary": "Open-source video transcoder with modern codec presets.",
+      "packages": [
+        "handbrake"
+      ],
+      "exec": "ghb",
+      "quirkProfile": "gtk-wayland",
+      "categories": [
+        "AudioVideo"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "obs-studio",
+      "name": "OBS Studio",
+      "summary": "Streaming and screen-recording studio with scenes and mixers.",
+      "packages": [
+        "obs-studio"
+      ],
+      "exec": "obs",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "AudioVideo"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "shotcut",
+      "name": "Shotcut",
+      "summary": "Cross-platform Qt video editor with timeline effects and filters.",
+      "packages": [
+        "shotcut"
+      ],
+      "exec": "shotcut",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "AudioVideo"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "octave",
+      "name": "GNU Octave",
+      "summary": "Scientific numerical computing environment compatible with MATLAB scripts.",
+      "packages": [
+        "octave"
+      ],
+      "exec": "octave --gui",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Science",
+        "Education"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "stellarium",
+      "name": "Stellarium",
+      "summary": "Photorealistic real-time 3D planetarium and sky simulator.",
+      "packages": [
+        "stellarium"
+      ],
+      "exec": "stellarium",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Science",
+        "Education"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "wxmaxima",
+      "name": "wxMaxima",
+      "summary": "Graphical document interface for the Maxima computer algebra system.",
+      "packages": [
+        "wxmaxima"
+      ],
+      "exec": "wxmaxima",
+      "quirkProfile": "gtk-xwayland",
+      "categories": [
+        "Science",
+        "Education"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kicad",
+      "name": "KiCad",
+      "summary": "Electronics design automation suite for schematics and PCB layout.",
+      "packages": [
+        "kicad"
+      ],
+      "exec": "kicad",
+      "quirkProfile": "gtk-wayland",
+      "categories": [
+        "Science",
+        "Development"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "supertuxkart",
+      "name": "SuperTuxKart",
+      "summary": "Open-source 3D kart racing game featuring Linux mascots.",
+      "packages": [
+        "supertuxkart"
+      ],
+      "exec": "supertuxkart",
+      "quirkProfile": "gl-wayland",
+      "categories": [
+        "Game"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "wesnoth",
+      "name": "Battle for Wesnoth",
+      "summary": "Turn-based tactical fantasy strategy game with campaigns.",
+      "packages": [
+        "wesnoth"
+      ],
+      "exec": "wesnoth",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Game"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "luanti",
+      "name": "Luanti",
+      "summary": "Open-source voxel game engine formerly known as Minetest.",
+      "packages": [
+        "luanti"
+      ],
+      "exec": "luanti",
+      "quirkProfile": "gl-wayland",
+      "categories": [
+        "Game"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "gnome-mines",
+      "name": "GNOME Mines",
+      "summary": "Clean modern implementation of the classic Minesweeper puzzle game.",
+      "packages": [
+        "gnome-mines"
+      ],
+      "exec": "gnome-mines",
+      "quirkProfile": "gtk-wayland",
+      "categories": [
+        "Game"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "tuxpaint",
+      "name": "Tux Paint",
+      "summary": "Fun drawing program designed for children and creative learning.",
+      "packages": [
+        "tuxpaint"
+      ],
+      "exec": "tuxpaint",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Education",
+        "Graphics"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "scummvm",
+      "name": "ScummVM",
+      "summary": "Interpreter engine for running classic graphical adventure games.",
+      "packages": [
+        "scummvm"
+      ],
+      "exec": "scummvm",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Game"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
     },
     {
       "id": "box64",
       "name": "Box64",
       "summary": "Userspace x86_64 Linux binary emulator optimized for ARM64 hosts.",
-      "packages": ["box64"],
+      "packages": [
+        "box64"
+      ],
       "exec": "box64 --version",
       "quirkProfile": "wayland-native",
-      "categories": ["System", "Emulator"],
-      "architectures": ["arm64"]
+      "categories": [
+        "System",
+        "Emulator"
+      ],
+      "architectures": [
+        "arm64"
+      ]
     },
     {
       "id": "wine",
       "name": "Wine",
       "summary": "Compatibility layer for running Windows desktop applications on x86_64 Linux.",
-      "packages": ["wine"],
+      "packages": [
+        "wine"
+      ],
       "exec": "winecfg",
       "quirkProfile": "x11-xwayland",
-      "categories": ["System", "Emulator"],
-      "architectures": ["x86_64"]
+      "categories": [
+        "System",
+        "Emulator"
+      ],
+      "architectures": [
+        "x86_64"
+      ]
     }
   ]
 }
