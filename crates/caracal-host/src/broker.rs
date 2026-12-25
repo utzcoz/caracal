@@ -134,6 +134,9 @@ pub unsafe fn ANativeWindow_unlockAndPost(_window: *mut ANativeWindow) -> i32 {
 pub type OnClipboardChangedFn =
     unsafe extern "C" fn(*const u8, usize, *const u8, usize, *mut libc::c_void);
 
+pub type FrameUpscaleFn =
+    unsafe extern "C" fn(*const u8, u32, u32, usize, *mut u8, u32, u32, usize) -> bool;
+
 #[derive(Copy, Clone)]
 pub struct BrokerCallbacks {
     pub on_window_created:
@@ -157,12 +160,16 @@ impl BrokerCallbacks {
     }
 }
 
+use crate::upscaler::{compute_upscale_dims, upscale_rgba_cas};
+
 #[derive(Copy, Clone)]
 struct BrokerWindow {
     in_use: bool,
     token: u64,
     width: u32,
     height: u32,
+    output_width: u32,
+    output_height: u32,
     title: [u8; 129],
     native_win: *mut ANativeWindow,
     frame_count: u64,
@@ -179,6 +186,8 @@ impl BrokerWindow {
             token: 0,
             width: 0,
             height: 0,
+            output_width: 0,
+            output_height: 0,
             title: [0u8; 129],
             native_win: ptr::null_mut(),
             frame_count: 0,
@@ -232,6 +241,8 @@ struct CbsCell(UnsafeCell<BrokerCallbacks>);
 unsafe impl Sync for CbsCell {}
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
+static UPSCALE_ENABLED: AtomicBool = AtomicBool::new(false);
+static FRAME_UPSCALER: Mutex<Option<FrameUpscaleFn>> = Mutex::new(None);
 static CTRL_CONNECTED: AtomicBool = AtomicBool::new(false);
 static CLIP_SERIAL: AtomicU32 = AtomicU32::new(1);
 static STATE: Mutex<BrokerState> = Mutex::new(BrokerState::new());
@@ -1264,24 +1275,35 @@ impl BlitGeomCache {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn blit_rgba_to_native_window(
     win: *mut ANativeWindow,
     src_map: *const u8,
     src_w: u32,
     src_h: u32,
     src_stride_bytes: usize,
+    out_w: u32,
+    out_h: u32,
+    scratch: &mut Vec<u8>,
     geom: &mut BlitGeomCache,
 ) -> bool {
-    if win != geom.win || src_w != geom.width || src_h != geom.height {
+    let upscale_dims = if UPSCALE_ENABLED.load(Ordering::Relaxed) {
+        compute_upscale_dims(src_w, src_h, out_w, out_h)
+    } else {
+        None
+    };
+    let (target_w, target_h) = upscale_dims.unwrap_or((src_w, src_h));
+
+    if win != geom.win || target_w != geom.width || target_h != geom.height {
         let _ = ANativeWindow_setBuffersGeometry(
             win,
-            src_w as i32,
-            src_h as i32,
+            target_w as i32,
+            target_h as i32,
             WINDOW_FORMAT_RGBA_8888,
         );
         geom.win = win;
-        geom.width = src_w;
-        geom.height = src_h;
+        geom.width = target_w;
+        geom.height = target_h;
     }
 
     let mut buf = MaybeUninit::<ANativeWindowBuffer>::uninit();
@@ -1290,17 +1312,52 @@ unsafe fn blit_rgba_to_native_window(
     }
     let buf = buf.assume_init();
     if !buf.bits.is_null() && buf.width > 0 && buf.height > 0 && buf.stride > 0 {
-        let copy_w = src_w.min(buf.width as u32);
-        let copy_h = src_h.min(buf.height as u32);
-        let row_bytes = (copy_w as usize) * 4;
         let dst_stride_bytes = (buf.stride as usize) * 4;
-        let dst = buf.bits.cast::<u8>();
-        for y in 0..(copy_h as usize) {
-            ptr::copy_nonoverlapping(
-                src_map.add(y * src_stride_bytes),
-                dst.add(y * dst_stride_bytes),
-                row_bytes,
-            );
+        if let Some((dw, dh)) = upscale_dims {
+            let eff_w = dw.min(buf.width as u32);
+            let eff_h = dh.min(buf.height as u32);
+            let src_len = src_stride_bytes.saturating_mul(src_h as usize);
+            let dst_len = dst_stride_bytes.saturating_mul(buf.height as usize);
+            let cb = *lock_unpoison(&FRAME_UPSCALER);
+            let neural_ok = cb.is_some_and(|f| {
+                f(
+                    src_map,
+                    src_w,
+                    src_h,
+                    src_stride_bytes,
+                    buf.bits.cast::<u8>(),
+                    eff_w,
+                    eff_h,
+                    dst_stride_bytes,
+                )
+            });
+            if !neural_ok {
+                let src_slice = std::slice::from_raw_parts(src_map, src_len);
+                let dst_slice = std::slice::from_raw_parts_mut(buf.bits.cast::<u8>(), dst_len);
+                upscale_rgba_cas(
+                    src_slice,
+                    src_w,
+                    src_h,
+                    src_stride_bytes,
+                    scratch,
+                    dst_slice,
+                    eff_w,
+                    eff_h,
+                    dst_stride_bytes,
+                );
+            }
+        } else {
+            let copy_w = src_w.min(buf.width as u32);
+            let copy_h = src_h.min(buf.height as u32);
+            let row_bytes = (copy_w as usize) * 4;
+            let dst = buf.bits.cast::<u8>();
+            for y in 0..(copy_h as usize) {
+                ptr::copy_nonoverlapping(
+                    src_map.add(y * src_stride_bytes),
+                    dst.add(y * dst_stride_bytes),
+                    row_bytes,
+                );
+            }
         }
     }
     ANativeWindow_unlockAndPost(win) == 0
@@ -1385,6 +1442,7 @@ fn present_swapchain_loop(cfd: RawFd, token: u64, width: u32, height: u32, sessi
     ));
 
     let mut geom = BlitGeomCache::empty();
+    let mut upscale_scratch = Vec::new();
 
     while RUNNING.load(Ordering::Acquire) {
         let (frame, fence_fd) = match recv_frame_with_fence(cfd, &RUNNING) {
@@ -1417,12 +1475,16 @@ fn present_swapchain_loop(cfd: RawFd, token: u64, width: u32, height: u32, sessi
 
         let mut win: *mut ANativeWindow = ptr::null_mut();
         let mut window_found = false;
+        let mut out_w = 0u32;
+        let mut out_h = 0u32;
         {
             let mut wins = lock_unpoison(&WINDOWS);
             if let Some(wslot) = wins.iter_mut().find(|w| w.in_use && w.token == token) {
                 window_found = true;
                 wslot.frame_count = wslot.frame_count.wrapping_add(1);
                 wslot.last_pixel_rgba = px00;
+                out_w = wslot.output_width;
+                out_h = wslot.output_height;
                 if !wslot.native_win.is_null() {
                     win = wslot.native_win;
                     unsafe {
@@ -1443,6 +1505,9 @@ fn present_swapchain_loop(cfd: RawFd, token: u64, width: u32, height: u32, sessi
                     width,
                     height,
                     stride_bytes as usize,
+                    out_w,
+                    out_h,
+                    &mut upscale_scratch,
                     &mut geom,
                 )
             };
@@ -1553,6 +1618,7 @@ fn present_memfd_loop(cfd: RawFd, token: u64, width: u32, height: u32, session_d
     ));
 
     let mut geom = BlitGeomCache::empty();
+    let mut upscale_scratch = Vec::new();
 
     while RUNNING.load(Ordering::Acquire) {
         let mut pfd = libc::pollfd {
@@ -1603,11 +1669,15 @@ fn present_memfd_loop(cfd: RawFd, token: u64, width: u32, height: u32, session_d
             let src_h = if ch > 0 && ch <= height { ch } else { height };
 
             let mut win: *mut ANativeWindow = ptr::null_mut();
+            let mut out_w = 0u32;
+            let mut out_h = 0u32;
             {
                 let mut wins = lock_unpoison(&WINDOWS);
                 if let Some(wslot) = wins.iter_mut().find(|w| w.in_use && w.token == token) {
                     wslot.frame_count = wslot.frame_count.wrapping_add(1);
                     wslot.last_pixel_rgba = px00;
+                    out_w = wslot.output_width;
+                    out_h = wslot.output_height;
                     if !wslot.native_win.is_null() {
                         win = wslot.native_win;
                         ANativeWindow_acquire(win);
@@ -1622,6 +1692,9 @@ fn present_memfd_loop(cfd: RawFd, token: u64, width: u32, height: u32, session_d
                     src_w,
                     src_h,
                     stride_bytes as usize,
+                    out_w,
+                    out_h,
+                    &mut upscale_scratch,
                     &mut geom,
                 );
                 ANativeWindow_release(win);
@@ -2109,6 +2182,26 @@ pub fn broker_send_ime_commit(text: &[u8]) -> i32 {
     }
 }
 
+pub fn broker_set_upscale_enabled(enabled: bool) {
+    UPSCALE_ENABLED.store(enabled, Ordering::Release);
+}
+
+pub fn broker_is_upscale_enabled() -> bool {
+    UPSCALE_ENABLED.load(Ordering::Acquire)
+}
+
+pub fn broker_set_frame_upscaler(cb: Option<FrameUpscaleFn>) {
+    *lock_unpoison(&FRAME_UPSCALER) = cb;
+}
+
+pub fn broker_set_window_output_size(token: u64, width: u32, height: u32) {
+    let mut wins = lock_unpoison(&WINDOWS);
+    if let Some(slot) = wins.iter_mut().find(|w| w.in_use && w.token == token) {
+        slot.output_width = width;
+        slot.output_height = height;
+    }
+}
+
 pub fn broker_get_present_mode(token: u64) -> i32 {
     let wins = lock_unpoison(&WINDOWS);
     wins.iter()
@@ -2350,5 +2443,25 @@ mod tests {
         assert_eq!(hdr.payload_len as usize, size_of::<CtrlWindowId>());
         let wid = from_bytes_copy::<CtrlWindowId>(&pkt[size_of::<MsgHdr>()..]).unwrap();
         assert_eq!(wid.window_token, token);
+    }
+
+    #[test]
+    fn frame_upscaler_hook_register_and_clear() {
+        unsafe extern "C" fn dummy(
+            _src: *const u8,
+            _sw: u32,
+            _sh: u32,
+            _ss: usize,
+            _dst: *mut u8,
+            _dw: u32,
+            _dh: u32,
+            _ds: usize,
+        ) -> bool {
+            true
+        }
+        broker_set_frame_upscaler(Some(dummy));
+        assert!(lock_unpoison(&FRAME_UPSCALER).is_some());
+        broker_set_frame_upscaler(None);
+        assert!(lock_unpoison(&FRAME_UPSCALER).is_none());
     }
 }

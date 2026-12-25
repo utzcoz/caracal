@@ -3,6 +3,7 @@
 mod audio_aaudio;
 mod bridges;
 mod broker;
+mod upscaler;
 
 use std::ffi::{CStr, CString};
 use std::mem::{size_of, zeroed};
@@ -11,10 +12,11 @@ use std::sync::Mutex;
 
 use broker::{
     broker_get_present_mode, broker_get_window_count, broker_get_window_stats,
-    broker_is_ctrl_connected, broker_send_activate, broker_send_clipboard,
-    broker_send_display_metrics, broker_send_ime_commit, broker_send_input, broker_send_resize,
-    broker_set_window_surface, broker_start, broker_stop, ANativeWindow_fromSurface,
-    ANativeWindow_release, BrokerCallbacks, CTRL_MAX_MIME_BYTES,
+    broker_is_ctrl_connected, broker_is_upscale_enabled, broker_send_activate,
+    broker_send_clipboard, broker_send_display_metrics, broker_send_ime_commit, broker_send_input,
+    broker_send_resize, broker_set_frame_upscaler, broker_set_upscale_enabled,
+    broker_set_window_output_size, broker_set_window_surface, broker_start, broker_stop,
+    ANativeWindow_fromSurface, ANativeWindow_release, BrokerCallbacks, CTRL_MAX_MIME_BYTES,
 };
 use caracal_proto::{CtrlDisplayMetrics, CTRL_MAX_CLIP_BYTES};
 
@@ -118,6 +120,7 @@ const JNI_ENV_DELETE_LOCAL_REF: usize = 23;
 const JNI_ENV_GET_OBJECT_CLASS: usize = 31;
 const JNI_ENV_GET_METHOD_ID: usize = 33;
 const JNI_ENV_CALL_OBJECT_METHOD_A: usize = 36;
+const JNI_ENV_CALL_BOOLEAN_METHOD_A: usize = 39;
 const JNI_ENV_CALL_VOID_METHOD_A: usize = 63;
 const JNI_ENV_NEW_STRING_UTF: usize = 167;
 const JNI_ENV_GET_STRING_UTF_CHARS: usize = 169;
@@ -131,6 +134,7 @@ const JNI_ENV_SET_BYTE_ARRAY_REGION: usize = 208;
 const JNI_ENV_SET_INT_ARRAY_REGION: usize = 211;
 const JNI_ENV_GET_JAVA_VM: usize = 219;
 const JNI_ENV_EXCEPTION_CHECK: usize = 228;
+const JNI_ENV_NEW_DIRECT_BYTE_BUFFER: usize = 229;
 
 const JAVA_VM_ATTACH_CURRENT_THREAD: usize = 4;
 const JAVA_VM_DETACH_CURRENT_THREAD: usize = 5;
@@ -214,6 +218,29 @@ unsafe fn jni_call_object_method_a(
     let f: unsafe extern "C" fn(*mut JNIEnv, JObject, JMethodId, *const JValue) -> JObject =
         jni_fn(env, JNI_ENV_CALL_OBJECT_METHOD_A);
     f(env, obj, mid, args)
+}
+
+#[inline]
+unsafe fn jni_call_boolean_method_a(
+    env: *mut JNIEnv,
+    obj: JObject,
+    mid: JMethodId,
+    args: *const JValue,
+) -> JBoolean {
+    let f: unsafe extern "C" fn(*mut JNIEnv, JObject, JMethodId, *const JValue) -> JBoolean =
+        jni_fn(env, JNI_ENV_CALL_BOOLEAN_METHOD_A);
+    f(env, obj, mid, args)
+}
+
+#[inline]
+unsafe fn jni_new_direct_byte_buffer(
+    env: *mut JNIEnv,
+    address: *mut libc::c_void,
+    capacity: JLong,
+) -> JObject {
+    let f: unsafe extern "C" fn(*mut JNIEnv, *mut libc::c_void, JLong) -> JObject =
+        jni_fn(env, JNI_ENV_NEW_DIRECT_BYTE_BUFFER);
+    f(env, address, capacity)
 }
 
 #[inline]
@@ -1166,6 +1193,199 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeGetPr
     token: JLong,
 ) -> JInt {
     broker_get_present_mode(token as u64)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeSetUpscaleEnabled(
+    _env: *mut JNIEnv,
+    _clazz: JClass,
+    enabled: JBoolean,
+) {
+    broker_set_upscale_enabled(enabled != JNI_FALSE);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeIsUpscaleEnabled(
+    _env: *mut JNIEnv,
+    _clazz: JClass,
+) -> JBoolean {
+    if broker_is_upscale_enabled() {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeSetWindowOutputSize(
+    _env: *mut JNIEnv,
+    _clazz: JClass,
+    token: JLong,
+    width: JInt,
+    height: JInt,
+) {
+    if width >= 0 && height >= 0 {
+        broker_set_window_output_size(token as u64, width as u32, height as u32);
+    }
+}
+
+struct UpscalerJniState {
+    vm: *mut JavaVM,
+    obj: JObject,
+    method_upscale: JMethodId,
+}
+
+unsafe impl Send for UpscalerJniState {}
+
+impl UpscalerJniState {
+    const fn empty() -> Self {
+        Self {
+            vm: ptr::null_mut(),
+            obj: ptr::null_mut(),
+            method_upscale: ptr::null_mut(),
+        }
+    }
+}
+
+static UPSCALER_STATE: Mutex<UpscalerJniState> = Mutex::new(UpscalerJniState::empty());
+
+unsafe extern "C" fn jni_frame_upscale(
+    src_ptr: *const u8,
+    src_w: u32,
+    src_h: u32,
+    src_stride: usize,
+    dst_ptr: *mut u8,
+    dst_w: u32,
+    dst_h: u32,
+    dst_stride: usize,
+) -> bool {
+    if src_ptr.is_null()
+        || dst_ptr.is_null()
+        || src_w == 0
+        || src_h == 0
+        || dst_w == 0
+        || dst_h == 0
+    {
+        return false;
+    }
+    let (vm, obj, mid) = {
+        let st = lock_unpoison(&UPSCALER_STATE);
+        (st.vm, st.obj, st.method_upscale)
+    };
+    if vm.is_null() || obj.is_null() || mid.is_null() {
+        return false;
+    }
+    let Some(src_len) = src_stride.checked_mul(src_h as usize) else {
+        return false;
+    };
+    let Some(dst_len) = dst_stride.checked_mul(dst_h as usize) else {
+        return false;
+    };
+    let (Ok(src_len_j), Ok(dst_len_j)) = (JLong::try_from(src_len), JLong::try_from(dst_len))
+    else {
+        return false;
+    };
+
+    let Some(guard) = AttachedEnv::acquire(vm) else {
+        return false;
+    };
+    let env = guard.env;
+
+    let src_buf = jni_new_direct_byte_buffer(env, src_ptr as *mut libc::c_void, src_len_j);
+    if src_buf.is_null() {
+        if jni_exception_check(env) {
+            jni_exception_clear(env);
+        }
+        return false;
+    }
+    let dst_buf = jni_new_direct_byte_buffer(env, dst_ptr.cast::<libc::c_void>(), dst_len_j);
+    if dst_buf.is_null() {
+        jni_delete_local_ref(env, src_buf);
+        if jni_exception_check(env) {
+            jni_exception_clear(env);
+        }
+        return false;
+    }
+
+    let args = [
+        JValue { l: src_buf },
+        JValue { i: src_w as JInt },
+        JValue { i: src_h as JInt },
+        JValue {
+            i: src_stride as JInt,
+        },
+        JValue { l: dst_buf },
+        JValue { i: dst_w as JInt },
+        JValue { i: dst_h as JInt },
+        JValue {
+            i: dst_stride as JInt,
+        },
+    ];
+    let ok = jni_call_boolean_method_a(env, obj, mid, args.as_ptr());
+    jni_delete_local_ref(env, dst_buf);
+    jni_delete_local_ref(env, src_buf);
+    if jni_exception_check(env) {
+        jni_exception_clear(env);
+        log_warn("CaracalJNI: FrameUpscaler.upscaleRgba threw an exception");
+        return false;
+    }
+    ok != JNI_FALSE
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeSetFrameUpscaler(
+    env: *mut JNIEnv,
+    _clazz: JClass,
+    upscaler: JObject,
+) {
+    let mut vm: *mut JavaVM = ptr::null_mut();
+    if jni_get_java_vm(env, &mut vm) != JNI_OK {
+        vm = ptr::null_mut();
+    }
+
+    let (new_obj, new_mid) = if upscaler.is_null() {
+        (ptr::null_mut(), ptr::null_mut())
+    } else {
+        let cls = jni_get_object_class(env, upscaler);
+        if cls.is_null() {
+            return;
+        }
+        let mid = jni_get_method_id(
+            env,
+            cls,
+            c"upscaleRgba".as_ptr(),
+            c"(Ljava/nio/ByteBuffer;IIILjava/nio/ByteBuffer;III)Z".as_ptr(),
+        );
+        jni_delete_local_ref(env, cls);
+        if mid.is_null() {
+            jni_exception_clear(env);
+            log_warn("CaracalJNI: FrameUpscaler.upscaleRgba method not found");
+            return;
+        }
+        let gobj = jni_new_global_ref(env, upscaler);
+        if gobj.is_null() {
+            return;
+        }
+        (gobj, mid)
+    };
+
+    broker_set_frame_upscaler(if !new_obj.is_null() && !vm.is_null() {
+        Some(jni_frame_upscale)
+    } else {
+        None
+    });
+
+    let prev_obj = {
+        let mut st = lock_unpoison(&UPSCALER_STATE);
+        let prev = st.obj;
+        st.vm = vm;
+        st.obj = new_obj;
+        st.method_upscale = new_mid;
+        prev
+    };
+    if !prev_obj.is_null() {
+        jni_delete_global_ref(env, prev_obj);
+    }
 }
 
 // ============================================================================
