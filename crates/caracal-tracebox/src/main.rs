@@ -126,6 +126,20 @@ impl VirtCred {
     }
 }
 
+fn should_emulate_chown_eperm(cred: &VirtCred, owner: u64, group: u64) -> bool {
+    if !cred.enabled {
+        return false;
+    }
+    if cred.is_fake_root() {
+        return true;
+    }
+    let id_ok = |val: u64, own: u32| {
+        let v = val as u32;
+        v == own || v == u32::MAX
+    };
+    id_ok(owner, cred.uid) && id_ok(group, cred.gid)
+}
+
 const PROTECTED_SYSTEM_PREFIXES: &[&[u8]] = &[
     b"/etc",
     b"/usr",
@@ -1124,14 +1138,39 @@ fn handle_seccomp_stop(cfg: &RunnerCfg, ps: &mut ProcState) {
             | libc::SYS_utimensat => true,
             _ => false,
         };
+        let chown_fallback = nr == libc::SYS_fchownat
+            && should_emulate_chown_eperm(&cfg.cred, regs_get_arg(&cr, 2), regs_get_arg(&cr, 3));
+        let skip_rewrite = nr == libc::SYS_fchownat
+            && (regs_get_arg(&cr, 4) & (libc::AT_EMPTY_PATH as u64)) != 0
+            && mem_read_cstr(ps.pid, regs_get_arg(&cr, 1), PATH_MAX)
+                .map(|p| p.is_empty())
+                .unwrap_or(false);
+        if skip_rewrite {
+            if chown_fallback {
+                ps.restore_arg0_idx = None;
+                ps.restore_arg0_val = 0;
+                ps.pend = Pend::ChownFallback;
+            }
+            return;
+        }
         match rewrite_path_arg(cfg, ps.pid, &mut cr, 1, dirfd, follow, scratch, deny_ro) {
             Ok(Some(orig0)) => {
                 let _ = regs_set(ps.pid, &cr);
                 ps.restore_arg0_idx = Some(1);
                 ps.restore_arg0_val = orig0;
-                ps.pend = Pend::RestoreOne;
+                ps.pend = if chown_fallback {
+                    Pend::ChownFallback
+                } else {
+                    Pend::RestoreOne
+                };
             }
-            Ok(None) => {}
+            Ok(None) => {
+                if chown_fallback {
+                    ps.restore_arg0_idx = None;
+                    ps.restore_arg0_val = 0;
+                    ps.pend = Pend::ChownFallback;
+                }
+            }
             Err(e) => handle_emulate_ret(ps, &mut cr, e as i64),
         }
         return;
@@ -1228,6 +1267,11 @@ fn handle_seccomp_stop(cfg: &RunnerCfg, ps: &mut ProcState) {
         _ => (false, true, false),
     };
     if is_single_arg0 {
+        #[cfg(target_arch = "x86_64")]
+        let chown_fallback = matches!(nr, libc::SYS_chown | libc::SYS_lchown)
+            && should_emulate_chown_eperm(&cfg.cred, regs_get_arg(&cr, 1), regs_get_arg(&cr, 2));
+        #[cfg(not(target_arch = "x86_64"))]
+        let chown_fallback = false;
         match rewrite_path_arg(
             cfg,
             ps.pid,
@@ -1242,9 +1286,19 @@ fn handle_seccomp_stop(cfg: &RunnerCfg, ps: &mut ProcState) {
                 let _ = regs_set(ps.pid, &cr);
                 ps.restore_arg0_idx = Some(0);
                 ps.restore_arg0_val = orig0;
-                ps.pend = Pend::RestoreOne;
+                ps.pend = if chown_fallback {
+                    Pend::ChownFallback
+                } else {
+                    Pend::RestoreOne
+                };
             }
-            Ok(None) => {}
+            Ok(None) => {
+                if chown_fallback {
+                    ps.restore_arg0_idx = None;
+                    ps.restore_arg0_val = 0;
+                    ps.pend = Pend::ChownFallback;
+                }
+            }
             Err(e) => handle_emulate_ret(ps, &mut cr, e as i64),
         }
         return;
@@ -1482,6 +1536,24 @@ fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
             }
             ps.link_old_host.clear();
             ps.link_new_host.clear();
+            if dirty {
+                let _ = regs_set(ps.pid, &cr);
+            }
+            false
+        }
+        Pend::ChownFallback => {
+            let mut dirty = false;
+            if let Some(idx) = ps.restore_arg0_idx.take() {
+                if !(cfg!(target_arch = "aarch64") && idx == 0) {
+                    regs_set_arg(&mut cr, idx, ps.restore_arg0_val);
+                    dirty = true;
+                }
+                ps.restore_arg0_val = 0;
+            }
+            if regs_get_ret(&cr) == -(libc::EPERM as i64) {
+                regs_set_ret(&mut cr, 0);
+                dirty = true;
+            }
             if dirty {
                 let _ = regs_set(ps.pid, &cr);
             }
@@ -2188,5 +2260,31 @@ mod tests {
             .is_symlink());
         assert_eq!(std::fs::read(&deref_copy).unwrap(), b"hello");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn chown_eperm_emulation_policy() {
+        let disabled = VirtCred::disabled();
+        assert!(!should_emulate_chown_eperm(&disabled, 0, 0));
+
+        let root = VirtCred::fake_root();
+        assert!(should_emulate_chown_eperm(&root, 0, 0));
+        assert!(should_emulate_chown_eperm(&root, 1000, 1000));
+        assert!(should_emulate_chown_eperm(
+            &root,
+            u64::from(u32::MAX),
+            u64::from(u32::MAX)
+        ));
+
+        let user = VirtCred {
+            enabled: true,
+            uid: 1000,
+            gid: 1000,
+            groups: vec![1000],
+        };
+        assert!(should_emulate_chown_eperm(&user, 1000, 1000));
+        assert!(should_emulate_chown_eperm(&user, 1000, u64::from(u32::MAX)));
+        assert!(should_emulate_chown_eperm(&user, u64::from(u32::MAX), 1000));
+        assert!(!should_emulate_chown_eperm(&user, 0, 0));
     }
 }

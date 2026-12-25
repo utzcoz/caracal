@@ -15,6 +15,7 @@ pub enum Pend {
     RestoreOne,
     RestoreTwo,
     LinkFallback,
+    ChownFallback,
 }
 
 pub struct ProcState {

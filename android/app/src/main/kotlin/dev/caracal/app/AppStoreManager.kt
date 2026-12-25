@@ -209,6 +209,7 @@ private data class ShellLaunchSpec(
 
 private object StoreRuntime {
     private const val OP_TIMEOUT_SECONDS = 900L
+    private const val FAILURE_TAIL_LINES = 12
     private const val COMPOSITOR_TIMEOUT_MS = 5_000L
     private const val POLL_MS = 50L
     private const val GUEST_PULSE_SERVER = "unix:/run/user/1000/pulse/native"
@@ -315,11 +316,24 @@ private object StoreRuntime {
 
     fun runRootfsShell(env: StoreEnvironment, spec: ShellLaunchSpec, onOutput: (String) -> Unit): Int {
         val proc = StoreProcessBuilder.build(env, spec).start()
-        proc.inputStream.bufferedReader().useLines { lines -> lines.forEach { onOutput(it) } }
+        val tail = ArrayDeque<String>(FAILURE_TAIL_LINES)
+        proc.inputStream.bufferedReader().useLines { lines ->
+            lines.forEach { line ->
+                if (tail.size >= FAILURE_TAIL_LINES) tail.removeFirst()
+                tail.addLast(line)
+                onOutput(line)
+            }
+        }
         val exited = proc.waitFor(OP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         if (!exited) proc.destroyForcibly()
-        return if (exited) proc.exitValue() else -1
+        val exitCode = if (exited) proc.exitValue() else -1
+        if (exitCode != 0 && tail.isNotEmpty()) {
+            Log.w(TAG_STORE, "Shell command failed (exit=$exitCode):\n${tail.joinToString("\n")}")
+        }
+        return exitCode
     }
+
+    private const val TAG_STORE = "CaracalStore"
 
     private fun startDetachedShell(
         env: StoreEnvironment,
