@@ -164,15 +164,18 @@ def adb_shell(cmd, timeout=1800):
     return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
 
 def free_data_mb():
-    rc, out = adb_shell("df -m /data | tail -n 1", timeout=20)
+    rc, out = adb_shell("df -k /data | tail -n 1", timeout=20)
     if rc == 0:
         parts = out.split()
         if len(parts) >= 4:
             try:
-                return int(parts[3])
+                return int(parts[3]) // 1024
             except ValueError:
                 pass
     return -1
+
+def refresh_app_network_window():
+    adb_shell(f"cmd deviceidle tempwhitelist -d 600000 {app_pkg}", timeout=15)
 
 def run_guest(guest_cmd, timeout=1800):
     inner_cmd = (
@@ -186,8 +189,9 @@ def run_guest(guest_cmd, timeout=1800):
         f'exec env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin '
         f'HOME=/root TERM=xterm-256color LANG=C.UTF-8 DEBIAN_FRONTEND=noninteractive '
         f'APT_LISTCHANGES_FRONTEND=none '
-        f'{native_lib_dir}/libcaracal_tracebox.so '
-        f'-r "$FILES/rootfs" -l {native_lib_dir}/libcaracal_loader.so '
+        f'sh -c \'exec "$@"\' _ '
+        f'{shlex.quote(native_lib_dir + "/libcaracal_tracebox.so")} '
+        f'-r "$FILES/rootfs" -l {shlex.quote(native_lib_dir + "/libcaracal_loader.so")} '
         f'-0 --landlock-profile admin --anon-exec '
         f'-b "$FILES/run/resolv.conf:/etc/resolv.conf" '
         f'-b "$FILES/run/proc-version:/proc/version" '
@@ -195,6 +199,7 @@ def run_guest(guest_cmd, timeout=1800):
     )
     return adb_shell(f"run-as {app_pkg} sh -c {shlex.quote(inner_cmd)}", timeout=timeout)
 
+refresh_app_network_window()
 print("Updating APT package lists inside rootfs...")
 rc, out = run_guest("apt-get update -o Acquire::Retries=3", timeout=300)
 if rc != 0:
@@ -266,6 +271,8 @@ for i, app in enumerate(apps, 1):
         f"echo '=== CARACAL_APP_PASS ==='"
     )
 
+    if i % 10 == 1:
+        refresh_app_network_window()
     t0 = time.monotonic()
     print(f"[{i}/{total}] INSTALL {app_id} ({', '.join(pkgs)}) ...", flush=True)
     try:
