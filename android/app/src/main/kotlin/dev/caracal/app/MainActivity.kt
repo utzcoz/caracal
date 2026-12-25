@@ -8,16 +8,19 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -26,13 +29,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Storefront
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailDefaults
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.PermanentDrawerSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -46,6 +55,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
@@ -82,7 +92,7 @@ class MainActivity : ComponentActivity() {
     private var screenMode by mutableStateOf(ScreenMode.SETUP)
     private var activeTab by mutableStateOf(Tab.APPS)
     private var setupState by mutableStateOf(SetupUiState())
-    private var migrationStep by mutableStateOf("Checking Linux subsystem...")
+    private var migrationStep by mutableStateOf("Verifying Linux environment\u2026")
     private var compatibleApps by mutableStateOf<List<CatalogManager.CatalogApp>>(emptyList())
     private var hiddenCount by mutableIntStateOf(0)
     private var installedPackages by mutableStateOf<Set<String>>(emptySet())
@@ -94,6 +104,8 @@ class MainActivity : ComponentActivity() {
     private var updateInfo by mutableStateOf<SystemUpdateInfo?>(null)
     private var isCheckingUpdates by mutableStateOf(false)
     private var busyMessage by mutableStateOf<String?>(null)
+    private var dynamicColorEnabled by mutableStateOf(false)
+    private var appVersionName by mutableStateOf(DEFAULT_APP_VERSION)
     private var pendingSnackbar by mutableStateOf<Pair<Long, String>?>(null)
     private var snackbarSeq = 0L
     private val storeLogLines = mutableStateListOf<String>()
@@ -105,6 +117,8 @@ class MainActivity : ComponentActivity() {
         backend = TraceboxBackend(applicationContext)
         hostArch = HostArchitecture.detect()
         storeManager = AppStoreManager(applicationContext, backend)
+        dynamicColorEnabled = CaracalPreferences.isDynamicColorEnabled(applicationContext)
+        appVersionName = readAppVersionName(this)
 
         if (hasAutostartIntent(intent)) {
             screenMode = ScreenMode.AUTOSTART
@@ -122,7 +136,7 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            CaracalExpressiveTheme {
+            CaracalExpressiveTheme(dynamicColor = dynamicColorEnabled) {
                 MainContent()
             }
         }
@@ -140,6 +154,7 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun MainContent() {
+        val adaptiveState = rememberCaracalAdaptiveState()
         val snackbarHostState = remember { SnackbarHostState() }
         val snackbarEvent = pendingSnackbar
         LaunchedEffect(snackbarEvent) {
@@ -147,6 +162,34 @@ class MainActivity : ComponentActivity() {
                 snackbarHostState.showSnackbar(snackbarEvent.second)
             }
         }
+
+        val appActions =
+            AppActionCallbacks(
+                onInstall = { app ->
+                    runStoreOp("Installing ${app.name}\u2026") { log ->
+                        storeManager.installApp(app, hostArch, log)
+                    }
+                },
+                onUninstall = { app ->
+                    runStoreOp("Uninstalling ${app.name}\u2026") { log ->
+                        storeManager.uninstallApp(app, hostArch, log)
+                    }
+                },
+                onLaunch = { app ->
+                    runStoreOp("Launching ${app.name}\u2026") { log ->
+                        storeManager.launchApp(app, hostArch, log)
+                    }
+                },
+                onPin = { app ->
+                    snackbarSeq += 1L
+                    pendingSnackbar = snackbarSeq to pinAppShortcut(this, app)
+                },
+            )
+
+        val installedAppCount = compatibleApps.count {
+            AppStoreManager.isInstalled(it, installedPackages, hostArch)
+        }
+        val hasUpdates = (updateInfo?.upgradableCount ?: 0) > 0
 
         when (screenMode) {
             ScreenMode.AUTOSTART -> AutostartLogScreen(logLines = autostartLogLines)
@@ -159,13 +202,18 @@ class MainActivity : ComponentActivity() {
             ScreenMode.MIGRATING -> MigratingScreen(stepMessage = migrationStep)
             ScreenMode.SHELL ->
                 AdaptiveShell(
+                    adaptiveState = adaptiveState,
                     activeTab = activeTab,
+                    installedAppCount = installedAppCount,
+                    hasUpdates = hasUpdates,
+                    appVersionName = appVersionName,
                     onSelectTab = { activeTab = it },
                     snackbarHostState = snackbarHostState,
                 ) { contentModifier ->
                     when (activeTab) {
                         Tab.APPS ->
                             AppsScreen(
+                                adaptiveState = adaptiveState,
                                 hostArch = hostArch,
                                 debianVersion = debianVersion,
                                 compatibleApps = compatibleApps,
@@ -173,58 +221,24 @@ class MainActivity : ComponentActivity() {
                                 busyMessage = busyMessage,
                                 onRefresh = ::refreshState,
                                 onOpenStore = { activeTab = Tab.STORE },
-                                onInstall = { app ->
-                                    runStoreOp("Installing ${app.name}...") { log ->
-                                        storeManager.installApp(app, hostArch, log)
-                                    }
-                                },
-                                onUninstall = { app ->
-                                    runStoreOp("Uninstalling ${app.name}...") { log ->
-                                        storeManager.uninstallApp(app, hostArch, log)
-                                    }
-                                },
-                                onLaunch = { app ->
-                                    runStoreOp("Launching ${app.name}...") { log ->
-                                        storeManager.launchApp(app, hostArch, log)
-                                    }
-                                },
-                                onPin = { app ->
-                                    snackbarSeq += 1L
-                                    pendingSnackbar = snackbarSeq to pinAppShortcut(this, app)
-                                },
+                                actions = appActions,
                                 modifier = contentModifier,
                             )
                         Tab.STORE ->
                             StoreScreen(
+                                adaptiveState = adaptiveState,
                                 hostArch = hostArch,
                                 compatibleApps = compatibleApps,
                                 hiddenCount = hiddenCount,
                                 installedPackages = installedPackages,
                                 busyMessage = busyMessage,
                                 logLines = storeLogLines,
-                                onInstall = { app ->
-                                    runStoreOp("Installing ${app.name}...") { log ->
-                                        storeManager.installApp(app, hostArch, log)
-                                    }
-                                },
-                                onUninstall = { app ->
-                                    runStoreOp("Uninstalling ${app.name}...") { log ->
-                                        storeManager.uninstallApp(app, hostArch, log)
-                                    }
-                                },
-                                onLaunch = { app ->
-                                    runStoreOp("Launching ${app.name}...") { log ->
-                                        storeManager.launchApp(app, hostArch, log)
-                                    }
-                                },
-                                onPin = { app ->
-                                    snackbarSeq += 1L
-                                    pendingSnackbar = snackbarSeq to pinAppShortcut(this, app)
-                                },
+                                actions = appActions,
                                 modifier = contentModifier,
                             )
                         Tab.SETTINGS ->
                             SettingsScreen(
+                                adaptiveState = adaptiveState,
                                 state =
                                     SettingsUiState(
                                         hostArch = hostArch,
@@ -236,9 +250,16 @@ class MainActivity : ComponentActivity() {
                                         updateInfo = updateInfo,
                                         isBusy = busyMessage != null,
                                         isCheckingUpdates = isCheckingUpdates,
+                                        appVersionName = appVersionName,
+                                        dynamicColorEnabled = dynamicColorEnabled,
                                     ),
                                 onCheckUpdates = ::checkSystemUpdates,
                                 onUpgradePackages = ::upgradeSystemPackages,
+                                onToggleDynamicColor = { enabled ->
+                                    dynamicColorEnabled = enabled
+                                    CaracalPreferences.setDynamicColorEnabled(applicationContext, enabled)
+                                },
+                                onOpenLicenses = { entryId -> openLicenses(this, entryId) },
                                 onResetConfirmed = ::resetEnvironment,
                                 onOpenDiagnostics = {
                                     startActivity(Intent(this, DiagnosticsActivity::class.java))
@@ -252,11 +273,11 @@ class MainActivity : ComponentActivity() {
 
     private fun startMigrationThenShell(rootfs: File) {
         screenMode = ScreenMode.MIGRATING
-        migrationStep = "Verifying Linux subsystem..."
+        migrationStep = "Verifying Linux environment\u2026"
         executor.execute {
             val pkgInfo = runCatching { packageManager.getPackageInfo(packageName, 0) }.getOrNull()
             val versionCode = pkgInfo?.longVersionCode ?: 1L
-            val versionName = pkgInfo?.versionName.orEmpty().ifEmpty { "0.5.0" }
+            val versionName = pkgInfo?.versionName.orEmpty().ifEmpty { DEFAULT_APP_VERSION }
             val status = runCatching {
                 SubsystemMigrator.migrateIfNeeded(
                     context = applicationContext,
@@ -295,7 +316,7 @@ class MainActivity : ComponentActivity() {
             SetupUiState(
                 isRunning = true,
                 progress = PROGRESS_START,
-                statusMessage = "Starting download...",
+                statusMessage = "Preparing download\u2026",
                 errorMessage = null,
             )
         executor.execute {
@@ -321,7 +342,8 @@ class MainActivity : ComponentActivity() {
                         setupState =
                             setupState.copy(
                                 isRunning = false,
-                                errorMessage = "Initialization failed: ${err.message ?: "unknown error"}",
+                                errorMessage =
+                                    "Setup could not finish: ${err.message ?: "unexpected error"}.",
                             )
                     }
             }
@@ -415,14 +437,14 @@ class MainActivity : ComponentActivity() {
     private fun upgradeSystemPackages() {
         if (busyMessage != null || isCheckingUpdates) return
         runStoreOp(
-            label = "Upgrading system packages...",
+            label = "Installing system updates\u2026",
             onComplete = { result ->
                 if (result.success) {
                     updateInfo =
                         SystemUpdateInfo(
                             upgradableCount = 0,
                             packageNames = emptyList(),
-                            summary = "All Debian packages are up to date.",
+                            summary = "All system packages are up to date.",
                         )
                 }
             },
@@ -443,7 +465,7 @@ class MainActivity : ComponentActivity() {
                 setupState = SetupUiState()
                 screenMode = ScreenMode.SETUP
                 snackbarSeq += 1L
-                pendingSnackbar = snackbarSeq to "Environment reset"
+                pendingSnackbar = snackbarSeq to "Linux environment reset."
             }
         }
     }
@@ -452,6 +474,7 @@ class MainActivity : ComponentActivity() {
         private const val TAG = "Caracal"
         const val GUEST_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
         private const val MAX_LOG_LINES = 80
+        private const val DEFAULT_APP_VERSION = "0.5.0"
     }
 }
 
@@ -461,6 +484,21 @@ private const val PROGRESS_DOWNLOAD_SPAN = 0.65f
 private const val PROGRESS_EXTRACT = 0.82f
 private const val PROGRESS_OVERLAY = 0.92f
 private const val PROGRESS_MIGRATE = 0.97f
+
+private fun readAppVersionName(activity: ComponentActivity): String = runCatching {
+    activity.packageManager.getPackageInfo(activity.packageName, 0).versionName
+}
+    .getOrNull()
+    .orEmpty()
+    .ifEmpty { "0.5.0" }
+
+private fun openLicenses(activity: ComponentActivity, entryId: String?) {
+    val intent = Intent(activity, LicensesActivity::class.java)
+    if (entryId != null) {
+        intent.putExtra(LicensesActivity.EXTRA_INITIAL_ENTRY_ID, entryId)
+    }
+    activity.startActivity(intent)
+}
 
 private fun runAutostartFlow(
     activity: ComponentActivity,
@@ -495,15 +533,15 @@ private fun executeSetupPipeline(
                 }
             onProgress(
                 frac.coerceIn(PROGRESS_START, PROGRESS_DOWNLOAD_END),
-                "Downloading Debian 13... ${formatBytesMb(done)} / ${formatBytesMb(total)}",
+                "Downloading Debian 13\u2026 ${formatBytesMb(done)} / ${formatBytesMb(total)}",
             )
         }
     }
-    onProgress(PROGRESS_EXTRACT, "Verifying SHA-256 & extracting rootfs...")
+    onProgress(PROGRESS_EXTRACT, "Verifying integrity and extracting system image\u2026")
     RootfsProvisioner.extractTarGz(tar, rootfs)
-    onProgress(PROGRESS_OVERLAY, "Installing runtime overlay & Wayland compositor...")
+    onProgress(PROGRESS_OVERLAY, "Configuring display and runtime services\u2026")
     RootfsProvisioner.applyGuestOverlay(activity.applicationContext, rootfs)
-    onProgress(PROGRESS_MIGRATE, "Finalizing subsystem layout...")
+    onProgress(PROGRESS_MIGRATE, "Completing workspace setup\u2026")
     val pkgInfo = runCatching { activity.packageManager.getPackageInfo(activity.packageName, 0) }.getOrNull()
     SubsystemMigrator.migrateIfNeeded(
         context = activity.applicationContext,
@@ -511,35 +549,79 @@ private fun executeSetupPipeline(
         apkVersionCode = pkgInfo?.longVersionCode ?: 1L,
         apkVersionName = pkgInfo?.versionName.orEmpty().ifEmpty { "0.5.0" },
     )
-    onProgress(1f, "Linux environment ready!")
+    onProgress(1f, "Setup complete.")
 }
 
 private fun pinAppShortcut(activity: ComponentActivity, app: CatalogManager.CatalogApp): String {
     val launchIntent = AppStoreManager.buildShortcutLaunchIntent(activity, app.id)
     val pinned = ShortcutHelper.pinAppShortcut(activity, "caracal-app-${app.id}", app.name, launchIntent)
-    return if (pinned) "Pinned ${app.name}" else "Shortcut pinning unsupported by launcher"
+    return if (pinned) {
+        "Added ${app.name} to your home screen."
+    } else {
+        "Your launcher does not support pinning shortcuts."
+    }
 }
 
 @Composable
 private fun AdaptiveShell(
+    adaptiveState: CaracalAdaptiveState,
     activeTab: MainActivity.Tab,
+    installedAppCount: Int,
+    hasUpdates: Boolean,
+    appVersionName: String,
     onSelectTab: (MainActivity.Tab) -> Unit,
     snackbarHostState: SnackbarHostState,
     content: @Composable (Modifier) -> Unit,
 ) {
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 600.dp
-        if (useRail) {
+    when (adaptiveState.widthClass) {
+        AdaptiveWidthClass.EXPANDED ->
+            Row(modifier = Modifier.fillMaxSize()) {
+                CaracalPermanentDrawer(
+                    activeTab = activeTab,
+                    installedAppCount = installedAppCount,
+                    hasUpdates = hasUpdates,
+                    appVersionName = appVersionName,
+                    onSelectTab = onSelectTab,
+                )
+                Scaffold(
+                    modifier = Modifier.weight(1f),
+                    containerColor = MaterialTheme.colorScheme.background,
+                    contentWindowInsets = WindowInsets.safeDrawing,
+                    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                ) { innerPadding ->
+                    Box(
+                        modifier =
+                            Modifier.fillMaxSize().padding(innerPadding).consumeWindowInsets(innerPadding),
+                    ) {
+                        content(Modifier.fillMaxSize())
+                    }
+                }
+            }
+        AdaptiveWidthClass.MEDIUM ->
             Row(modifier = Modifier.fillMaxSize()) {
                 NavigationRail(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     windowInsets = NavigationRailDefaults.windowInsets,
+                    header = {
+                        Surface(
+                            modifier = Modifier.padding(vertical = 12.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            CaracalBrandIcon(modifier = Modifier.padding(6.dp).size(32.dp))
+                        }
+                    },
                 ) {
                     MainActivity.Tab.entries.forEach { tab ->
                         NavigationRailItem(
                             selected = tab == activeTab,
                             onClick = { onSelectTab(tab) },
-                            icon = { Icon(imageVector = tab.icon, contentDescription = tab.label) },
+                            icon = {
+                                TabIconWithBadge(
+                                    tab = tab,
+                                    hasUpdates = hasUpdates,
+                                )
+                            },
                             label = { Text(text = tab.label) },
                         )
                     }
@@ -558,7 +640,7 @@ private fun AdaptiveShell(
                     }
                 }
             }
-        } else {
+        AdaptiveWidthClass.COMPACT ->
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
                 contentWindowInsets = WindowInsets.safeDrawing,
@@ -569,7 +651,12 @@ private fun AdaptiveShell(
                             NavigationBarItem(
                                 selected = tab == activeTab,
                                 onClick = { onSelectTab(tab) },
-                                icon = { Icon(imageVector = tab.icon, contentDescription = tab.label) },
+                                icon = {
+                                    TabIconWithBadge(
+                                        tab = tab,
+                                        hasUpdates = hasUpdates,
+                                    )
+                                },
                                 label = { Text(text = tab.label) },
                             )
                         }
@@ -582,7 +669,96 @@ private fun AdaptiveShell(
                     content(Modifier.fillMaxSize())
                 }
             }
+    }
+}
+
+@Composable
+private fun CaracalPermanentDrawer(
+    activeTab: MainActivity.Tab,
+    installedAppCount: Int,
+    hasUpdates: Boolean,
+    appVersionName: String,
+    onSelectTab: (MainActivity.Tab) -> Unit,
+) {
+    PermanentDrawerSheet(
+        modifier = Modifier.width(248.dp).fillMaxHeight(),
+        drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                    CaracalBrandIcon(modifier = Modifier.padding(6.dp).size(36.dp))
+                }
+                Column {
+                    Text(
+                        text = "Caracal",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "Linux Workspace",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            MainActivity.Tab.entries.forEach { tab ->
+                NavigationDrawerItem(
+                    label = { Text(text = tab.label) },
+                    selected = tab == activeTab,
+                    onClick = { onSelectTab(tab) },
+                    icon = { Icon(imageVector = tab.icon, contentDescription = null) },
+                    badge = {
+                        when {
+                            tab == MainActivity.Tab.APPS && installedAppCount > 0 ->
+                                Text(
+                                    text = installedAppCount.toString(),
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            tab == MainActivity.Tab.SETTINGS && hasUpdates -> Badge()
+                        }
+                    },
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+                )
+            }
+
+            Spacer(modifier = Modifier.weight(1f))
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant,
+                modifier = Modifier.padding(horizontal = 8.dp),
+            )
+            Text(
+                text = "Caracal $appVersionName",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            )
         }
+    }
+}
+
+@Composable
+private fun TabIconWithBadge(
+    tab: MainActivity.Tab,
+    hasUpdates: Boolean,
+) {
+    if (tab == MainActivity.Tab.SETTINGS && hasUpdates) {
+        BadgedBox(badge = { Badge() }) {
+            Icon(imageVector = tab.icon, contentDescription = tab.label)
+        }
+    } else {
+        Icon(imageVector = tab.icon, contentDescription = tab.label)
     }
 }
 
@@ -597,7 +773,7 @@ private fun AutostartLogScreen(logLines: List<String>) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "Caracal Autostart",
+                text = "Caracal Automation Log",
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onBackground,
             )

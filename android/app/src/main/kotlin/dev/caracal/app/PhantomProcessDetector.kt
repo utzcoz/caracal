@@ -19,8 +19,8 @@ object PhantomProcessDetector {
                 Settings.Global.getString(context.contentResolver, SETTING_KEY)
             } catch (_: SecurityException) {
                 return Status(
-                    monitoringEnabled = true,
-                    summary = "Phantom Process Monitor unreadable (may be enabled by default)",
+                    monitoringEnabled = false,
+                    summary = "Phantom Process Monitor status unavailable",
                 )
             }
         return classifySetting(rawValue, Build.VERSION.RELEASE)
@@ -47,7 +47,7 @@ object PhantomProcessDetector {
                 )
             else ->
                 Status(
-                    monitoringEnabled = true,
+                    monitoringEnabled = false,
                     summary = "Phantom Process Monitor state unknown ($SETTING_KEY=$rawValue)",
                 )
         }

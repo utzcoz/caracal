@@ -174,7 +174,7 @@ private val CaracalTypography =
 @Composable
 fun CaracalExpressiveTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = true,
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val colorScheme =
@@ -212,7 +212,7 @@ internal fun CaracalBrandIcon(modifier: Modifier = Modifier) {
 internal data class SetupUiState(
     val isRunning: Boolean = false,
     val progress: Float = 0f,
-    val statusMessage: String = "Ready to initialize Debian 13.",
+    val statusMessage: String = "Ready to set up your Linux environment.",
     val errorMessage: String? = null,
 )
 
@@ -226,4 +226,6 @@ internal data class SettingsUiState(
     val updateInfo: SystemUpdateInfo?,
     val isBusy: Boolean,
     val isCheckingUpdates: Boolean,
+    val appVersionName: String,
+    val dynamicColorEnabled: Boolean,
 )

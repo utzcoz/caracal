@@ -3,6 +3,7 @@ package dev.caracal.app
 import android.content.ActivityNotFoundException
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -20,10 +21,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ViewQuilt
 import androidx.compose.material.icons.rounded.DeveloperMode
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -47,7 +50,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.caracal.backend.tracebox.RootfsProvisioner
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun SetupScreen(
     hostArch: HostArchitecture,
@@ -56,87 +58,197 @@ internal fun SetupScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val phantomStatus = remember(context) { PhantomProcessDetector.check(context) }
+    val adaptiveState = rememberCaracalAdaptiveState()
+    val phantomStatus = rememberPhantomProcessStatus()
     var localError by remember { mutableStateOf<String?>(null) }
     val artifact = RootfsProvisioner.PINNED_DEBIAN13[hostArch.debianArch]
     val sizeText = artifact?.let { formatBytesMb(it.sizeBytes) } ?: "~30 MB"
     val effectiveError = state.errorMessage ?: localError
+    val useTwoPane = adaptiveState.widthClass != AdaptiveWidthClass.COMPACT
+
+    val openDevOptions: () -> Unit = {
+        try {
+            context.startActivity(PhantomProcessDetector.devOptionsIntent())
+        } catch (_: ActivityNotFoundException) {
+            localError = "Developer Options are unavailable on this device."
+        } catch (_: SecurityException) {
+            localError = "Unable to open Developer Options directly."
+        }
+    }
 
     Surface(
         modifier = modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
     ) {
-        Column(
+        Box(
             modifier =
                 Modifier.fillMaxSize()
                     .safeDrawingPadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp, vertical = 32.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+            contentAlignment = Alignment.Center,
         ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().widthIn(max = 560.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(20.dp),
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(28.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    tonalElevation = 4.dp,
+            if (useTwoPane) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 1040.dp),
+                    horizontalArrangement = Arrangement.spacedBy(32.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    CaracalBrandIcon(modifier = Modifier.padding(14.dp).size(76.dp))
+                    SetupBrandShowcase(
+                        centered = false,
+                        modifier = Modifier.weight(0.46f),
+                    )
+                    Column(
+                        modifier = Modifier.weight(0.54f),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        SystemRequirementsCard(
+                            archBadge = formatArchBadge(hostArch),
+                            sizeText = sizeText,
+                        )
+                        if (phantomStatus.monitoringEnabled) {
+                            BackgroundProcessCard(
+                                summary = phantomStatus.summary,
+                                onOpenDevOptions = openDevOptions,
+                            )
+                        }
+                        SetupProgressCard(
+                            state = state,
+                            errorMessage = effectiveError,
+                            onInitialize = {
+                                localError = null
+                                onInitialize()
+                            },
+                        )
+                    }
                 }
-
+            } else {
                 Column(
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 560.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
-                    Text(
-                        text = "Welcome to Caracal",
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        textAlign = TextAlign.Center,
+                    SetupBrandShowcase(centered = true)
+                    SystemRequirementsCard(
+                        archBadge = formatArchBadge(hostArch),
+                        sizeText = sizeText,
                     )
-                    Text(
-                        text =
-                            "Run GPU-accelerated Debian 13 desktop apps natively " +
-                                "on Android — no root required.",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-
-                ReadinessCard(
-                    hostArchLabel = hostArch.displayLabel,
-                    sizeText = sizeText,
-                )
-
-                if (phantomStatus.monitoringEnabled) {
-                    PhantomWarningCard(
-                        summary = phantomStatus.summary,
-                        onOpenDevOptions = {
-                            try {
-                                context.startActivity(PhantomProcessDetector.devOptionsIntent())
-                            } catch (_: ActivityNotFoundException) {
-                                localError = "Developer Options screen unavailable on this device."
-                            } catch (_: SecurityException) {
-                                localError = "Unable to open Developer Options directly."
-                            }
+                    if (phantomStatus.monitoringEnabled) {
+                        BackgroundProcessCard(
+                            summary = phantomStatus.summary,
+                            onOpenDevOptions = openDevOptions,
+                        )
+                    }
+                    SetupProgressCard(
+                        state = state,
+                        errorMessage = effectiveError,
+                        onInitialize = {
+                            localError = null
+                            onInitialize()
                         },
                     )
                 }
+            }
+        }
+    }
+}
 
-                SetupProgressCard(
-                    state = state,
-                    errorMessage = effectiveError,
-                    onInitialize = {
-                        localError = null
-                        onInitialize()
-                    },
+@Composable
+private fun SetupBrandShowcase(
+    centered: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val alignment = if (centered) Alignment.CenterHorizontally else Alignment.Start
+    val textAlign = if (centered) TextAlign.Center else TextAlign.Start
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = alignment,
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 4.dp,
+        ) {
+            CaracalBrandIcon(modifier = Modifier.padding(14.dp).size(76.dp))
+        }
+
+        Column(
+            horizontalAlignment = alignment,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Welcome to Caracal",
+                style = MaterialTheme.typography.headlineLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+                textAlign = textAlign,
+            )
+            Text(
+                text = "Run hardware-accelerated Linux desktop applications in native Android windows.",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = textAlign,
+            )
+        }
+
+        if (!centered) {
+            Column(
+                modifier = Modifier.padding(top = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                CapabilityRow(
+                    icon = Icons.AutoMirrored.Rounded.ViewQuilt,
+                    title = "Native Wayland Windows",
+                    detail = "Multi-window desktop apps with keyboard, mouse, and clipboard support.",
+                )
+                CapabilityRow(
+                    icon = Icons.Rounded.Speed,
+                    title = "Hardware-Accelerated Graphics",
+                    detail = "Isolated Vulkan rendering bridge for smooth desktop performance.",
+                )
+                CapabilityRow(
+                    icon = Icons.Rounded.Security,
+                    title = "Isolated Standard Workspace",
+                    detail = "No root required. Apps run as a standard user with restricted access.",
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun CapabilityRow(
+    icon: ImageVector,
+    title: String,
+    detail: String,
+) {
+    Row(
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.primaryContainer,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.padding(8.dp).size(20.dp),
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -168,7 +280,7 @@ internal fun MigratingScreen(
                     CaracalBrandIcon(modifier = Modifier.padding(12.dp).size(64.dp))
                 }
                 Text(
-                    text = "Updating Linux Subsystem",
+                    text = "Updating Linux Environment",
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onBackground,
                     textAlign = TextAlign.Center,
@@ -178,20 +290,31 @@ internal fun MigratingScreen(
                     color = MaterialTheme.colorScheme.primary,
                     trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                 )
-                Text(
-                    text = stepMessage,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = stepMessage,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = "Your personal files and installed apps are preserved.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ReadinessCard(
-    hostArchLabel: String,
+private fun SystemRequirementsCard(
+    archBadge: String,
     sizeText: String,
 ) {
     Surface(
@@ -205,7 +328,7 @@ private fun ReadinessCard(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "DEVICE READINESS",
+                text = "SYSTEM REQUIREMENTS",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
             )
@@ -214,13 +337,13 @@ private fun ReadinessCard(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 StatusPill(
-                    label = hostArchLabel,
+                    label = archBadge,
                     icon = Icons.Rounded.Memory,
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
                 StatusPill(
-                    label = "Tracebox",
+                    label = "Isolated Runtime",
                     icon = Icons.Rounded.Security,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     contentColor = MaterialTheme.colorScheme.onSurface,
@@ -234,8 +357,8 @@ private fun ReadinessCard(
             }
             Text(
                 text =
-                    "Downloads the SHA-256-pinned Debian 13 rootfs, configures DNS and APT, " +
-                        "and unpacks the bundled Wayland compositor.",
+                    "Downloads a SHA-256-verified Debian 13 system image, configures DNS and package " +
+                        "management, and installs local display services.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -244,7 +367,7 @@ private fun ReadinessCard(
 }
 
 @Composable
-internal fun PhantomWarningCard(
+internal fun BackgroundProcessCard(
     summary: String,
     onOpenDevOptions: () -> Unit,
     modifier: Modifier = Modifier,
@@ -269,13 +392,15 @@ internal fun PhantomWarningCard(
                     modifier = Modifier.size(20.dp),
                 )
                 Text(
-                    text = "Phantom Process Monitor",
+                    text = "Background Process Limit",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                 )
             }
             Text(
-                text = "$summary Disable the child process limit in Developer Options for best stability.",
+                text =
+                    "$summary Android may stop background Linux processes unexpectedly. " +
+                        "Disable the child process limit in Developer Options for reliable multitasking.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
             )
@@ -289,7 +414,7 @@ internal fun PhantomWarningCard(
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(text = "Open Dev Options")
+                Text(text = "Open Developer Options")
             }
         }
     }
@@ -304,9 +429,9 @@ private fun SetupProgressCard(
 ) {
     val buttonLabel =
         when {
-            state.isRunning -> "Initializing..."
-            errorMessage != null -> "Retry Initialization"
-            else -> "Initialize Linux Environment"
+            state.isRunning -> "Setting up\u2026"
+            errorMessage != null -> "Try Again"
+            else -> "Set Up Linux Environment"
         }
 
     Surface(

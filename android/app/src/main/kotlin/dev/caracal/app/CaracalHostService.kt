@@ -145,8 +145,8 @@ class CaracalHostService : Service() {
 
     private fun buildNotification(): Notification =
         Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("Caracal Host Active")
-            .setContentText("Wayland & audio broker running")
+            .setContentTitle("Caracal Linux Environment")
+            .setContentText("Linux display and audio services are active")
             .setSmallIcon(android.R.drawable.stat_notify_more)
             .setOngoing(true)
             .build()

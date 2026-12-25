@@ -2,17 +2,26 @@ package dev.caracal.app
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -20,19 +29,30 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +61,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
 private const val CATEGORY_ALL = "All"
@@ -59,143 +80,213 @@ private val STORE_CATEGORIES =
 
 @Composable
 internal fun StoreScreen(
+    adaptiveState: CaracalAdaptiveState,
     hostArch: HostArchitecture,
     compatibleApps: List<CatalogManager.CatalogApp>,
     hiddenCount: Int,
     installedPackages: Set<String>,
     busyMessage: String?,
     logLines: List<String>,
-    onInstall: (CatalogManager.CatalogApp) -> Unit,
-    onUninstall: (CatalogManager.CatalogApp) -> Unit,
-    onLaunch: (CatalogManager.CatalogApp) -> Unit,
-    onPin: (CatalogManager.CatalogApp) -> Unit,
+    actions: AppActionCallbacks,
     modifier: Modifier = Modifier,
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf(CATEGORY_ALL) }
     var showLog by remember { mutableStateOf(false) }
+    var selectedAppId by remember { mutableStateOf<String?>(null) }
+    var dialogApp by remember { mutableStateOf<CatalogManager.CatalogApp?>(null) }
+    var pendingUninstall by remember { mutableStateOf<CatalogManager.CatalogApp?>(null) }
 
     val filteredApps =
         remember(compatibleApps, installedPackages, hostArch, selectedCategory, searchQuery) {
             filterCatalogApps(compatibleApps, installedPackages, hostArch, selectedCategory, searchQuery)
         }
     val isBusy = busyMessage != null
-
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item(key = "header") {
-            StoreHeader(
-                hostArchLabel = hostArch.displayLabel,
-                compatibleCount = compatibleApps.size,
-                hiddenCount = hiddenCount,
-            )
-        }
-
-        item(key = "busy") {
-            AnimatedVisibility(visible = busyMessage != null) {
-                busyMessage?.let { msg -> ActiveOperationCard(message = msg) }
+    val useTwoPane = adaptiveState.widthClass == AdaptiveWidthClass.EXPANDED
+    val activeApp =
+        remember(filteredApps, selectedAppId, useTwoPane) {
+            if (useTwoPane) {
+                filteredApps.firstOrNull { it.id == selectedAppId } ?: filteredApps.firstOrNull()
+            } else {
+                null
             }
         }
 
-        item(key = "search") {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                shape = CircleShape,
-                placeholder = { Text(text = "Search compatible Linux apps...") },
-                leadingIcon = {
-                    Icon(imageVector = Icons.Rounded.Search, contentDescription = null)
+    pendingUninstall?.let { app ->
+        UninstallConfirmationDialog(
+            app = app,
+            onDismiss = { pendingUninstall = null },
+            onConfirm = {
+                pendingUninstall = null
+                actions.onUninstall(app)
+            },
+        )
+    }
+
+    if (!useTwoPane) {
+        dialogApp?.let { app ->
+            StoreAppDetailDialog(
+                app = app,
+                hostArch = hostArch,
+                installed = AppStoreManager.isInstalled(app, installedPackages, hostArch),
+                busy = isBusy,
+                onDismiss = { dialogApp = null },
+                actions = actions,
+                onRequestUninstall = {
+                    dialogApp = null
+                    pendingUninstall = it
                 },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(imageVector = Icons.Rounded.Close, contentDescription = "Clear search")
+            )
+        }
+    }
+
+    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        if (useTwoPane) {
+            Row(
+                modifier = Modifier.fillMaxSize().widthIn(max = 1280.dp).padding(20.dp),
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                LazyColumn(
+                    modifier = Modifier.weight(0.56f).fillMaxHeight(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                ) {
+                    item(key = "header") {
+                        StoreHeader(
+                            hostArch = hostArch,
+                            compatibleCount = compatibleApps.size,
+                            hiddenCount = hiddenCount,
+                        )
+                    }
+                    item(key = "busy") {
+                        AnimatedVisibility(visible = busyMessage != null) {
+                            busyMessage?.let { msg -> ActiveOperationCard(message = msg) }
                         }
                     }
-                },
-            )
-        }
-
-        item(key = "categories") {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(items = STORE_CATEGORIES, key = { it }) { category ->
-                    FilterChip(
-                        selected = category == selectedCategory,
-                        onClick = { selectedCategory = category },
-                        label = { Text(text = category) },
-                        shape = CircleShape,
-                    )
-                }
-            }
-        }
-
-        item(key = "meta") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "${filteredApps.size} app(s) shown",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                AssistChip(
-                    onClick = { showLog = !showLog },
-                    label = { Text(text = if (showLog) "Hide Log" else "Details") },
-                    trailingIcon = {
-                        Icon(
-                            imageVector = if (showLog) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
+                    item(key = "search") {
+                        StoreSearchField(query = searchQuery, onQueryChange = { searchQuery = it })
+                    }
+                    item(key = "categories") {
+                        StoreCategoryStrip(
+                            selectedCategory = selectedCategory,
+                            onSelectCategory = { selectedCategory = it },
                         )
-                    },
-                    shape = CircleShape,
-                )
-            }
-        }
+                    }
+                    item(key = "meta") {
+                        StoreResultMetaRow(
+                            count = filteredApps.size,
+                            showLog = showLog,
+                            onToggleLog = { showLog = !showLog },
+                        )
+                    }
+                    if (filteredApps.isEmpty()) {
+                        item(key = "empty") { StoreEmptyCard() }
+                    } else {
+                        items(items = filteredApps, key = { it.id }) { app ->
+                            val installed = AppStoreManager.isInstalled(app, installedPackages, hostArch)
+                            CatalogAppCard(
+                                app = app,
+                                hostArch = hostArch,
+                                installed = installed,
+                                busy = isBusy,
+                                selected = activeApp?.id == app.id,
+                                onSelect = { selectedAppId = app.id },
+                                onInstall = actions.onInstall,
+                                onUninstall = { pendingUninstall = it },
+                                onLaunch = actions.onLaunch,
+                                onPin = actions.onPin,
+                            )
+                        }
+                    }
+                }
 
-        item(key = "log-panel") {
-            AnimatedVisibility(visible = showLog) {
-                StoreLogPanel(logLines = logLines)
-            }
-        }
-
-        if (filteredApps.isEmpty()) {
-            item(key = "empty") {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
+                Column(
+                    modifier = Modifier.weight(0.44f).fillMaxHeight(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text(
-                        text = "No matching ${hostArch.catalogArch} apps found.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(24.dp),
+                    StoreAppDetailPane(
+                        app = activeApp,
+                        hostArch = hostArch,
+                        installed =
+                            activeApp != null &&
+                                AppStoreManager.isInstalled(activeApp, installedPackages, hostArch),
+                        busy = isBusy,
+                        onInstall = actions.onInstall,
+                        onUninstall = { pendingUninstall = it },
+                        onLaunch = actions.onLaunch,
+                        onPin = actions.onPin,
+                        modifier = Modifier.fillMaxWidth().weight(1f),
                     )
+                    AnimatedVisibility(visible = showLog) {
+                        StoreLogPanel(logLines = logLines)
+                    }
                 }
             }
         } else {
-            items(items = filteredApps, key = { it.id }) { app ->
-                val installed = AppStoreManager.isInstalled(app, installedPackages, hostArch)
-                CatalogAppCard(
-                    app = app,
-                    hostArch = hostArch,
-                    installed = installed,
-                    busy = isBusy,
-                    onInstall = onInstall,
-                    onUninstall = onUninstall,
-                    onLaunch = onLaunch,
-                    onPin = onPin,
-                )
+            val columns =
+                if (adaptiveState.widthClass == AdaptiveWidthClass.MEDIUM) {
+                    GridCells.Fixed(2)
+                } else {
+                    GridCells.Fixed(1)
+                }
+            LazyVerticalGrid(
+                columns = columns,
+                modifier = Modifier.fillMaxSize().widthIn(max = 1000.dp),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item(key = "header", span = { GridItemSpan(maxLineSpan) }) {
+                    StoreHeader(
+                        hostArch = hostArch,
+                        compatibleCount = compatibleApps.size,
+                        hiddenCount = hiddenCount,
+                    )
+                }
+                item(key = "busy", span = { GridItemSpan(maxLineSpan) }) {
+                    AnimatedVisibility(visible = busyMessage != null) {
+                        busyMessage?.let { msg -> ActiveOperationCard(message = msg) }
+                    }
+                }
+                item(key = "search", span = { GridItemSpan(maxLineSpan) }) {
+                    StoreSearchField(query = searchQuery, onQueryChange = { searchQuery = it })
+                }
+                item(key = "categories", span = { GridItemSpan(maxLineSpan) }) {
+                    StoreCategoryStrip(
+                        selectedCategory = selectedCategory,
+                        onSelectCategory = { selectedCategory = it },
+                    )
+                }
+                item(key = "meta", span = { GridItemSpan(maxLineSpan) }) {
+                    StoreResultMetaRow(
+                        count = filteredApps.size,
+                        showLog = showLog,
+                        onToggleLog = { showLog = !showLog },
+                    )
+                }
+                item(key = "log-panel", span = { GridItemSpan(maxLineSpan) }) {
+                    AnimatedVisibility(visible = showLog) {
+                        StoreLogPanel(logLines = logLines)
+                    }
+                }
+                if (filteredApps.isEmpty()) {
+                    item(key = "empty", span = { GridItemSpan(maxLineSpan) }) { StoreEmptyCard() }
+                } else {
+                    items(items = filteredApps, key = { it.id }) { app ->
+                        val installed = AppStoreManager.isInstalled(app, installedPackages, hostArch)
+                        CatalogAppCard(
+                            app = app,
+                            hostArch = hostArch,
+                            installed = installed,
+                            busy = isBusy,
+                            onSelect = { dialogApp = app },
+                            onInstall = actions.onInstall,
+                            onUninstall = { pendingUninstall = it },
+                            onLaunch = actions.onLaunch,
+                            onPin = actions.onPin,
+                        )
+                    }
+                }
             }
         }
     }
@@ -203,10 +294,17 @@ internal fun StoreScreen(
 
 @Composable
 private fun StoreHeader(
-    hostArchLabel: String,
+    hostArch: HostArchitecture,
     compatibleCount: Int,
     hiddenCount: Int,
 ) {
+    val archLabel = formatArchBadge(hostArch)
+    val subtitle =
+        if (hiddenCount > 0) {
+            "${formatAppCount(compatibleCount)} available for $archLabel · $hiddenCount unavailable"
+        } else {
+            "${formatAppCount(compatibleCount)} available for $archLabel"
+        }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -220,12 +318,12 @@ private fun StoreHeader(
             }
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "Caracal App Store",
+                    text = "App Store",
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
                 Text(
-                    text = "$compatibleCount compatible · $hiddenCount other-arch hidden",
+                    text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -236,17 +334,360 @@ private fun StoreHeader(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             StatusPill(
-                label = "Host: $hostArchLabel",
+                label = hostArch.displayLabel,
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                 contentColor = MaterialTheme.colorScheme.onSurface,
             )
             StatusPill(
-                label = "Ed25519 Verified",
+                label = "Verified Catalog",
                 icon = Icons.Rounded.VerifiedUser,
                 containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                 contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
             )
         }
+    }
+}
+
+@Composable
+private fun StoreSearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        shape = CircleShape,
+        placeholder = { Text(text = "Search apps") },
+        leadingIcon = { Icon(imageVector = Icons.Rounded.Search, contentDescription = null) },
+        trailingIcon = {
+            if (query.isNotEmpty()) {
+                IconButton(onClick = { onQueryChange("") }) {
+                    Icon(imageVector = Icons.Rounded.Close, contentDescription = "Clear search")
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun StoreCategoryStrip(
+    selectedCategory: String,
+    onSelectCategory: (String) -> Unit,
+) {
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(items = STORE_CATEGORIES, key = { it }) { rawCategory ->
+            val label =
+                if (rawCategory == CATEGORY_ALL || rawCategory == CATEGORY_INSTALLED) {
+                    rawCategory
+                } else {
+                    formatCategoryLabel(rawCategory)
+                }
+            FilterChip(
+                selected = rawCategory == selectedCategory,
+                onClick = { onSelectCategory(rawCategory) },
+                label = { Text(text = label) },
+                shape = CircleShape,
+            )
+        }
+    }
+}
+
+@Composable
+private fun StoreResultMetaRow(
+    count: Int,
+    showLog: Boolean,
+    onToggleLog: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = formatAppCount(count),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        AssistChip(
+            onClick = onToggleLog,
+            label = { Text(text = if (showLog) "Hide Log" else "Activity Log") },
+            trailingIcon = {
+                Icon(
+                    imageVector = if (showLog) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            },
+            shape = CircleShape,
+        )
+    }
+}
+
+@Composable
+private fun StoreEmptyCard() {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Text(
+            text = "No matching apps found. Try a different search term or category.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(24.dp),
+        )
+    }
+}
+
+@Composable
+private fun StoreAppDetailPane(
+    app: CatalogManager.CatalogApp?,
+    hostArch: HostArchitecture,
+    installed: Boolean,
+    busy: Boolean,
+    onInstall: (CatalogManager.CatalogApp) -> Unit,
+    onUninstall: (CatalogManager.CatalogApp) -> Unit,
+    onLaunch: (CatalogManager.CatalogApp) -> Unit,
+    onPin: (CatalogManager.CatalogApp) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (app == null) {
+        Surface(
+            modifier = modifier,
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = "Select an app to inspect package details and compatibility.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        return
+    }
+
+    val spec = app.resolveFor(hostArch)
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 2.dp,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = app.name,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                if (installed) {
+                    StatusPill(
+                        label = "Installed",
+                        icon = Icons.Rounded.CheckCircle,
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                app.categories.forEach { rawCat ->
+                    StatusPill(
+                        label = formatCategoryLabel(rawCat),
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+            }
+
+            Text(
+                text = app.summary,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    DetailRow(label = "Architecture", value = hostArch.displayLabel)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    DetailRow(label = "Source", value = formatPackageSourceLabel(spec))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    DetailRow(label = "Packages", value = spec.packages.joinToString(", "))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    DetailRow(
+                        label = "Display Profile",
+                        value = app.quirkProfile.ifEmpty { "wayland-native" },
+                    )
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (installed) {
+                    Button(
+                        onClick = { onLaunch(app) },
+                        enabled = !busy,
+                        shape = CircleShape,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(text = "Launch")
+                    }
+                    FilledTonalButton(
+                        onClick = { onPin(app) },
+                        enabled = !busy,
+                        shape = CircleShape,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PushPin,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(text = "Add to Home")
+                    }
+                    OutlinedButton(
+                        onClick = { onUninstall(app) },
+                        enabled = !busy,
+                        shape = CircleShape,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Delete,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(text = "Uninstall")
+                    }
+                } else {
+                    Button(
+                        onClick = { onInstall(app) },
+                        enabled = !busy,
+                        shape = CircleShape,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(text = "Install")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StoreAppDetailDialog(
+    app: CatalogManager.CatalogApp,
+    hostArch: HostArchitecture,
+    installed: Boolean,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    actions: AppActionCallbacks,
+    onRequestUninstall: (CatalogManager.CatalogApp) -> Unit,
+) {
+    val spec = app.resolveFor(hostArch)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(28.dp),
+        title = { Text(text = app.name) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = app.summary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                DetailRow(label = "Architecture", value = hostArch.displayLabel)
+                DetailRow(label = "Source", value = formatPackageSourceLabel(spec))
+                DetailRow(label = "Packages", value = spec.packages.joinToString(", "))
+                DetailRow(label = "Display Profile", value = app.quirkProfile.ifEmpty { "wayland-native" })
+            }
+        },
+        dismissButton = {
+            if (installed) {
+                TextButton(
+                    onClick = { onRequestUninstall(app) },
+                    enabled = !busy,
+                ) {
+                    Text(text = "Uninstall")
+                }
+            } else {
+                TextButton(onClick = onDismiss) { Text(text = "Close") }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onDismiss()
+                    if (installed) actions.onLaunch(app) else actions.onInstall(app)
+                },
+                enabled = !busy,
+                shape = CircleShape,
+            ) {
+                Text(text = if (installed) "Launch" else "Install")
+            }
+        },
+    )
+}
+
+@Composable
+private fun DetailRow(
+    label: String,
+    value: String,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(0.4f),
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(0.6f),
+        )
     }
 }
 
@@ -261,7 +702,7 @@ private fun StoreLogPanel(logLines: List<String>) {
             Text(
                 text =
                     if (logLines.isEmpty()) {
-                        "Live APT output appears here during installs and updates."
+                        "Package installation and update activity will appear here."
                     } else {
                         logLines.joinToString("\n")
                     },

@@ -34,8 +34,8 @@ class DebInstallerActivity : Activity() {
 
     private fun showConfirmationDialog(uri: Uri, displayName: String) {
         AlertDialog.Builder(this)
-            .setTitle("Install Debian Package?")
-            .setMessage("Install '$displayName' inside the Caracal Linux environment using dpkg -i?")
+            .setTitle("Install Debian Package")
+            .setMessage("Install \"$displayName\" into your Caracal Linux environment?")
             .setPositiveButton("Install") { _, _ -> startInstall(uri, displayName) }
             .setNegativeButton("Cancel") { _, _ -> finish() }
             .setOnCancelListener { finish() }
@@ -49,7 +49,11 @@ class DebInstallerActivity : Activity() {
                     val staged = stageDebFile(uri, displayName)
                     val exitCode = runDpkg(staged)
                     staged.delete()
-                    if (exitCode == 0) "Installed $displayName" else "dpkg -i failed (exit=$exitCode)"
+                    if (exitCode == 0) {
+                        "Installed $displayName."
+                    } else {
+                        "Installation failed (error code $exitCode)."
+                    }
                 } catch (e: IOException) {
                     Log.w(TAG, "DEB install IO failure: ${e.message}")
                     "Install failed: ${e.message}"

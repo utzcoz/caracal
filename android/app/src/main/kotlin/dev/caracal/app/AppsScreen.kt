@@ -1,7 +1,9 @@
 package dev.caracal.app
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,8 +14,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -37,14 +42,17 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import dev.caracal.backend.tracebox.SubsystemMigrator
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun AppsScreen(
+    adaptiveState: CaracalAdaptiveState,
     hostArch: HostArchitecture,
     debianVersion: String,
     compatibleApps: List<CatalogManager.CatalogApp>,
@@ -52,71 +60,92 @@ internal fun AppsScreen(
     busyMessage: String?,
     onRefresh: () -> Unit,
     onOpenStore: () -> Unit,
-    onInstall: (CatalogManager.CatalogApp) -> Unit,
-    onUninstall: (CatalogManager.CatalogApp) -> Unit,
-    onLaunch: (CatalogManager.CatalogApp) -> Unit,
-    onPin: (CatalogManager.CatalogApp) -> Unit,
+    actions: AppActionCallbacks,
     modifier: Modifier = Modifier,
 ) {
     val installedApps = compatibleApps.filter { AppStoreManager.isInstalled(it, installedPackages, hostArch) }
     val starterApps = selectStarterApps(compatibleApps)
     val isBusy = busyMessage != null
+    var pendingUninstall by remember { mutableStateOf<CatalogManager.CatalogApp?>(null) }
 
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        item(key = "header") {
-            AppsHeader(
-                debianVersion = debianVersion,
-                catalogArch = hostArch.catalogArch,
-                onRefresh = onRefresh,
-            )
+    pendingUninstall?.let { app ->
+        UninstallConfirmationDialog(
+            app = app,
+            onDismiss = { pendingUninstall = null },
+            onConfirm = {
+                pendingUninstall = null
+                actions.onUninstall(app)
+            },
+        )
+    }
+
+    val columns =
+        when (adaptiveState.widthClass) {
+            AdaptiveWidthClass.COMPACT -> GridCells.Fixed(1)
+            AdaptiveWidthClass.MEDIUM,
+            AdaptiveWidthClass.EXPANDED -> GridCells.Adaptive(minSize = 300.dp)
         }
+    val maxGridWidth = if (adaptiveState.widthClass == AdaptiveWidthClass.EXPANDED) 1200.dp else 1000.dp
 
-        item(key = "busy") {
-            AnimatedVisibility(visible = busyMessage != null) {
-                busyMessage?.let { msg -> ActiveOperationCard(message = msg) }
+    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        LazyVerticalGrid(
+            columns = columns,
+            modifier = Modifier.fillMaxSize().widthIn(max = maxGridWidth),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item(key = "header", span = { GridItemSpan(maxLineSpan) }) {
+                AppsHeader(
+                    debianVersion = debianVersion,
+                    archBadge = formatArchBadge(hostArch),
+                    onRefresh = onRefresh,
+                )
             }
-        }
 
-        if (installedApps.isEmpty()) {
-            item(key = "empty") {
-                EmptyDesktopCard(onOpenStore = onOpenStore)
-            }
-            if (starterApps.isNotEmpty()) {
-                item(key = "starters-title") {
-                    SectionHeader(title = "Starter Apps", count = starterApps.size)
+            item(key = "busy", span = { GridItemSpan(maxLineSpan) }) {
+                AnimatedVisibility(visible = busyMessage != null) {
+                    busyMessage?.let { msg -> ActiveOperationCard(message = msg) }
                 }
-                items(items = starterApps, key = { "starter-${it.id}" }) { app ->
+            }
+
+            if (installedApps.isEmpty()) {
+                item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                    EmptyDesktopCard(onOpenStore = onOpenStore)
+                }
+                if (starterApps.isNotEmpty()) {
+                    item(key = "starters-title", span = { GridItemSpan(maxLineSpan) }) {
+                        SectionHeader(title = "Recommended Apps", count = starterApps.size)
+                    }
+                    items(items = starterApps, key = { "starter-${it.id}" }) { app ->
+                        CatalogAppCard(
+                            app = app,
+                            hostArch = hostArch,
+                            installed = false,
+                            busy = isBusy,
+                            onInstall = actions.onInstall,
+                            onUninstall = { pendingUninstall = it },
+                            onLaunch = actions.onLaunch,
+                            onPin = actions.onPin,
+                        )
+                    }
+                }
+            } else {
+                item(key = "installed-title", span = { GridItemSpan(maxLineSpan) }) {
+                    SectionHeader(title = "Installed Apps", count = installedApps.size)
+                }
+                items(items = installedApps, key = { "installed-${it.id}" }) { app ->
                     CatalogAppCard(
                         app = app,
                         hostArch = hostArch,
-                        installed = false,
+                        installed = true,
                         busy = isBusy,
-                        onInstall = onInstall,
-                        onUninstall = onUninstall,
-                        onLaunch = onLaunch,
-                        onPin = onPin,
+                        onInstall = actions.onInstall,
+                        onUninstall = { pendingUninstall = it },
+                        onLaunch = actions.onLaunch,
+                        onPin = actions.onPin,
                     )
                 }
-            }
-        } else {
-            item(key = "installed-title") {
-                SectionHeader(title = "Installed Apps", count = installedApps.size)
-            }
-            items(items = installedApps, key = { "installed-${it.id}" }) { app ->
-                CatalogAppCard(
-                    app = app,
-                    hostArch = hostArch,
-                    installed = true,
-                    busy = isBusy,
-                    onInstall = onInstall,
-                    onUninstall = onUninstall,
-                    onLaunch = onLaunch,
-                    onPin = onPin,
-                )
             }
         }
     }
@@ -125,7 +154,7 @@ internal fun AppsScreen(
 @Composable
 private fun AppsHeader(
     debianVersion: String,
-    catalogArch: String,
+    archBadge: String,
     onRefresh: () -> Unit,
 ) {
     Row(
@@ -144,12 +173,12 @@ private fun AppsHeader(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                text = "Caracal",
+                text = "Apps",
                 style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.onBackground,
             )
             StatusPill(
-                label = "Debian $debianVersion · ${SubsystemMigrator.DEFAULT_USER}@$catalogArch",
+                label = "Debian $debianVersion · $archBadge",
                 containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                 contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
             )
@@ -205,12 +234,12 @@ private fun EmptyDesktopCard(onOpenStore: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "Your Linux desktop is ready",
+                text = "Your workspace is ready",
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
-                text = "Install a starter app below or browse the App Store to add desktop apps.",
+                text = "Install a recommended app below or browse the Store to add Linux desktop software.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -224,7 +253,7 @@ private fun EmptyDesktopCard(onOpenStore: () -> Unit) {
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(text = "Browse App Store")
+                Text(text = "Open Store")
             }
         }
     }
@@ -267,23 +296,26 @@ internal fun CatalogAppCard(
     onLaunch: (CatalogManager.CatalogApp) -> Unit,
     onPin: (CatalogManager.CatalogApp) -> Unit,
     modifier: Modifier = Modifier,
+    selected: Boolean = false,
+    onSelect: (() -> Unit)? = null,
 ) {
     val spec = app.resolveFor(hostArch)
-    val sourceLine =
-        if (spec.debUrl != null) {
-            "deb (${hostArch.catalogArch}): ${spec.packages.joinToString(", ")}"
+    val categoriesText = app.categories.joinToString(" · ") { formatCategoryLabel(it) }
+    val sourceText = formatPackageSourceLabel(spec)
+    val containerColor =
+        if (selected) {
+            MaterialTheme.colorScheme.surfaceContainerHighest
         } else {
-            "apt (${hostArch.debianArch}): ${spec.packages.joinToString(", ")}"
+            MaterialTheme.colorScheme.surfaceContainer
+        }
+    val border =
+        if (selected) {
+            BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+        } else {
+            null
         }
 
-    ElevatedCard(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        colors =
-            CardDefaults.elevatedCardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-            ),
-    ) {
+    val cardContent: @Composable () -> Unit = {
         Column(
             modifier = Modifier.padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -300,7 +332,7 @@ internal fun CatalogAppCard(
                     modifier = Modifier.weight(1f),
                 )
                 StatusPill(
-                    label = hostArch.catalogArch,
+                    label = formatArchBadge(hostArch),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -321,7 +353,7 @@ internal fun CatalogAppCard(
             )
 
             Text(
-                text = "${app.categories.joinToString(" · ")}  •  $sourceLine",
+                text = "$categoriesText · $sourceText",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -387,6 +419,27 @@ internal fun CatalogAppCard(
                     }
                 }
             }
+        }
+    }
+
+    if (onSelect != null) {
+        Surface(
+            onClick = onSelect,
+            modifier = modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            color = containerColor,
+            border = border,
+            tonalElevation = if (selected) 3.dp else 1.dp,
+        ) {
+            cardContent()
+        }
+    } else {
+        ElevatedCard(
+            modifier = modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.elevatedCardColors(containerColor = containerColor),
+        ) {
+            cardContent()
         }
     }
 }

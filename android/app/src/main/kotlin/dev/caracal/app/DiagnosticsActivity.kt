@@ -14,12 +14,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -171,9 +173,12 @@ class DiagnosticsActivity : ComponentActivity() {
                 "pageSize=${caps.pageSizeBytes} landlockAbi=${caps.landlockAbi} note=${caps.note}",
         )
 
+        val dynamicColor = CaracalPreferences.isDynamicColorEnabled(this)
         setContent {
-            CaracalExpressiveTheme(darkTheme = true, dynamicColor = false) {
+            CaracalExpressiveTheme(dynamicColor = dynamicColor) {
+                val adaptiveState = rememberCaracalAdaptiveState()
                 DiagnosticsScreen(
+                    adaptiveState = adaptiveState,
                     logLines = logLines,
                     onBack = ::finish,
                     onClearLog = { logLines.clear() },
@@ -243,6 +248,7 @@ class DiagnosticsActivity : ComponentActivity() {
 
 @Composable
 private fun DiagnosticsScreen(
+    adaptiveState: CaracalAdaptiveState,
     logLines: List<String>,
     onBack: () -> Unit,
     onClearLog: () -> Unit,
@@ -256,9 +262,119 @@ private fun DiagnosticsScreen(
 ) {
     var commandText by remember { mutableStateOf("") }
     val logScrollState = rememberScrollState()
+    val useTwoPane = adaptiveState.widthClass == AdaptiveWidthClass.EXPANDED
 
     LaunchedEffect(logLines.size) {
         logScrollState.animateScrollTo(logScrollState.maxValue)
+    }
+
+    val controlsCard: @Composable (Modifier) -> Unit = { mod ->
+        Surface(
+            modifier = mod.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "VERIFICATION CHECKS",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Button(
+                    onClick = onRunShowcase,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = CircleShape,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(text = "Full Runtime Verification")
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilledTonalButton(onClick = onRunSelfTest, shape = CircleShape) {
+                        Text(text = "Guest Self-Test")
+                    }
+                    FilledTonalButton(onClick = onRunCompositor, shape = CircleShape) {
+                        Text(text = "Display Compositor")
+                    }
+                    FilledTonalButton(onClick = onRunGpu, shape = CircleShape) {
+                        Text(text = "GPU Isolation")
+                    }
+                    FilledTonalButton(onClick = onRunBridges, shape = CircleShape) {
+                        Text(text = "Host Bridges")
+                    }
+                    FilledTonalButton(onClick = onRunBackends, shape = CircleShape) {
+                        Text(text = "Security & Backends")
+                    }
+                }
+            }
+        }
+    }
+
+    val commandBar: @Composable () -> Unit = {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedTextField(
+                value = commandText,
+                onValueChange = { commandText = it },
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                shape = CircleShape,
+                placeholder = { Text(text = "Enter a Linux command (e.g. uname -a)") },
+                leadingIcon = {
+                    Icon(imageVector = Icons.Rounded.Terminal, contentDescription = null)
+                },
+            )
+            Button(
+                onClick = {
+                    val trimmed = commandText.trim()
+                    if (trimmed.isNotEmpty()) onRunPty(trimmed)
+                },
+                shape = CircleShape,
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(text = "Run")
+            }
+        }
+    }
+
+    val consolePane: @Composable (Modifier) -> Unit = { mod ->
+        Surface(
+            modifier = mod.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        ) {
+            SelectionContainer {
+                Text(
+                    text =
+                        if (logLines.isEmpty()) {
+                            "Verification logs and command output appear here."
+                        } else {
+                            logLines.joinToString("\n")
+                        },
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.verticalScroll(logScrollState).padding(16.dp),
+                )
+            }
+        }
     }
 
     Scaffold(
@@ -281,11 +397,11 @@ private fun DiagnosticsScreen(
                 IconButton(onClick = onBack) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back",
+                        contentDescription = "Navigate back",
                     )
                 }
                 Text(
-                    text = "Developer Diagnostics",
+                    text = "Diagnostics",
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onBackground,
                     modifier = Modifier.weight(1f),
@@ -293,109 +409,30 @@ private fun DiagnosticsScreen(
                 FilledTonalIconButton(onClick = onClearLog) {
                     Icon(
                         imageVector = Icons.Rounded.Delete,
-                        contentDescription = "Clear log",
+                        contentDescription = "Clear output",
                     )
                 }
             }
 
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+            if (useTwoPane) {
+                Row(
+                    modifier =
+                        Modifier.fillMaxSize().widthIn(max = 1240.dp).align(Alignment.CenterHorizontally),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    Button(
-                        onClick = onRunShowcase,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = CircleShape,
+                    controlsCard(Modifier.weight(0.42f))
+                    Column(
+                        modifier = Modifier.weight(0.58f).fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(text = "Run Full Core Showcase")
-                    }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        FilledTonalButton(onClick = onRunSelfTest, shape = CircleShape) {
-                            Text(text = "Guest Self-Test")
-                        }
-                        FilledTonalButton(onClick = onRunCompositor, shape = CircleShape) {
-                            Text(text = "Compositor Demo")
-                        }
-                        FilledTonalButton(onClick = onRunGpu, shape = CircleShape) {
-                            Text(text = "GPU & Slots Test")
-                        }
-                        FilledTonalButton(onClick = onRunBridges, shape = CircleShape) {
-                            Text(text = "Host Bridges Test")
-                        }
-                        FilledTonalButton(onClick = onRunBackends, shape = CircleShape) {
-                            Text(text = "Backends & Security")
-                        }
+                        commandBar()
+                        consolePane(Modifier.weight(1f))
                     }
                 }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = commandText,
-                    onValueChange = { commandText = it },
-                    modifier = Modifier.weight(1f),
-                    singleLine = true,
-                    shape = CircleShape,
-                    placeholder = { Text(text = "Guest command (e.g. uname -a)") },
-                    leadingIcon = {
-                        Icon(imageVector = Icons.Rounded.Terminal, contentDescription = null)
-                    },
-                )
-                Button(
-                    onClick = {
-                        val trimmed = commandText.trim()
-                        if (trimmed.isNotEmpty()) {
-                            onRunPty(trimmed)
-                        }
-                    },
-                    shape = CircleShape,
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(text = "Run")
-                }
-            }
-
-            Surface(
-                modifier = Modifier.fillMaxWidth().weight(1f),
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLowest,
-            ) {
-                SelectionContainer {
-                    Text(
-                        text =
-                            if (logLines.isEmpty()) {
-                                "Diagnostics output appears here."
-                            } else {
-                                logLines.joinToString("\n")
-                            },
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.verticalScroll(logScrollState).padding(16.dp),
-                    )
-                }
+            } else {
+                controlsCard(Modifier)
+                commandBar()
+                consolePane(Modifier.weight(1f))
             }
         }
     }

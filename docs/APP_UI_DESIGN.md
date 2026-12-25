@@ -11,10 +11,11 @@ Caracal's Android UI adopts **Material 3 Expressive** built on Jetpack Compose (
 - **`MaterialExpressiveTheme`:** Uses Caracal's curated obsidian-terracotta tonal dark and light color schemes by default, with an opt-in Android 14+ dynamic color toggle (`dynamicDarkColorScheme` / `dynamicLightColorScheme`) driven by user wallpaper.
 - **`MotionScheme.expressive()`:** Spring-tuned spatial transitions (bouncy overshoot for nav indicator pills, filter chips, dialog presentation, and card state changes) paired with fast, non-bouncy effects transitions for color, alpha, and wavy progress amplitude.
 - **Emphasized Typography Scale:** Uses M3 Expressive emphasized display/headline/title styles (`displaySmallEmphasized`, `headlineSmallEmphasized`, `titleLargeEmphasized`, `labelLargeEmphasized`) for crisp visual hierarchy, scannable card headers, and unmistakable primary actions while reserving monospace (`FontFamily.Monospace`) for guest commands, package names, and diagnostic logs.
-- **Adaptive Layout:**
-  - Compact width (`< 600.dp`, phones): Bottom **`NavigationBar`** with 3 destinations (**Apps**, **Store**, **Settings**) and single-column card layout.
-  - Medium / Expanded width (`>= 600.dp`, tablets, foldables, Android Desktop Mode): Leading **`NavigationRail`** on the left edge (with Caracal icon header and pill active indicators) and multi-column responsive card grids (`2+` columns).
-  - Edge-to-edge rendering via `enableEdgeToEdge()` and `WindowInsets.systemBars` padding across all screens.
+- **Adaptive Layout (`androidx.compose.material3.adaptive:adaptive`):**
+  - Compact width (`< 600.dp`, phones): Bottom **`NavigationBar`** with 3 destinations (**Apps**, **Store**, **Settings**), single-column card layouts, Store detail dialogs, and stacked list → pushed detail Open-Source Licenses view.
+  - Medium width (`600–839.dp`, foldables & small tablets): Leading **`NavigationRail`** with Caracal emblem header, two-pane Setup hero, responsive `2+` column Apps/Store grids, and canonical List-Detail Open-Source Licenses.
+  - Expanded width (`>= 840.dp`, large tablets & Android Desktop Mode): Leading **`PermanentDrawerSheet`** (`248.dp`) with installed-app count and update badges, two-pane Setup hero, adaptive Apps grid, **List-Detail** Store (`weight(0.56f)` list + `weight(0.44f)` persistent detail pane), **Master-Detail** Settings (`272.dp` category rail + right detail pane), two-pane **Open-Source Licenses**, and two-pane **Diagnostics**.
+  - Edge-to-edge rendering via `enableEdgeToEdge()` and `WindowInsets.safeDrawing` padding across all screens.
 
 ## Product Goals
 
@@ -181,21 +182,29 @@ Grouped `24.dp` tonal cards surfacing runtime lifecycle, independent APT updates
 - **Files & Packages card:**
   - **Android Files integration:** `CaracalDocumentsProvider` exposing `files/rootfs/home/caracal` (never `/root` or system dirs) as **Caracal Files**.
   - **`.deb` installer:** Tap-to-install via `DebInstallerActivity` running under `--uid 0 --landlock-profile=admin`.
-- **Advanced card:**
-  - **Open Developer Diagnostics** pill button launching `DiagnosticsActivity`.
+- **About & Legal card:**
+  - Displays Caracal version, **Caracal License (Apache License 2.0)** shortcut, and **Open-Source Licenses** entry launching `LicensesActivity` (bundled `LICENSE` asset + AndroidX/Compose, Rust crates, Debian 13, Mesa 3D, Wayland/XWayland, and PulseAudio notices).
+- **Developer Tools card:**
+  - **Diagnostics & Shell** pill button launching `DiagnosticsActivity` (two-pane layout on Expanded windows).
 
-### 6. Developer Diagnostics (`DiagnosticsActivity`)
-Separate non-exported Activity styled with the same obsidian-terracotta M3 Expressive tokens:
-- **Run Full Core Showcase**
-- **Run Guest Self-Test**
-- **Launch Compositor Demo**
-- **Run GPU & Slots Test**
-- **Run Host Bridges Test**
-- **Run Backends & Security Test**
-- Guest PTY command pill input + **Run PTY**
-- Scrollable `16.dp` `surfaceContainerLowest` monospace log view
+### 6. Open-Source Licenses (`LicensesActivity`)
+Dedicated non-exported Activity launched from **Settings → About & Legal**:
+- Search bar and category `FilterChip` strip (`All`, `Caracal`, `Android & Jetpack`, `Native Runtime`, `Linux & Graphics`).
+- **Compact (`< 600.dp`):** Selectable list → pushed full-screen detail view with `BackHandler`.
+- **Medium / Expanded (`>= 600.dp`):** Canonical two-pane List-Detail view with SPDX/category badges, copyright notice, upstream URL, and scrollable selectable license text (bundles repository `LICENSE` as `assets/licenses/APACHE-2.0.txt`).
 
-### 7. Native App Window (`CaracalWindowActivity`)
+### 7. Diagnostics (`DiagnosticsActivity`)
+Separate non-exported Activity styled with the active Caracal theme (adaptive two-pane controls + console on Expanded windows):
+- **Full Runtime Verification**
+- **Guest Self-Test**
+- **Display Compositor**
+- **GPU Isolation**
+- **Host Bridges**
+- **Security & Backends**
+- Guest command pill input + **Run**
+- Scrollable `20.dp` `surfaceContainerLowest` monospace console
+
+### 8. Native App Window (`CaracalWindowActivity`)
 Dedicated multi-window Wayland surface Activity (`documentLaunchMode="always"`, `resizeableActivity="true"`):
 - Hosts `CaracalSurfaceView` with pre-IME key forwarding, soft-keyboard backspace, mouse right-click interception (`setOnContextClickListener`), surface-scaled pointer coordinates, and window activation on focus/pointer entry.
 - Displays guest session shell prompt as standard user `caracal@caracal:~$` (`uid=1000`, `/home/caracal`) instead of `root`.
