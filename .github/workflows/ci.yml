@@ -28,14 +28,26 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - name: Check formatting and Clippy
-        run: |
-          cargo fmt --all -- --check
-          cargo clippy --workspace --exclude caracal-host --exclude caracal-loader --all-targets -- -D warnings
-          cargo clippy --release -p caracal-loader -- -D warnings
-          cargo clippy -p caracal-host --all-targets -- -D warnings
-      - name: Run unit tests
-        run: cargo test -p caracal-proto -p caracal-tracebox -p caracal-shim -p caracal-host -p caracal-gpu -p caracal-compositor
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+      - name: Lint workspace crates with Clippy
+        run: cargo clippy --workspace --exclude caracal-host --exclude caracal-loader --all-targets -- -D warnings
+      - name: Lint caracal-loader with Clippy
+        run: cargo clippy --release -p caracal-loader -- -D warnings
+      - name: Lint caracal-host with Clippy
+        run: cargo clippy -p caracal-host --all-targets -- -D warnings
+      - name: Test caracal-proto
+        run: cargo test -p caracal-proto
+      - name: Test caracal-tracebox
+        run: cargo test -p caracal-tracebox
+      - name: Test caracal-shim
+        run: cargo test -p caracal-shim
+      - name: Test caracal-host
+        run: cargo test -p caracal-host
+      - name: Test caracal-gpu
+        run: cargo test -p caracal-gpu
+      - name: Test caracal-compositor
+        run: cargo test -p caracal-compositor
       - name: Build host binaries
         run: ./scripts/build-native.sh --host
       - name: Run protocol fuzz smoke test
@@ -44,14 +56,14 @@ jobs:
         run: LD_PRELOAD=./build/host/libcaracal_shim.so ./build/host/test_shim
       - name: Run pure-Rust compositor and audio forwarder host test
         run: ./build/host/test_compositor_host
-      - name: Run GPU host 14-opcode test and check prebuilts scripts
-        run: |
-          ./build/host/test_gpu_host
-          bash -n prebuilts/*.sh
-      - name: Run V4L2 bridge and catalog signature verification
-        run: |
-          LD_PRELOAD=./build/host/libcaracal_shim.so ./build/host/test_v4l2_bridge
-          ./catalog/verify-catalog.sh
+      - name: Run GPU host 14-opcode test
+        run: ./build/host/test_gpu_host
+      - name: Check prebuilts shell syntax
+        run: bash -n prebuilts/*.sh
+      - name: Run V4L2 bridge test
+        run: LD_PRELOAD=./build/host/libcaracal_shim.so ./build/host/test_v4l2_bridge
+      - name: Verify signed app catalog
+        run: ./catalog/verify-catalog.sh
 
   android-build:
     runs-on: ubuntu-latest
@@ -68,7 +80,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.4.1'
-      - name: Install Android NDK 28.2.13676358
+      - name: Install Android SDK 37 and NDK 28.2.13676358
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" "platforms;android-37.0" "build-tools;37.0.0"
@@ -78,6 +90,21 @@ jobs:
         run: ./scripts/build-native.sh --android
       - name: Verify signed app catalog
         run: ./catalog/verify-catalog.sh
-      - name: Check formatting, static analysis, unit tests, and build Play and FOSS debug APKs
+      - name: Check Kotlin formatting (Spotless)
         working-directory: android
-        run: gradle spotlessCheck detekt :core-protocol:testDebugUnitTest :backend-tracebox:testDebugUnitTest :bridge-template:testDebugUnitTest :backend-shizuku:testDebugUnitTest :backend-avf:testDebugUnitTest :backend-root:testDebugUnitTest :app:testPlayDebugUnitTest :app:assemblePlayDebug :app:assembleFossDebug --no-daemon
+        run: gradle spotlessCheck --no-daemon
+      - name: Run Detekt static analysis
+        working-directory: android
+        run: gradle detekt --no-daemon
+      - name: Run library module unit tests
+        working-directory: android
+        run: gradle :core-protocol:testDebugUnitTest :backend-tracebox:testDebugUnitTest :bridge-template:testDebugUnitTest :backend-shizuku:testDebugUnitTest :backend-avf:testDebugUnitTest :backend-root:testDebugUnitTest --no-daemon
+      - name: Run app unit tests (Play)
+        working-directory: android
+        run: gradle :app:testPlayDebugUnitTest --no-daemon
+      - name: Assemble Play debug APK
+        working-directory: android
+        run: gradle :app:assemblePlayDebug --no-daemon
+      - name: Assemble FOSS debug APK
+        working-directory: android
+        run: gradle :app:assembleFossDebug --no-daemon
