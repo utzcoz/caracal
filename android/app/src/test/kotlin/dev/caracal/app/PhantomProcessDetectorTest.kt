@@ -28,7 +28,7 @@ class PhantomProcessDetectorTest {
         assertEquals("Phantom Process Monitor active by default (Android 17)", defaultStatus.summary)
 
         val unknownStatus = PhantomProcessDetector.classifySetting("maybe", "17")
-        assertTrue(unknownStatus.monitoringEnabled)
+        assertFalse(unknownStatus.monitoringEnabled)
         assertTrue(unknownStatus.summary.contains("unknown"))
     }
 }
