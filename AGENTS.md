@@ -1,0 +1,106 @@
+# AGENTS.md
+
+Guide for contributors and AI agents working on **Caracal**.
+
+## Overview & License
+
+Caracal is a clean-room, open-source Linux desktop runtime that runs GPU-accelerated Debian 13 (`trixie/slim`) apps as native multi-window tasks on unmodified Android 14–17 (`untrusted_app`). No root, custom ROM, bootloader unlock, or OEM SELinux modifications are required.
+
+- License: `Apache-2.0` (`LICENSE`)
+- Key docs: `README.md`, `docs/ARCHITECTURE.md`, `docs/PROTOCOL.md`, `docs/SECURITY.md`
+
+## Repository Layout
+
+- `crates/` — 100% pure-Rust native workspace (`edition = "2021"`):
+  - `caracal-proto`: shared wire protocol, layout asserts, RW-lock, `SCM_RIGHTS`, fuzzer
+  - `caracal-loader`: `#![no_std]` static-PIE ELF loader (zero `DT_NEEDED`, `x86_64` + `aarch64`)
+  - `caracal-tracebox`: `ptrace` + `seccomp-BPF` + Landlock + `SIGSYS` + `--anon-exec` + `CRLB` late-binds
+  - `caracal-shim`: `LD_PRELOAD` `cdylib` (`libcaracal_shim.so`: SysV IPC + V4L2 camera)
+  - `caracal-host`: Android JNI `cdylib` (broker, swapchain, `ANativeWindow`, AAudio, bridges)
+  - `caracal-gpu`: isolated `:gpu` `CRGS` Vulkan/`AHardwareBuffer` RPC server and probe
+  - `caracal-compositor`: pure-Rust Wayland compositor, quirks, XWayland/IME, clipboard, `caracal-audio-fwd`
+- `android/` — Kotlin Android project (Gradle `9.4.1`, AGP `9.0.0`, Java `21`, NDK `28.2.13676358`, `play` & `foss` flavors):
+  - `:core-protocol`, `:backend-api`, `:backend-tracebox`, `:backend-shizuku`, `:backend-avf`, `:backend-root`, `:gpu-host`, `:bridge-template`, `:app`
+- `catalog/` — Ed25519-signed v2 app store catalog (`catalog.json`, `schema.json`, `catalog.sig`, `pubkey.ed25519`, `verify-catalog.sh`)
+- `guest-overlay/` — Debian 13 runtime scripts, PulseAudio config, `apt`/`dpkg`/`sudo`/portal wrappers
+- `prebuilts/` — reproducible build scripts for Mesa Zink/Venus, guest binaries, and rootfs
+- `scripts/` — `build-native.sh`, `build-guest-arm64.sh`, `test-local.sh`, `test-device.sh`, `run-showcase.sh`
+- `docs/` — architecture, protocol, security docs, vector icon, and release media
+
+## Hard Rules & Code Conventions
+
+### Native Code (Rust)
+- Keep `crates/` **100% pure Rust** — do not add C/C++ source files or headers.
+- Every change must pass `cargo fmt --all -- --check` and all three CI `cargo clippy ... -D warnings` commands (see below).
+- Target latest stable Rust/Clippy (CI uses `dtolnay/rust-toolchain@stable`), including `suspicious_runtime_symbol_definitions`, `clippy::needless_range_loop`, and `clippy::collapsible_match`.
+
+### Android Code (Kotlin)
+- Place Kotlin sources under `src/main/kotlin`, `src/test/kotlin`, and `src/androidTest/kotlin` (never `src/main/java`).
+- Maximum line length: **110 characters** (enforced by Spotless `ktfmt("0.65").kotlinlangStyle().configure { it.setMaxWidth(110) }` and Detekt `MaxLineLength: 110`).
+- **Zero Detekt baseline** (`android/detekt.yml`) — fix findings directly rather than creating baselines or broad suppressions.
+- **Explicit package imports only** — no wildcard imports, no unused imports, and no inline fully-qualified Kotlin references (`UnnecessaryFullyQualifiedName` + custom `checkNoFullyQualifiedNames` task wired into `spotlessCheck` and `detekt`).
+
+### Naming & Clean-Room Hygiene
+- Never use numbered milestone/phase labels in code, tests, scripts, or documentation.
+- Never reference proprietary/external Android Linux runtime codenames; use Caracal names (`tracebox`, `caracal-tracebox`, etc.).
+
+### App Store Catalog & Architectures
+- Supported host architectures are `arm64` (`arm64-v8a`) and `x86_64` (`amd64`).
+- Any change to `catalog/catalog.json` must conform to `catalog/schema.json`, be re-signed with Ed25519 (`catalog/catalog.sig`), and pass `./catalog/verify-catalog.sh`.
+
+### Git Hygiene
+- Make a **new commit** per logical change on `main`; never `--amend` previous commits or force-push unless explicitly asked.
+- Keep `android/app/src/main/jniLibs/` and `build/` untracked/gitignored (rebuild via `./scripts/build-native.sh`).
+
+## Build, Lint & Test Commands
+
+### Rust (Exact CI Checks)
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --exclude caracal-host --exclude caracal-loader --all-targets -- -D warnings
+cargo clippy --release -p caracal-loader -- -D warnings
+cargo clippy -p caracal-host --all-targets -- -D warnings
+cargo test -p caracal-proto -p caracal-tracebox -p caracal-shim -p caracal-host -p caracal-gpu -p caracal-compositor
+```
+
+### Native Builds & Full Local Verification
+```bash
+./scripts/build-native.sh --host
+./scripts/build-native.sh --android
+./scripts/build-guest-arm64.sh
+./scripts/test-local.sh
+```
+
+### Android Formatting, Static Analysis, Unit Tests & APKs
+```bash
+cd android
+gradle spotlessApply spotlessCheck detekt \
+  :core-protocol:testDebugUnitTest :backend-tracebox:testDebugUnitTest \
+  :bridge-template:testDebugUnitTest :backend-shizuku:testDebugUnitTest \
+  :backend-avf:testDebugUnitTest :backend-root:testDebugUnitTest \
+  :app:testPlayDebugUnitTest :app:assemblePlayDebug :app:assembleFossDebug --no-daemon
+```
+
+### Catalog Verification
+```bash
+./catalog/verify-catalog.sh
+```
+
+### Real-Device Verification (Only When a Device Is Provided)
+```bash
+./scripts/run-showcase.sh --flavor play --reuse-rootfs <adb-serial>
+./scripts/test-device.sh --reuse-rootfs <adb-serial>
+```
+Device rules:
+- Never reboot or root the device, access personal/extra user data, or modify anything outside Caracal's scope.
+- Capture **app-only** Wayland surfaces / private `VirtualDisplay` output (no Android status bar, navigation bar, or launcher chrome).
+- Verify `/data/local/tmp/caracal-*` temporary artifacts are cleaned up afterward.
+
+## Known Pitfalls
+
+- **`caracal-loader` (`#![no_std]` static-PIE):** Build and Clippy-check it with `--release`. Keep `extern "C"` `memcpy`, `memmove`, `memset`, and `memcmp` signatures using `*mut core::ffi::c_void` / `*const core::ffi::c_void` to satisfy `suspicious_runtime_symbol_definitions`.
+- **`aarch64` `caracal-tracebox`:** Do not restore syscall `arg0` (`x0`) on syscall exit because `x0` carries the syscall return value.
+- **JVM unit tests and `org.json`:** Android JVM tests run with `isReturnDefaultValues = true` where `org.json` is stubbed; keep catalog parsing in pure-Kotlin `CatalogJson.kt`.
+- **Wireless ADB instrumentation:** `connectedAndroidTest` can drop split installs over Wi-Fi ADB; `scripts/test-device.sh` installs APKs with `adb install --no-streaming` and runs `am instrument`.
+- **Android 17 `linker64` SELinux noise:** Benign `avc: denied { search }` logs occur for `tcontext=u:object_r:shell_test_data_file:s0` under `/data/local/tests/*`; device scripts filter only that exact context.
+- **Local vs. CI Rust versions:** CI uses `dtolnay/rust-toolchain@stable`, which may be newer than the local host `rustc`. Re-check under the latest stable toolchain/Clippy when touching low-level or `unsafe` Rust code.
