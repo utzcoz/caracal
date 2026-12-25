@@ -79,6 +79,10 @@ private val STORE_CATEGORIES =
         "Office",
         "Graphics",
         "AudioVideo",
+        "Science",
+        "Education",
+        "Game",
+        "Utility",
         "System",
     )
 

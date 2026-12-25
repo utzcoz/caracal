@@ -189,4 +189,17 @@ class CaracalLogicTest {
                 .contains("BSD 3-Clause License"),
         )
     }
+
+    @Test
+    fun bundledCatalogHasHundredDualArchAppsAndKdePlasma() {
+        val loaded = CatalogManager.loadVerifiedCatalog(context).apps
+        val dualArch = loaded.filter {
+            it.architectures.contains(HostArchitecture.ARM64) &&
+                it.architectures.contains(HostArchitecture.X86_64)
+        }
+        assertTrue("Expected >= 100 dual-arch apps, got ${dualArch.size}", dualArch.size >= 100)
+        assertTrue(dualArch.any { it.id == "kde-plasma-desktop" })
+        assertTrue(loaded.any { it.id == "box64" && it.supports(HostArchitecture.ARM64) })
+        assertTrue(loaded.any { it.id == "wine" && it.supports(HostArchitecture.X86_64) })
+    }
 }
