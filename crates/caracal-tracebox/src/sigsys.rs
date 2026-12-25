@@ -14,6 +14,7 @@ pub enum Pend {
     SigsysExit,
     RestoreOne,
     RestoreTwo,
+    LinkFallback,
 }
 
 pub struct ProcState {
@@ -42,6 +43,11 @@ pub struct ProcState {
     pub mmap_len: u64,
     pub mmap_orig_prot: u64,
     pub mmap_mapped_addr: u64,
+
+    // For SELinux-blocked linkat()/link() copy fallback.
+    pub link_old_host: Vec<u8>,
+    pub link_new_host: Vec<u8>,
+    pub link_follow: bool,
 }
 
 impl ProcState {
@@ -65,6 +71,9 @@ impl ProcState {
             mmap_len: 0,
             mmap_orig_prot: 0,
             mmap_mapped_addr: 0,
+            link_old_host: Vec::new(),
+            link_new_host: Vec::new(),
+            link_follow: false,
         }
     }
 

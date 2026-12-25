@@ -342,6 +342,87 @@ fn parse_shebang(host_path: &[u8]) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn resolve_host_path_for_arg(
+    cfg: &RunnerCfg,
+    pid: libc::pid_t,
+    cr: &CaracalRegs,
+    arg_idx: usize,
+    dirfd: libc::c_int,
+    follow_last: bool,
+    allow_empty_dirfd: bool,
+) -> Option<Vec<u8>> {
+    let ptr = regs_get_arg(cr, arg_idx);
+    if ptr == 0 {
+        return None;
+    }
+    let guest_path = mem_read_cstr(pid, ptr, PATH_MAX).ok()?;
+    if guest_path.is_empty() && allow_empty_dirfd {
+        return readlink_raw(&format!("/proc/{pid}/fd/{dirfd}"));
+    }
+    cfg.lock_paths()
+        .guest_to_host(pid, dirfd, &guest_path, follow_last)
+        .ok()
+}
+
+fn io_err_to_neg_errno(err: &std::io::Error, fallback: i32) -> i64 {
+    -(err.raw_os_error().unwrap_or(fallback) as i64)
+}
+
+fn emulate_hardlink_fallback(old_host: &[u8], new_host: &[u8], follow: bool) -> i64 {
+    use std::ffi::OsStr;
+    use std::fs;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::path::Path;
+
+    let old_path = Path::new(OsStr::from_bytes(old_host));
+    let new_path = Path::new(OsStr::from_bytes(new_host));
+    if fs::symlink_metadata(new_path).is_ok() {
+        return -(libc::EEXIST as i64);
+    }
+    let meta = match if follow {
+        fs::metadata(old_path)
+    } else {
+        fs::symlink_metadata(old_path)
+    } {
+        Ok(m) => m,
+        Err(e) => return io_err_to_neg_errno(&e, libc::ENOENT),
+    };
+    if meta.is_dir() {
+        return -(libc::EPERM as i64);
+    }
+    if meta.file_type().is_symlink() {
+        let target = match fs::read_link(old_path) {
+            Ok(t) => t,
+            Err(e) => return io_err_to_neg_errno(&e, libc::ENOENT),
+        };
+        return match std::os::unix::fs::symlink(&target, new_path) {
+            Ok(()) => 0,
+            Err(e) => io_err_to_neg_errno(&e, libc::EACCES),
+        };
+    }
+    let mut src = match fs::File::open(old_path) {
+        Ok(f) => f,
+        Err(e) => return io_err_to_neg_errno(&e, libc::ENOENT),
+    };
+    let mode = meta.permissions().mode() & 0o7777;
+    let mut dst = match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(new_path)
+    {
+        Ok(f) => f,
+        Err(e) => return io_err_to_neg_errno(&e, libc::EACCES),
+    };
+    if let Err(e) = std::io::copy(&mut src, &mut dst) {
+        let _ = fs::remove_file(new_path);
+        return io_err_to_neg_errno(&e, libc::EIO);
+    }
+    let _ = dst.set_permissions(meta.permissions());
+    0
+}
+
+#[allow(clippy::too_many_arguments)]
 fn rewrite_path_arg(
     cfg: &RunnerCfg,
     pid: libc::pid_t,
@@ -1072,22 +1153,36 @@ fn handle_seccomp_stop(cfg: &RunnerCfg, ps: &mut ProcState) {
     }
 
     if matches!(nr, libc::SYS_renameat | SYS_RENAMEAT2 | libc::SYS_linkat) {
+        let is_linkat = nr == libc::SYS_linkat;
         let d0 = regs_get_arg(&cr, 0) as libc::c_int;
         let d1 = regs_get_arg(&cr, 2) as libc::c_int;
-        let follow0 = if nr == libc::SYS_linkat {
-            (regs_get_arg(&cr, 4) & (libc::AT_SYMLINK_FOLLOW as u64)) != 0
+        let link_flags = if is_linkat { regs_get_arg(&cr, 4) } else { 0 };
+        let follow0 = is_linkat && (link_flags & (libc::AT_SYMLINK_FOLLOW as u64)) != 0;
+        let allow_empty0 = is_linkat && (link_flags & (libc::AT_EMPTY_PATH as u64)) != 0;
+        let skip_rewrite0 = allow_empty0
+            && mem_read_cstr(ps.pid, regs_get_arg(&cr, 1), PATH_MAX)
+                .map(|p| p.is_empty())
+                .unwrap_or(false);
+        let (old_host, new_host) = if is_linkat {
+            (
+                resolve_host_path_for_arg(cfg, ps.pid, &cr, 1, d0, follow0, allow_empty0),
+                resolve_host_path_for_arg(cfg, ps.pid, &cr, 3, d1, false, false),
+            )
         } else {
-            false
+            (None, None)
         };
-        let deny_ro0 = nr != libc::SYS_linkat;
+        let deny_ro0 = !is_linkat;
         let saved_cr = cr;
-        let orig0 = match rewrite_path_arg(cfg, ps.pid, &mut cr, 1, d0, follow0, scratch, deny_ro0)
-        {
-            Ok(v) => v,
-            Err(e) => {
-                cr = saved_cr;
-                handle_emulate_ret(ps, &mut cr, e as i64);
-                return;
+        let orig0 = if skip_rewrite0 {
+            None
+        } else {
+            match rewrite_path_arg(cfg, ps.pid, &mut cr, 1, d0, follow0, scratch, deny_ro0) {
+                Ok(v) => v,
+                Err(e) => {
+                    cr = saved_cr;
+                    handle_emulate_ret(ps, &mut cr, e as i64);
+                    return;
+                }
             }
         };
         let orig1 = match rewrite_path_arg(cfg, ps.pid, &mut cr, 3, d1, false, scratch2, true) {
@@ -1105,6 +1200,12 @@ fn handle_seccomp_stop(cfg: &RunnerCfg, ps: &mut ProcState) {
             ps.restore_arg1_idx = orig1.map(|_| 3);
             ps.restore_arg1_val = orig1.unwrap_or(0);
             ps.pend = Pend::RestoreTwo;
+        }
+        if is_linkat {
+            ps.link_old_host = old_host.unwrap_or_default();
+            ps.link_new_host = new_host.unwrap_or_default();
+            ps.link_follow = follow0;
+            ps.pend = Pend::LinkFallback;
         }
         return;
     }
@@ -1174,8 +1275,17 @@ fn handle_seccomp_stop(cfg: &RunnerCfg, ps: &mut ProcState) {
             return;
         }
         if nr == libc::SYS_rename || nr == libc::SYS_link {
+            let is_link = nr == libc::SYS_link;
+            let (old_host, new_host) = if is_link {
+                (
+                    resolve_host_path_for_arg(cfg, ps.pid, &cr, 0, libc::AT_FDCWD, false, false),
+                    resolve_host_path_for_arg(cfg, ps.pid, &cr, 1, libc::AT_FDCWD, false, false),
+                )
+            } else {
+                (None, None)
+            };
             let saved_cr = cr;
-            let deny_ro0 = nr == libc::SYS_rename;
+            let deny_ro0 = !is_link;
             let orig0 = match rewrite_path_arg(
                 cfg,
                 ps.pid,
@@ -1217,6 +1327,12 @@ fn handle_seccomp_stop(cfg: &RunnerCfg, ps: &mut ProcState) {
                 ps.restore_arg1_idx = orig1.map(|_| 1);
                 ps.restore_arg1_val = orig1.unwrap_or(0);
                 ps.pend = Pend::RestoreTwo;
+            }
+            if is_link {
+                ps.link_old_host = old_host.unwrap_or_default();
+                ps.link_new_host = new_host.unwrap_or_default();
+                ps.link_follow = false;
+                ps.pend = Pend::LinkFallback;
             }
         }
     }
@@ -1335,6 +1451,37 @@ fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
                     dirty = true;
                 }
             }
+            if dirty {
+                let _ = regs_set(ps.pid, &cr);
+            }
+            false
+        }
+        Pend::LinkFallback => {
+            let mut dirty = false;
+            if let Some(idx) = ps.restore_arg0_idx.take() {
+                if !(cfg!(target_arch = "aarch64") && idx == 0) {
+                    regs_set_arg(&mut cr, idx, ps.restore_arg0_val);
+                    dirty = true;
+                }
+            }
+            if let Some(idx) = ps.restore_arg1_idx.take() {
+                if !(cfg!(target_arch = "aarch64") && idx == 0) {
+                    regs_set_arg(&mut cr, idx, ps.restore_arg1_val);
+                    dirty = true;
+                }
+            }
+            let ret = regs_get_ret(&cr);
+            if (ret == -(libc::EACCES as i64) || ret == -(libc::EPERM as i64))
+                && !ps.link_old_host.is_empty()
+                && !ps.link_new_host.is_empty()
+            {
+                let fallback =
+                    emulate_hardlink_fallback(&ps.link_old_host, &ps.link_new_host, ps.link_follow);
+                regs_set_ret(&mut cr, fallback);
+                dirty = true;
+            }
+            ps.link_old_host.clear();
+            ps.link_new_host.clear();
             if dirty {
                 let _ = regs_set(ps.pid, &cr);
             }
@@ -1941,5 +2088,105 @@ mod tests {
         assert_eq!(parse_groups("1000,44,109"), Ok(vec![1000, 44, 109]));
         assert_eq!(parse_groups("1000,bad"), Err(()));
         assert_eq!(parse_groups("1000,"), Err(()));
+    }
+
+    #[test]
+    fn hardlink_fallback_copies_regular_file_and_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("caracal-link-reg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let src = base.join("status");
+        let dst = base.join("status-old");
+        std::fs::write(&src, b"Package: foot\n").unwrap();
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let rc = emulate_hardlink_fallback(
+            src.as_os_str().as_bytes(),
+            dst.as_os_str().as_bytes(),
+            false,
+        );
+        assert_eq!(rc, 0);
+        std::fs::remove_file(&src).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"Package: foot\n");
+        let mode = std::fs::metadata(&dst).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn hardlink_fallback_rejects_existing_and_dir() {
+        let base = std::env::temp_dir().join(format!("caracal-link-err-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let sub = base.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let src = base.join("src");
+        let dst = base.join("dst");
+        std::fs::write(&src, b"a").unwrap();
+        std::fs::write(&dst, b"b").unwrap();
+
+        assert_eq!(
+            emulate_hardlink_fallback(
+                src.as_os_str().as_bytes(),
+                dst.as_os_str().as_bytes(),
+                false,
+            ),
+            -(libc::EEXIST as i64)
+        );
+        let dir_dst = base.join("sub-link");
+        assert_eq!(
+            emulate_hardlink_fallback(
+                sub.as_os_str().as_bytes(),
+                dir_dst.as_os_str().as_bytes(),
+                false,
+            ),
+            -(libc::EPERM as i64)
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn hardlink_fallback_handles_symlinks() {
+        let base = std::env::temp_dir().join(format!("caracal-link-sym-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let target = base.join("target.txt");
+        let sym = base.join("sym");
+        let sym_copy = base.join("sym-copy");
+        let deref_copy = base.join("deref-copy");
+        std::fs::write(&target, b"hello").unwrap();
+        std::os::unix::fs::symlink("target.txt", &sym).unwrap();
+
+        assert_eq!(
+            emulate_hardlink_fallback(
+                sym.as_os_str().as_bytes(),
+                sym_copy.as_os_str().as_bytes(),
+                false,
+            ),
+            0
+        );
+        assert!(std::fs::symlink_metadata(&sym_copy)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            std::fs::read_link(&sym_copy).unwrap(),
+            std::path::PathBuf::from("target.txt")
+        );
+
+        assert_eq!(
+            emulate_hardlink_fallback(
+                sym.as_os_str().as_bytes(),
+                deref_copy.as_os_str().as_bytes(),
+                true,
+            ),
+            0
+        );
+        assert!(!std::fs::symlink_metadata(&deref_copy)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read(&deref_copy).unwrap(), b"hello");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

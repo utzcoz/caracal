@@ -208,7 +208,7 @@ private data class ShellLaunchSpec(
 )
 
 private object StoreRuntime {
-    private const val OP_TIMEOUT_SECONDS = 300L
+    private const val OP_TIMEOUT_SECONDS = 900L
     private const val COMPOSITOR_TIMEOUT_MS = 5_000L
     private const val POLL_MS = 50L
     private const val GUEST_PULSE_SERVER = "unix:/run/user/1000/pulse/native"
@@ -488,19 +488,29 @@ private object StorePackages {
         return info
     }
 
-    fun upgradeSystemPackages(env: StoreEnvironment, onOutput: (String) -> Unit): StoreOpResult {
+    private fun recoverInterruptedDpkg(
+        env: StoreEnvironment,
+        onOutput: (String) -> Unit,
+    ): StoreOpResult? {
         val dpkgUpdates = File(env.rootfsDir, "var/lib/dpkg/updates").listFiles().orEmpty()
-        if (dpkgUpdates.isNotEmpty()) {
-            onOutput("Recovering interrupted dpkg transaction...")
-            val recoverCmd = "DEBIAN_FRONTEND=noninteractive /usr/bin/dpkg --configure -a"
-            val recoverExit = StoreRuntime.runRootfsShell(env, ShellLaunchSpec(recoverCmd), onOutput)
-            if (recoverExit != 0) {
-                return StoreOpResult(
-                    success = false,
-                    exitCode = recoverExit,
-                    message = "dpkg recovery failed (exit=$recoverExit)",
-                )
-            }
+        if (dpkgUpdates.isEmpty()) return null
+        onOutput("Recovering interrupted dpkg transaction...")
+        val recoverCmd = "DEBIAN_FRONTEND=noninteractive /usr/bin/dpkg --configure -a"
+        val recoverExit = StoreRuntime.runRootfsShell(env, ShellLaunchSpec(recoverCmd), onOutput)
+        return if (recoverExit != 0) {
+            StoreOpResult(
+                success = false,
+                exitCode = recoverExit,
+                message = "dpkg recovery failed (exit=$recoverExit)",
+            )
+        } else {
+            null
+        }
+    }
+
+    fun upgradeSystemPackages(env: StoreEnvironment, onOutput: (String) -> Unit): StoreOpResult {
+        recoverInterruptedDpkg(env, onOutput)?.let {
+            return it
         }
         onOutput("Upgrading system packages...")
         val cmd = "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get upgrade -y"
@@ -533,6 +543,9 @@ private object StorePackages {
         spec: CatalogManager.ResolvedAppSpec,
         onOutput: (String) -> Unit,
     ): StoreOpResult {
+        recoverInterruptedDpkg(env, onOutput)?.let {
+            return it
+        }
         val pkgArgs = spec.packages.joinToString(" ") { AppStoreManager.shellQuote(it) }
         val cmd = "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get remove -y -- $pkgArgs"
         onOutput("Removing ${spec.app.name} (${spec.hostArch.catalogArch})...")
@@ -546,6 +559,9 @@ private object StorePackages {
         spec: CatalogManager.ResolvedAppSpec,
         onOutput: (String) -> Unit,
     ): StoreOpResult {
+        recoverInterruptedDpkg(env, onOutput)?.let {
+            return it
+        }
         val pkgArgs = spec.packages.joinToString(" ") { AppStoreManager.shellQuote(it) }
         val archOpt = AppStoreManager.shellQuote("APT::Architecture=${spec.hostArch.debianArch}")
         val cmd =
@@ -568,6 +584,9 @@ private object StorePackages {
         spec: CatalogManager.ResolvedAppSpec,
         onOutput: (String) -> Unit,
     ): StoreOpResult {
+        recoverInterruptedDpkg(env, onOutput)?.let {
+            return it
+        }
         val debUrl = requireNotNull(spec.debUrl)
         val stageDir = File(env.appContext.filesDir, "tmp/store-install").apply { mkdirs() }
         val debFile = File(stageDir, "${spec.app.id}-${spec.hostArch.catalogArch}.deb")
