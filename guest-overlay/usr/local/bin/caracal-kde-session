@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export XDG_CURRENT_DESKTOP=KDE
+export XDG_SESSION_DESKTOP=KDE
+export XDG_SESSION_TYPE=wayland
+export KDE_SESSION_VERSION=6
+export KDE_FULL_SESSION=true
+export QT_QPA_PLATFORM=wayland
+export QT_QPA_PLATFORMTHEME=kde
+export QT_STYLE_OVERRIDE=breeze
+export QT_WAYLAND_DISABLE_WINDOWDECORATION=0
+export PLASMA_USE_QT_SCALING=1
+export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
+export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+
+mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME"
+
+if [ -f /etc/xdg/kdeglobals ] && [ ! -f "$XDG_CONFIG_HOME/kdeglobals" ]; then
+    cp /etc/xdg/kdeglobals "$XDG_CONFIG_HOME/kdeglobals"
+fi
+
+run_session() {
+    if command -v plasmashell >/dev/null 2>&1; then
+        exec plasmashell --no-respawn
+    elif command -v startplasma-wayland >/dev/null 2>&1; then
+        exec startplasma-wayland
+    elif command -v konsole >/dev/null 2>&1; then
+        echo "caracal-kde-session: Plasma shell not installed; launching Konsole" >&2
+        exec konsole
+    else
+        echo "caracal-kde-session: neither plasmashell nor konsole is installed" >&2
+        exit 127
+    fi
+}
+
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
+    exec dbus-run-session -- "$0" "$@"
+fi
+
+run_session
