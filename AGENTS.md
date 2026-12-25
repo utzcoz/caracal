@@ -19,7 +19,7 @@ Caracal is a clean-room, open-source Linux desktop runtime that runs GPU-acceler
   - `caracal-host`: Android JNI `cdylib` (broker, swapchain, `ANativeWindow`, AAudio, bridges)
   - `caracal-gpu`: isolated `:gpu` `CRGS` Vulkan/`AHardwareBuffer` RPC server and probe
   - `caracal-compositor`: pure-Rust Wayland compositor, quirks, XWayland/IME, clipboard, `caracal-audio-fwd`
-- `android/` — Kotlin Android project (Gradle `9.4.1`, AGP `9.0.0`, Java `21`, NDK `28.2.13676358`, `play` & `foss` flavors):
+- `android/` — Kotlin Android project (Gradle `9.4.1`, AGP `9.1.1`, Java `21`, NDK `28.2.13676358`, `play` & `foss` flavors):
   - `:core-protocol`, `:backend-api`, `:backend-tracebox`, `:backend-shizuku`, `:backend-avf`, `:backend-root`, `:gpu-host`, `:bridge-template`, `:app`
 - `catalog/` — Ed25519-signed v2 app store catalog (`catalog.json`, `schema.json`, `catalog.sig`, `pubkey.ed25519`, `verify-catalog.sh`)
 - `guest-overlay/` — Debian 13 runtime scripts, PulseAudio config, `apt`/`dpkg`/`sudo`/portal wrappers

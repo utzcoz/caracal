@@ -1,89 +1,136 @@
 package dev.caracal.app
 
-import android.app.Activity
 import android.content.Intent
-import android.graphics.Color
-import android.graphics.Typeface
 import android.os.Bundle
 import android.util.Log
-import android.view.Gravity
-import android.view.View
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
-import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Storefront
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailDefaults
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import dev.caracal.backend.tracebox.HostDnsResolver
 import dev.caracal.backend.tracebox.RootfsProvisioner
+import dev.caracal.backend.tracebox.SubsystemMigrator
 import dev.caracal.backend.tracebox.TraceboxBackend
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import org.json.JSONException
 
-class MainActivity : Activity() {
-    internal enum class Tab {
-        APPS,
-        STORE,
-        SETTINGS,
+class MainActivity : ComponentActivity() {
+    internal enum class Tab(val label: String, val icon: ImageVector) {
+        APPS("Apps", Icons.Rounded.Apps),
+        STORE("Store", Icons.Rounded.Storefront),
+        SETTINGS("Settings", Icons.Rounded.Settings),
+    }
+
+    private enum class ScreenMode {
+        SETUP,
+        MIGRATING,
+        SHELL,
+        AUTOSTART,
     }
 
     private val executor = Executors.newSingleThreadExecutor()
     private lateinit var backend: TraceboxBackend
     private lateinit var hostArch: HostArchitecture
     private lateinit var storeManager: AppStoreManager
-    private lateinit var cardCallbacks: AppStoreViews.CardCallbacks
-    private lateinit var storeController: StoreTabController
-    private var storeView: View? = null
-    private lateinit var contentFrame: FrameLayout
-    private lateinit var navRow: LinearLayout
 
-    private var activeTab: Tab = Tab.APPS
-    private var inShell: Boolean = false
-    private var compatibleApps: List<CatalogManager.CatalogApp> = emptyList()
-    private var hiddenCount: Int = 0
-    private var installedPackages: Set<String> = emptySet()
-    private var busyMessage: String? = null
+    private var screenMode by mutableStateOf(ScreenMode.SETUP)
+    private var activeTab by mutableStateOf(Tab.APPS)
+    private var setupState by mutableStateOf(SetupUiState())
+    private var migrationStep by mutableStateOf("Checking Linux subsystem...")
+    private var compatibleApps by mutableStateOf<List<CatalogManager.CatalogApp>>(emptyList())
+    private var hiddenCount by mutableIntStateOf(0)
+    private var installedPackages by mutableStateOf<Set<String>>(emptySet())
+    private var debianVersion by mutableStateOf("13")
+    private var schemaVersion by mutableIntStateOf(SubsystemMigrator.CURRENT_SCHEMA_VERSION)
+    private var compositorReady by mutableStateOf(false)
+    private var dnsSummary by mutableStateOf("Unknown")
+    private var landlockAbi by mutableIntStateOf(0)
+    private var updateInfo by mutableStateOf<SystemUpdateInfo?>(null)
+    private var isCheckingUpdates by mutableStateOf(false)
+    private var busyMessage by mutableStateOf<String?>(null)
+    private var pendingSnackbar by mutableStateOf<Pair<Long, String>?>(null)
+    private var snackbarSeq = 0L
+    private val storeLogLines = mutableStateListOf<String>()
+    private val autostartLogLines = mutableStateListOf<String>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         backend = TraceboxBackend(applicationContext)
         hostArch = HostArchitecture.detect()
         storeManager = AppStoreManager(applicationContext, backend)
-        cardCallbacks =
-            AppStoreViews.CardCallbacks(
-                onInstall = {
-                    runStoreOp("Installing ${it.name}...") { log ->
-                        storeManager.installApp(it, hostArch, log)
-                    }
-                },
-                onUninstall = {
-                    runStoreOp("Uninstalling ${it.name}...") { log ->
-                        storeManager.uninstallApp(it, hostArch, log)
-                    }
-                },
-                onLaunch = {
-                    runStoreOp("Launching ${it.name}...") { log -> storeManager.launchApp(it, hostArch, log) }
-                },
-                onPin = ::pinShortcut,
-            )
-        storeController = StoreTabController(this, hostArch, cardCallbacks)
 
         if (hasAutostartIntent(intent)) {
-            startHeadlessAutostart()
-            return
+            screenMode = ScreenMode.AUTOSTART
+            runAutostartFlow(this, backend, executor) { line ->
+                Log.i(TAG, line)
+                runOnUiThread { autostartLogLines.add(line) }
+            }
+        } else {
+            val rootfs = File(filesDir, "rootfs")
+            if (storeManager.isRootfsReady() && RootfsProvisioner.isGuestRuntimePresent(rootfs)) {
+                startMigrationThenShell(rootfs)
+            } else {
+                screenMode = ScreenMode.SETUP
+            }
         }
 
-        val rootfs = File(filesDir, "rootfs")
-        if (storeManager.isRootfsReady() && RootfsProvisioner.isGuestRuntimePresent(rootfs)) {
-            showMainShell()
-        } else {
-            showSetup()
+        setContent {
+            CaracalExpressiveTheme {
+                MainContent()
+            }
         }
     }
 
     override fun onResume() {
         super.onResume()
-        if (inShell) refreshState()
+        if (screenMode == ScreenMode.SHELL) refreshState()
     }
 
     override fun onDestroy() {
@@ -91,148 +138,221 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    private fun startHeadlessAutostart() {
-        val logView = AppStoreViews.buildLogPanel(this)
-        val root =
-            LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setBackgroundColor(Color.parseColor(CaracalUiTokens.COLOR_BG))
-                setPadding(PAD_H, PAD_H, PAD_H, PAD_H)
-                addView(
-                    ScrollView(this@MainActivity).apply { addView(logView) },
-                    LinearLayout.LayoutParams(-1, -1),
+    @Composable
+    private fun MainContent() {
+        val snackbarHostState = remember { SnackbarHostState() }
+        val snackbarEvent = pendingSnackbar
+        LaunchedEffect(snackbarEvent) {
+            if (snackbarEvent != null) {
+                snackbarHostState.showSnackbar(snackbarEvent.second)
+            }
+        }
+
+        when (screenMode) {
+            ScreenMode.AUTOSTART -> AutostartLogScreen(logLines = autostartLogLines)
+            ScreenMode.SETUP ->
+                SetupScreen(
+                    hostArch = hostArch,
+                    state = setupState,
+                    onInitialize = ::startSetupInitialization,
+                )
+            ScreenMode.MIGRATING -> MigratingScreen(stepMessage = migrationStep)
+            ScreenMode.SHELL ->
+                AdaptiveShell(
+                    activeTab = activeTab,
+                    onSelectTab = { activeTab = it },
+                    snackbarHostState = snackbarHostState,
+                ) { contentModifier ->
+                    when (activeTab) {
+                        Tab.APPS ->
+                            AppsScreen(
+                                hostArch = hostArch,
+                                debianVersion = debianVersion,
+                                compatibleApps = compatibleApps,
+                                installedPackages = installedPackages,
+                                busyMessage = busyMessage,
+                                onRefresh = ::refreshState,
+                                onOpenStore = { activeTab = Tab.STORE },
+                                onInstall = { app ->
+                                    runStoreOp("Installing ${app.name}...") { log ->
+                                        storeManager.installApp(app, hostArch, log)
+                                    }
+                                },
+                                onUninstall = { app ->
+                                    runStoreOp("Uninstalling ${app.name}...") { log ->
+                                        storeManager.uninstallApp(app, hostArch, log)
+                                    }
+                                },
+                                onLaunch = { app ->
+                                    runStoreOp("Launching ${app.name}...") { log ->
+                                        storeManager.launchApp(app, hostArch, log)
+                                    }
+                                },
+                                onPin = { app ->
+                                    snackbarSeq += 1L
+                                    pendingSnackbar = snackbarSeq to pinAppShortcut(this, app)
+                                },
+                                modifier = contentModifier,
+                            )
+                        Tab.STORE ->
+                            StoreScreen(
+                                hostArch = hostArch,
+                                compatibleApps = compatibleApps,
+                                hiddenCount = hiddenCount,
+                                installedPackages = installedPackages,
+                                busyMessage = busyMessage,
+                                logLines = storeLogLines,
+                                onInstall = { app ->
+                                    runStoreOp("Installing ${app.name}...") { log ->
+                                        storeManager.installApp(app, hostArch, log)
+                                    }
+                                },
+                                onUninstall = { app ->
+                                    runStoreOp("Uninstalling ${app.name}...") { log ->
+                                        storeManager.uninstallApp(app, hostArch, log)
+                                    }
+                                },
+                                onLaunch = { app ->
+                                    runStoreOp("Launching ${app.name}...") { log ->
+                                        storeManager.launchApp(app, hostArch, log)
+                                    }
+                                },
+                                onPin = { app ->
+                                    snackbarSeq += 1L
+                                    pendingSnackbar = snackbarSeq to pinAppShortcut(this, app)
+                                },
+                                modifier = contentModifier,
+                            )
+                        Tab.SETTINGS ->
+                            SettingsScreen(
+                                state =
+                                    SettingsUiState(
+                                        hostArch = hostArch,
+                                        debianVersion = debianVersion,
+                                        schemaVersion = schemaVersion,
+                                        compositorReady = compositorReady,
+                                        dnsSummary = dnsSummary,
+                                        landlockAbi = landlockAbi,
+                                        updateInfo = updateInfo,
+                                        isBusy = busyMessage != null,
+                                        isCheckingUpdates = isCheckingUpdates,
+                                    ),
+                                onCheckUpdates = ::checkSystemUpdates,
+                                onUpgradePackages = ::upgradeSystemPackages,
+                                onResetConfirmed = ::resetEnvironment,
+                                onOpenDiagnostics = {
+                                    startActivity(Intent(this, DiagnosticsActivity::class.java))
+                                },
+                                modifier = contentModifier,
+                            )
+                    }
+                }
+        }
+    }
+
+    private fun startMigrationThenShell(rootfs: File) {
+        screenMode = ScreenMode.MIGRATING
+        migrationStep = "Verifying Linux subsystem..."
+        executor.execute {
+            val pkgInfo = runCatching { packageManager.getPackageInfo(packageName, 0) }.getOrNull()
+            val versionCode = pkgInfo?.longVersionCode ?: 1L
+            val versionName = pkgInfo?.versionName.orEmpty().ifEmpty { "0.5.0" }
+            val status = runCatching {
+                SubsystemMigrator.migrateIfNeeded(
+                    context = applicationContext,
+                    rootfsDir = rootfs,
+                    apkVersionCode = versionCode,
+                    apkVersionName = versionName,
+                    onStep = { step -> runOnUiThread { migrationStep = step } },
                 )
             }
-        CaracalUiTokens.applySystemBarInsets(root)
-        setContentView(root)
-        val appendLog: (String) -> Unit = { line ->
-            Log.i(TAG, line)
-            runOnUiThread { logView.append("$line\n") }
-        }
-        val caps = backend.probeCapabilities()
-        appendLog(
-            "probe: available=${caps.available} abi=${caps.abi} " +
-                "pageSize=${caps.pageSizeBytes} landlockAbi=${caps.landlockAbi} note=${caps.note}",
-        )
-        dispatchAutostartIntent(this, backend, executor, appendLog) { cmd ->
-            runGuestPtyCommand(this, backend, cmd, appendLog)
-        }
-    }
-
-    private fun showSetup() {
-        inShell = false
-        val view =
-            SetupViewController(this, executor, hostArch) {
-                    activeTab = Tab.APPS
-                    showMainShell()
+                .onFailure { err -> Log.w(TAG, "Subsystem migration error: ${err.message}") }
+                .getOrNull()
+            val caps = backend.probeCapabilities()
+            val dns = runCatching {
+                HostDnsResolver.activeDnsSummary(applicationContext)
+            }
+                .getOrDefault("Unavailable")
+            runOnUiThread {
+                landlockAbi = caps.landlockAbi
+                dnsSummary = dns
+                schemaVersion = status?.schemaVersion ?: storeManager.readSchemaVersion()
+                debianVersion = storeManager.readDebianVersion()
+                compositorReady = RootfsProvisioner.isGuestRuntimePresent(rootfs)
+                screenMode = ScreenMode.SHELL
+                if (status != null && status.migrated) {
+                    snackbarSeq += 1L
+                    pendingSnackbar = snackbarSeq to status.summary
                 }
-                .buildView()
-        CaracalUiTokens.applySystemBarInsets(view)
-        setContentView(view)
-    }
-
-    private fun showMainShell() {
-        inShell = true
-        storeView = storeController.buildView()
-        contentFrame = FrameLayout(this)
-        val divider = View(this).apply { setBackgroundColor(Color.parseColor(CaracalUiTokens.COLOR_DIVIDER)) }
-        navRow =
-            LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setBackgroundColor(Color.parseColor(CaracalUiTokens.COLOR_NAV_BG))
-                setPadding(0, NAV_PAD_V, 0, NAV_PAD_V)
-            }
-        val root =
-            LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setBackgroundColor(Color.parseColor(CaracalUiTokens.COLOR_BG))
-                addView(contentFrame, LinearLayout.LayoutParams(-1, 0, 1f))
-                addView(divider, LinearLayout.LayoutParams(-1, DIVIDER_PX))
-                addView(navRow, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT))
-            }
-        CaracalUiTokens.applySystemBarInsets(root)
-        setContentView(root)
-        renderShell()
-        refreshState()
-    }
-
-    private fun renderShell() {
-        populateNavRow(this, navRow, activeTab) { chosen ->
-            if (activeTab != chosen) {
-                activeTab = chosen
-                renderShell()
+                refreshState()
             }
         }
-        val debVer = storeManager.readDebianVersion()
-        val busy = busyMessage != null
-        val view =
-            when (activeTab) {
-                Tab.APPS ->
-                    HomeAppsTabView.buildView(
-                        this,
-                        HomeAppsTabView.HomeState(
-                            hostArch,
-                            debVer,
-                            compatibleApps,
-                            installedPackages,
-                            busyMessage,
-                        ),
-                        HomeAppsTabView.HomeCallbacks(
-                            onRefresh = ::refreshState,
-                            onOpenStore = {
-                                activeTab = Tab.STORE
-                                renderShell()
-                            },
-                            cardCallbacks = cardCallbacks,
-                        ),
-                    )
-                Tab.STORE ->
-                    (storeView ?: storeController.buildView().also { storeView = it }).also {
-                        storeController.updateState(compatibleApps, hiddenCount, installedPackages, busy)
+    }
+
+    private fun startSetupInitialization() {
+        if (setupState.isRunning) return
+        setupState =
+            SetupUiState(
+                isRunning = true,
+                progress = PROGRESS_START,
+                statusMessage = "Starting download...",
+                errorMessage = null,
+            )
+        executor.execute {
+            val result =
+                executeSetupPipeline(
+                    activity = this,
+                    hostArch = hostArch,
+                    onProgress = { progress, message ->
+                        runOnUiThread {
+                            setupState = setupState.copy(progress = progress, statusMessage = message)
+                        }
+                    },
+                )
+            runOnUiThread {
+                result
+                    .onSuccess {
+                        setupState = SetupUiState(isRunning = false, progress = 1f)
+                        activeTab = Tab.APPS
+                        screenMode = ScreenMode.SHELL
+                        refreshState()
                     }
-                Tab.SETTINGS ->
-                    SettingsTabView.buildView(
-                        this,
-                        SettingsTabView.SettingsState(
-                            hostArch,
-                            debVer,
-                            RootfsProvisioner.isGuestRuntimePresent(File(filesDir, "rootfs")),
-                            busy,
-                        ),
-                        SettingsTabView.SettingsCallbacks(
-                            onUpdatePackages = {
-                                runStoreOp("Updating package index...") { log ->
-                                    storeManager.updatePackages(log)
-                                }
-                            },
-                            onResetConfirmed = ::resetEnvironment,
-                            onOpenDiagnostics = {
-                                startActivity(Intent(this, DiagnosticsActivity::class.java))
-                            },
-                        ),
-                    )
+                    .onFailure { err ->
+                        setupState =
+                            setupState.copy(
+                                isRunning = false,
+                                errorMessage = "Initialization failed: ${err.message ?: "unknown error"}",
+                            )
+                    }
             }
-        contentFrame.removeAllViews()
-        contentFrame.addView(view, FrameLayout.LayoutParams(-1, -1))
+        }
     }
 
     private fun refreshState() {
         executor.execute {
+            val rootfs = File(filesDir, "rootfs")
+            val deb = storeManager.readDebianVersion()
+            val schema = storeManager.readSchemaVersion()
+            val compReady = RootfsProvisioner.isGuestRuntimePresent(rootfs)
+            val dns = runCatching {
+                HostDnsResolver.activeDnsSummary(applicationContext)
+            }
+                .getOrDefault("Unavailable")
+            val caps = backend.probeCapabilities()
             try {
                 val catalog = CatalogManager.loadVerifiedCatalog(applicationContext)
-                compatibleApps = catalog.compatibleApps(hostArch)
-                hiddenCount = catalog.incompatibleCount(hostArch)
-                installedPackages = storeManager.detectInstalledPackages(hostArch)
+                val apps = catalog.compatibleApps(hostArch)
+                val hidden = catalog.incompatibleCount(hostArch)
+                val installed = storeManager.detectInstalledPackages(hostArch)
                 runOnUiThread {
-                    if (inShell) {
-                        storeController.updateState(
-                            compatibleApps,
-                            hiddenCount,
-                            installedPackages,
-                            busyMessage != null,
-                        )
-                        renderShell()
-                    }
+                    compatibleApps = apps
+                    hiddenCount = hidden
+                    installedPackages = installed
+                    debianVersion = deb
+                    schemaVersion = schema
+                    compositorReady = compReady
+                    dnsSummary = dns
+                    landlockAbi = caps.landlockAbi
                 }
             } catch (e: IOException) {
                 Log.w(TAG, "Failed to load catalog: ${e.message}")
@@ -244,29 +364,71 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun runStoreOp(label: String, op: ((String) -> Unit) -> StoreOpResult) {
+    private fun runStoreOp(
+        label: String,
+        onComplete: ((StoreOpResult) -> Unit)? = null,
+        op: ((String) -> Unit) -> StoreOpResult,
+    ) {
         if (busyMessage != null) return
         busyMessage = label
-        if (inShell) renderShell()
         executor.execute {
-            val result = op { line -> runOnUiThread { storeController.appendLog(line) } }
-            installedPackages = storeManager.detectInstalledPackages(hostArch)
+            val result = op { line ->
+                runOnUiThread {
+                    storeLogLines.add(line)
+                    if (storeLogLines.size > MAX_LOG_LINES) storeLogLines.removeAt(0)
+                }
+            }
+            val installed = storeManager.detectInstalledPackages(hostArch)
+            val deb = storeManager.readDebianVersion()
+            val schema = storeManager.readSchemaVersion()
             runOnUiThread {
                 busyMessage = null
-                Toast.makeText(this, result.message, Toast.LENGTH_SHORT).show()
-                if (inShell) {
-                    storeController.updateState(compatibleApps, hiddenCount, installedPackages, busy = false)
-                    renderShell()
-                }
+                installedPackages = installed
+                debianVersion = deb
+                schemaVersion = schema
+                onComplete?.invoke(result)
+                snackbarSeq += 1L
+                pendingSnackbar = snackbarSeq to result.message
             }
         }
     }
 
-    private fun pinShortcut(app: CatalogManager.CatalogApp) {
-        val launchIntent = AppStoreManager.buildShortcutLaunchIntent(this, app.id)
-        val pinned = ShortcutHelper.pinAppShortcut(this, "caracal-app-${app.id}", app.name, launchIntent)
-        val msg = if (pinned) "Pinned ${app.name}" else "Shortcut pinning unsupported by launcher"
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    private fun checkSystemUpdates() {
+        if (busyMessage != null || isCheckingUpdates) return
+        isCheckingUpdates = true
+        executor.execute {
+            val info = storeManager.checkSystemUpdates { line ->
+                runOnUiThread {
+                    storeLogLines.add(line)
+                    if (storeLogLines.size > MAX_LOG_LINES) storeLogLines.removeAt(0)
+                }
+            }
+            runOnUiThread {
+                isCheckingUpdates = false
+                updateInfo = info
+                snackbarSeq += 1L
+                pendingSnackbar = snackbarSeq to info.summary
+            }
+        }
+    }
+
+    private fun upgradeSystemPackages() {
+        if (busyMessage != null || isCheckingUpdates) return
+        runStoreOp(
+            label = "Upgrading system packages...",
+            onComplete = { result ->
+                if (result.success) {
+                    updateInfo =
+                        SystemUpdateInfo(
+                            upgradableCount = 0,
+                            packageNames = emptyList(),
+                            summary = "All Debian packages are up to date.",
+                        )
+                }
+            },
+        ) { log ->
+            storeManager.upgradeSystemPackages(log)
+        }
     }
 
     private fun resetEnvironment() {
@@ -274,10 +436,14 @@ class MainActivity : Activity() {
             stopService(Intent(this, CaracalHostService::class.java))
             File(filesDir, "rootfs").deleteRecursively()
             File(filesDir, "rootfs.tar.gz").delete()
-            installedPackages = emptySet()
             runOnUiThread {
-                Toast.makeText(this, "Environment reset", Toast.LENGTH_SHORT).show()
-                showSetup()
+                installedPackages = emptySet()
+                updateInfo = null
+                storeLogLines.clear()
+                setupState = SetupUiState()
+                screenMode = ScreenMode.SETUP
+                snackbarSeq += 1L
+                pendingSnackbar = snackbarSeq to "Environment reset"
             }
         }
     }
@@ -285,44 +451,170 @@ class MainActivity : Activity() {
     companion object {
         private const val TAG = "Caracal"
         const val GUEST_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-        private const val PAD_H = 24
-        private const val NAV_PAD_V = 12
-        private const val DIVIDER_PX = 2
+        private const val MAX_LOG_LINES = 80
     }
 }
 
-private const val NAV_TEXT_SP = 13f
-private const val NAV_ITEM_PAD_V = 16
+private const val PROGRESS_START = 0.05f
+private const val PROGRESS_DOWNLOAD_END = 0.70f
+private const val PROGRESS_DOWNLOAD_SPAN = 0.65f
+private const val PROGRESS_EXTRACT = 0.82f
+private const val PROGRESS_OVERLAY = 0.92f
+private const val PROGRESS_MIGRATE = 0.97f
 
-private fun populateNavRow(
-    context: MainActivity,
-    row: LinearLayout,
-    activeTab: MainActivity.Tab,
-    onSelect: (MainActivity.Tab) -> Unit,
+private fun runAutostartFlow(
+    activity: ComponentActivity,
+    backend: TraceboxBackend,
+    executor: ExecutorService,
+    appendLog: (String) -> Unit,
 ) {
-    row.removeAllViews()
-    val tabs =
-        listOf(
-            MainActivity.Tab.APPS to "Apps",
-            MainActivity.Tab.STORE to "Store",
-            MainActivity.Tab.SETTINGS to "Settings",
-        )
-    for ((tab, label) in tabs) {
-        val active = tab == activeTab
-        val item =
-            TextView(context).apply {
-                text = label
-                textSize = NAV_TEXT_SP
-                gravity = Gravity.CENTER
-                setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
-                setTextColor(
-                    Color.parseColor(
-                        if (active) CaracalUiTokens.COLOR_ACCENT else CaracalUiTokens.COLOR_TEXT_MUTED,
-                    ),
-                )
-                setPadding(0, NAV_ITEM_PAD_V, 0, NAV_ITEM_PAD_V)
-                setOnClickListener { onSelect(tab) }
+    val caps = backend.probeCapabilities()
+    appendLog(
+        "probe: available=${caps.available} abi=${caps.abi} " +
+            "pageSize=${caps.pageSizeBytes} landlockAbi=${caps.landlockAbi} note=${caps.note}",
+    )
+    dispatchAutostartIntent(activity, backend, executor, appendLog) { cmd ->
+        runGuestPtyCommand(activity, backend, cmd, appendLog)
+    }
+}
+
+private fun executeSetupPipeline(
+    activity: ComponentActivity,
+    hostArch: HostArchitecture,
+    onProgress: (Float, String) -> Unit,
+): Result<Unit> = runCatching {
+    val tar = File(activity.filesDir, "rootfs.tar.gz")
+    val rootfs = File(activity.filesDir, "rootfs")
+    if (!tar.isFile) {
+        RootfsProvisioner.downloadPinnedRootfs(tar, hostArch.debianArch) { done, total ->
+            val frac =
+                if (total > 0L) {
+                    PROGRESS_START + (done.toFloat() / total.toFloat()) * PROGRESS_DOWNLOAD_SPAN
+                } else {
+                    PROGRESS_START
+                }
+            onProgress(
+                frac.coerceIn(PROGRESS_START, PROGRESS_DOWNLOAD_END),
+                "Downloading Debian 13... ${formatBytesMb(done)} / ${formatBytesMb(total)}",
+            )
+        }
+    }
+    onProgress(PROGRESS_EXTRACT, "Verifying SHA-256 & extracting rootfs...")
+    RootfsProvisioner.extractTarGz(tar, rootfs)
+    onProgress(PROGRESS_OVERLAY, "Installing runtime overlay & Wayland compositor...")
+    RootfsProvisioner.applyGuestOverlay(activity.applicationContext, rootfs)
+    onProgress(PROGRESS_MIGRATE, "Finalizing subsystem layout...")
+    val pkgInfo = runCatching { activity.packageManager.getPackageInfo(activity.packageName, 0) }.getOrNull()
+    SubsystemMigrator.migrateIfNeeded(
+        context = activity.applicationContext,
+        rootfsDir = rootfs,
+        apkVersionCode = pkgInfo?.longVersionCode ?: 1L,
+        apkVersionName = pkgInfo?.versionName.orEmpty().ifEmpty { "0.5.0" },
+    )
+    onProgress(1f, "Linux environment ready!")
+}
+
+private fun pinAppShortcut(activity: ComponentActivity, app: CatalogManager.CatalogApp): String {
+    val launchIntent = AppStoreManager.buildShortcutLaunchIntent(activity, app.id)
+    val pinned = ShortcutHelper.pinAppShortcut(activity, "caracal-app-${app.id}", app.name, launchIntent)
+    return if (pinned) "Pinned ${app.name}" else "Shortcut pinning unsupported by launcher"
+}
+
+@Composable
+private fun AdaptiveShell(
+    activeTab: MainActivity.Tab,
+    onSelectTab: (MainActivity.Tab) -> Unit,
+    snackbarHostState: SnackbarHostState,
+    content: @Composable (Modifier) -> Unit,
+) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 600.dp
+        if (useRail) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                NavigationRail(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    windowInsets = NavigationRailDefaults.windowInsets,
+                ) {
+                    MainActivity.Tab.entries.forEach { tab ->
+                        NavigationRailItem(
+                            selected = tab == activeTab,
+                            onClick = { onSelectTab(tab) },
+                            icon = { Icon(imageVector = tab.icon, contentDescription = tab.label) },
+                            label = { Text(text = tab.label) },
+                        )
+                    }
+                }
+                Scaffold(
+                    modifier = Modifier.weight(1f),
+                    containerColor = MaterialTheme.colorScheme.background,
+                    contentWindowInsets = WindowInsets.safeDrawing,
+                    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                ) { innerPadding ->
+                    Box(
+                        modifier =
+                            Modifier.fillMaxSize().padding(innerPadding).consumeWindowInsets(innerPadding),
+                    ) {
+                        content(Modifier.fillMaxSize())
+                    }
+                }
             }
-        row.addView(item, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        } else {
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
+                contentWindowInsets = WindowInsets.safeDrawing,
+                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                bottomBar = {
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
+                        MainActivity.Tab.entries.forEach { tab ->
+                            NavigationBarItem(
+                                selected = tab == activeTab,
+                                onClick = { onSelectTab(tab) },
+                                icon = { Icon(imageVector = tab.icon, contentDescription = tab.label) },
+                                label = { Text(text = tab.label) },
+                            )
+                        }
+                    }
+                },
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier.fillMaxSize().padding(innerPadding).consumeWindowInsets(innerPadding),
+                ) {
+                    content(Modifier.fillMaxSize())
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutostartLogScreen(logLines: List<String>) {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Caracal Autostart",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Surface(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = logLines.joinToString("\n"),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.verticalScroll(rememberScrollState()).padding(14.dp),
+                    )
+                }
+            }
+        }
     }
 }

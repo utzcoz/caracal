@@ -4,7 +4,7 @@ plugins {
 
 android {
     namespace = "dev.caracal.bridge"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         minSdk = 34

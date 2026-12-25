@@ -2,15 +2,56 @@ package dev.caracal.app
 
 import android.app.Activity
 import android.content.Intent
-import android.graphics.Color
-import android.graphics.Typeface
 import android.os.Bundle
 import android.util.Log
-import android.view.Gravity
-import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
 import dev.caracal.backend.tracebox.TraceboxBackend
 import dev.caracal.protocol.GuestPtyNative
 import java.io.File
@@ -114,24 +155,40 @@ private const val PTY_COLS = 80
 private const val PTY_ROWS = 24
 private const val PTY_BUF_BYTES = 4096
 
-class DiagnosticsActivity : Activity() {
+class DiagnosticsActivity : ComponentActivity() {
     private val executor = Executors.newSingleThreadExecutor()
     private lateinit var backend: TraceboxBackend
-    private lateinit var logView: TextView
-    private lateinit var cmdInput: EditText
+    private val logLines = mutableStateListOf<String>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         backend = TraceboxBackend(applicationContext)
-        val root = buildLayout()
-        CaracalUiTokens.applySystemBarInsets(root)
-        setContentView(root)
 
         val caps = backend.probeCapabilities()
         appendLog(
             "probe: available=${caps.available} abi=${caps.abi} " +
                 "pageSize=${caps.pageSizeBytes} landlockAbi=${caps.landlockAbi} note=${caps.note}",
         )
+
+        setContent {
+            CaracalExpressiveTheme(darkTheme = true, dynamicColor = false) {
+                DiagnosticsScreen(
+                    logLines = logLines,
+                    onBack = ::finish,
+                    onClearLog = { logLines.clear() },
+                    onRunShowcase = { runShowcase() },
+                    onRunSelfTest = { runSelfTest() },
+                    onRunCompositor = { runCompositorDemo() },
+                    onRunGpu = { runGpuTest() },
+                    onRunBridges = { runBridgesTest() },
+                    onRunBackends = { runBackendsTest() },
+                    onRunPty = { cmd ->
+                        executor.execute { runGuestPtyCommand(this, backend, cmd, ::appendLog) }
+                    },
+                )
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -139,143 +196,207 @@ class DiagnosticsActivity : Activity() {
         super.onDestroy()
     }
 
-    private fun buildLayout(): LinearLayout {
-        val header =
-            LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                addView(
-                    TextView(this@DiagnosticsActivity).apply {
-                        text = "Developer Diagnostics"
-                        textSize = TITLE_SP
-                        setTypeface(null, Typeface.BOLD)
-                        setTextColor(Color.parseColor(CaracalUiTokens.COLOR_TEXT_PRIMARY))
-                    },
-                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
-                )
-                addView(
-                    CaracalUiTokens.chip(this@DiagnosticsActivity, "Back", CaracalUiTokens.COLOR_SURFACE)
-                        .apply { setOnClickListener { finish() } },
-                )
-            }
-        logView = AppStoreViews.buildLogPanel(this)
-        val root =
-            LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setBackgroundColor(Color.parseColor(CaracalUiTokens.COLOR_BG))
-                setPadding(PAD_H, PAD_TOP, PAD_H, PAD_BOTTOM)
-                addView(header)
-                addView(buildActionButtons(), matchWrapTop(GAP_MD))
-                addView(buildPtyRow(), matchWrapTop(GAP_MD))
-                addView(
-                    ScrollView(this@DiagnosticsActivity).apply { addView(logView) },
-                    LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = GAP_MD },
-                )
-            }
-        return root
+    private fun runShowcase() {
+        val ptyFn: (String) -> Pair<Int, String> = { cmd ->
+            runGuestPtyCommand(this, backend, cmd, ::appendLog)
+        }
+        executor.execute { FullShowcaseRunner(this, backend, ::appendLog, ptyFn).run() }
     }
 
-    private fun buildActionButtons(): LinearLayout {
+    private fun runSelfTest() {
         val ctx = applicationContext
         val ptyFn: (String) -> Pair<Int, String> = { cmd ->
             runGuestPtyCommand(this, backend, cmd, ::appendLog)
         }
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(
-                CaracalUiTokens.primaryButton(this@DiagnosticsActivity, "Run Full Core Showcase") {
-                    executor.execute {
-                        FullShowcaseRunner(this@DiagnosticsActivity, backend, ::appendLog, ptyFn).run()
-                    }
-                },
-            )
-            addView(
-                CaracalUiTokens.secondaryButton(this@DiagnosticsActivity, "Run Guest Self-Test") {
-                    executor.execute { SelfTestRunner(ctx, backend, ::appendLog, ptyFn).run() }
-                },
-                matchWrapTop(GAP_SM),
-            )
-            addView(
-                CaracalUiTokens.secondaryButton(this@DiagnosticsActivity, "Launch Compositor Demo") {
-                    executor.execute { CompositorDemoRunner(ctx, backend, ::appendLog).run() }
-                },
-                matchWrapTop(GAP_SM),
-            )
-            addView(
-                CaracalUiTokens.secondaryButton(this@DiagnosticsActivity, "Run GPU & Slots Test") {
-                    executor.execute { GpuIsolationDemoRunner(ctx, backend, ::appendLog).run() }
-                },
-                matchWrapTop(GAP_SM),
-            )
-            addView(
-                CaracalUiTokens.secondaryButton(this@DiagnosticsActivity, "Run Host Bridges Test") {
-                    executor.execute { BridgesDemoRunner(ctx, backend, ::appendLog).run() }
-                },
-                matchWrapTop(GAP_SM),
-            )
-            addView(
-                CaracalUiTokens.secondaryButton(this@DiagnosticsActivity, "Run Backends & Security Test") {
-                    executor.execute { BackendsDemoRunner(ctx, ::appendLog).run() }
-                },
-                matchWrapTop(GAP_SM),
-            )
-        }
+        executor.execute { SelfTestRunner(ctx, backend, ::appendLog, ptyFn).run() }
     }
 
-    private fun buildPtyRow(): LinearLayout {
-        cmdInput =
-            EditText(this).apply {
-                hint = "Guest command (e.g. uname -a)"
-                setSingleLine(true)
-                setTextColor(Color.parseColor(CaracalUiTokens.COLOR_TEXT_PRIMARY))
-                setHintTextColor(Color.parseColor(CaracalUiTokens.COLOR_TEXT_MUTED))
-                background =
-                    CaracalUiTokens.roundedBg(CaracalUiTokens.COLOR_CARD, CaracalUiTokens.RADIUS_INPUT)
-                setPadding(PAD_INPUT_H, PAD_INPUT_V, PAD_INPUT_H, PAD_INPUT_V)
-            }
-        val runBtn =
-            CaracalUiTokens.primaryButton(this, "Run PTY") {
-                val cmd = cmdInput.text.toString().trim()
-                if (cmd.isNotEmpty()) {
-                    executor.execute { runGuestPtyCommand(this, backend, cmd, ::appendLog) }
-                }
-            }
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(cmdInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            addView(
-                runBtn,
-                LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                    )
-                    .apply { leftMargin = GAP_SM },
-            )
-        }
+    private fun runCompositorDemo() {
+        val ctx = applicationContext
+        executor.execute { CompositorDemoRunner(ctx, backend, ::appendLog).run() }
+    }
+
+    private fun runGpuTest() {
+        val ctx = applicationContext
+        executor.execute { GpuIsolationDemoRunner(ctx, backend, ::appendLog).run() }
+    }
+
+    private fun runBridgesTest() {
+        val ctx = applicationContext
+        executor.execute { BridgesDemoRunner(ctx, backend, ::appendLog).run() }
+    }
+
+    private fun runBackendsTest() {
+        val ctx = applicationContext
+        executor.execute { BackendsDemoRunner(ctx, ::appendLog).run() }
     }
 
     private fun appendLog(line: String) {
         Log.i(TAG, line)
-        runOnUiThread { logView.append("$line\n") }
+        runOnUiThread { logLines.add(line) }
     }
 
     companion object {
         private const val TAG = "CaracalDiag"
-        private const val TITLE_SP = 20f
-        private const val PAD_H = 32
-        private const val PAD_TOP = 28
-        private const val PAD_BOTTOM = 28
-        private const val PAD_INPUT_H = 22
-        private const val PAD_INPUT_V = 16
-        private const val GAP_SM = 12
-        private const val GAP_MD = 16
+    }
+}
 
-        private fun matchWrapTop(topMarginPx: Int): LinearLayout.LayoutParams =
-            LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
+@Composable
+private fun DiagnosticsScreen(
+    logLines: List<String>,
+    onBack: () -> Unit,
+    onClearLog: () -> Unit,
+    onRunShowcase: () -> Unit,
+    onRunSelfTest: () -> Unit,
+    onRunCompositor: () -> Unit,
+    onRunGpu: () -> Unit,
+    onRunBridges: () -> Unit,
+    onRunBackends: () -> Unit,
+    onRunPty: (String) -> Unit,
+) {
+    var commandText by remember { mutableStateOf("") }
+    val logScrollState = rememberScrollState()
+
+    LaunchedEffect(logLines.size) {
+        logScrollState.animateScrollTo(logScrollState.maxValue)
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets.safeDrawing,
+    ) { innerPadding ->
+        Column(
+            modifier =
+                Modifier.fillMaxSize()
+                    .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back",
+                    )
+                }
+                Text(
+                    text = "Developer Diagnostics",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.weight(1f),
                 )
-                .apply { topMargin = topMarginPx }
+                FilledTonalIconButton(onClick = onClearLog) {
+                    Icon(
+                        imageVector = Icons.Rounded.Delete,
+                        contentDescription = "Clear log",
+                    )
+                }
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = onRunShowcase,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = CircleShape,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(text = "Run Full Core Showcase")
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilledTonalButton(onClick = onRunSelfTest, shape = CircleShape) {
+                            Text(text = "Guest Self-Test")
+                        }
+                        FilledTonalButton(onClick = onRunCompositor, shape = CircleShape) {
+                            Text(text = "Compositor Demo")
+                        }
+                        FilledTonalButton(onClick = onRunGpu, shape = CircleShape) {
+                            Text(text = "GPU & Slots Test")
+                        }
+                        FilledTonalButton(onClick = onRunBridges, shape = CircleShape) {
+                            Text(text = "Host Bridges Test")
+                        }
+                        FilledTonalButton(onClick = onRunBackends, shape = CircleShape) {
+                            Text(text = "Backends & Security")
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = commandText,
+                    onValueChange = { commandText = it },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    shape = CircleShape,
+                    placeholder = { Text(text = "Guest command (e.g. uname -a)") },
+                    leadingIcon = {
+                        Icon(imageVector = Icons.Rounded.Terminal, contentDescription = null)
+                    },
+                )
+                Button(
+                    onClick = {
+                        val trimmed = commandText.trim()
+                        if (trimmed.isNotEmpty()) {
+                            onRunPty(trimmed)
+                        }
+                    },
+                    shape = CircleShape,
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(text = "Run")
+                }
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            ) {
+                SelectionContainer {
+                    Text(
+                        text =
+                            if (logLines.isEmpty()) {
+                                "Diagnostics output appears here."
+                            } else {
+                                logLines.joinToString("\n")
+                            },
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.verticalScroll(logScrollState).padding(16.dp),
+                    )
+                }
+            }
+        }
     }
 }

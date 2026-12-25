@@ -4,7 +4,7 @@ plugins {
 
 android {
     namespace = "dev.caracal.backend.shizuku"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         minSdk = 34
