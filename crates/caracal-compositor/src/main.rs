@@ -38,7 +38,8 @@ use wayland_protocols::xdg::shell::server::{
 use wayland_server::backend::{ClientData, ClientId, DisconnectReason, ObjectId};
 use wayland_server::protocol::{
     wl_buffer, wl_callback, wl_compositor, wl_data_device_manager, wl_keyboard, wl_output,
-    wl_pointer, wl_region, wl_seat, wl_shm, wl_shm_pool, wl_surface, wl_touch,
+    wl_pointer, wl_region, wl_seat, wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface,
+    wl_surface, wl_touch,
 };
 use wayland_server::{
     Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, ListeningSocket, New,
@@ -1676,6 +1677,48 @@ impl Dispatch<wl_compositor::WlCompositor, ()> for CompState {
     }
 }
 
+impl GlobalDispatch<wl_subcompositor::WlSubcompositor, ()> for CompState {
+    fn bind(
+        _state: &mut Self,
+        _dh: &DisplayHandle,
+        _client: &Client,
+        resource: New<wl_subcompositor::WlSubcompositor>,
+        _global_data: &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        data_init.init(resource, ());
+    }
+}
+
+impl Dispatch<wl_subcompositor::WlSubcompositor, ()> for CompState {
+    fn request(
+        _state: &mut Self,
+        _client: &Client,
+        _resource: &wl_subcompositor::WlSubcompositor,
+        request: wl_subcompositor::Request,
+        _data: &(),
+        _dh: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        if let wl_subcompositor::Request::GetSubsurface { id, .. } = request {
+            data_init.init(id, ());
+        }
+    }
+}
+
+impl Dispatch<wl_subsurface::WlSubsurface, ()> for CompState {
+    fn request(
+        _state: &mut Self,
+        _client: &Client,
+        _resource: &wl_subsurface::WlSubsurface,
+        _request: wl_subsurface::Request,
+        _data: &(),
+        _dh: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+    }
+}
+
 impl Dispatch<wl_region::WlRegion, ()> for CompState {
     fn request(
         _state: &mut Self,
@@ -2395,6 +2438,7 @@ fn main() {
     let mut dh = display.handle();
 
     dh.create_global::<CompState, wl_compositor::WlCompositor, ()>(4, ());
+    dh.create_global::<CompState, wl_subcompositor::WlSubcompositor, ()>(1, ());
     dh.create_global::<CompState, wl_shm::WlShm, ()>(1, ());
     dh.create_global::<CompState, xdg_wm_base::XdgWmBase, ()>(3, ());
     dh.create_global::<CompState, wl_seat::WlSeat, ()>(5, ());

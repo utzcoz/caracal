@@ -1117,9 +1117,11 @@ fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
             let mut dirty = false;
             if ps.restore_arg0_val != 0 {
                 if let Some(idx) = ps.restore_arg0_idx {
-                    regs_set_arg(&mut cr, idx, ps.restore_arg0_val);
+                    if !(cfg!(target_arch = "aarch64") && idx == 0) {
+                        regs_set_arg(&mut cr, idx, ps.restore_arg0_val);
+                        dirty = true;
+                    }
                     ps.restore_arg0_val = 0;
-                    dirty = true;
                 }
             }
             if ret > 0 && (ret as usize) < PATH_MAX && ps.out_buf_addr != 0 {
@@ -1142,9 +1144,13 @@ fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
         Pend::RestoreOne => {
             if ps.restore_arg0_val != 0 {
                 if let Some(idx) = ps.restore_arg0_idx {
-                    regs_set_arg(&mut cr, idx, ps.restore_arg0_val);
+                    // On aarch64, x0 carries both arg0 and the syscall return value;
+                    // restoring arg0 would clobber the return value with the caller's pointer.
+                    if !(cfg!(target_arch = "aarch64") && idx == 0) {
+                        regs_set_arg(&mut cr, idx, ps.restore_arg0_val);
+                        let _ = regs_set(ps.pid, &cr);
+                    }
                     ps.restore_arg0_val = 0;
-                    let _ = regs_set(ps.pid, &cr);
                 }
             }
             false
@@ -1152,12 +1158,16 @@ fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
         Pend::RestoreTwo => {
             let mut dirty = false;
             if let Some(idx) = ps.restore_arg0_idx.take() {
-                regs_set_arg(&mut cr, idx, ps.restore_arg0_val);
-                dirty = true;
+                if !(cfg!(target_arch = "aarch64") && idx == 0) {
+                    regs_set_arg(&mut cr, idx, ps.restore_arg0_val);
+                    dirty = true;
+                }
             }
             if let Some(idx) = ps.restore_arg1_idx.take() {
-                regs_set_arg(&mut cr, idx, ps.restore_arg1_val);
-                dirty = true;
+                if !(cfg!(target_arch = "aarch64") && idx == 0) {
+                    regs_set_arg(&mut cr, idx, ps.restore_arg1_val);
+                    dirty = true;
+                }
             }
             if dirty {
                 let _ = regs_set(ps.pid, &cr);

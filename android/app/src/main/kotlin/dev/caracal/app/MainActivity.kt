@@ -189,6 +189,8 @@ class MainActivity : Activity() {
 
     private fun handleAutostartIntent() {
         when {
+            intent?.getBooleanExtra("autostart_media_capture", false) == true ->
+                executor.execute { MediaCaptureRunner(this@MainActivity, backend, ::appendLog).run(intent) }
             intent?.getBooleanExtra("autostart_showcase_test", false) == true ->
                 executor.execute { FullShowcaseRunner(this@MainActivity, backend, ::appendLog, ::runInPty).run() }
             intent?.getBooleanExtra("autostart_external_display_test", false) == true ->
