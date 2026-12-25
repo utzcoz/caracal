@@ -412,12 +412,17 @@ mod tests {
                 size_of::<BindMountReq>(),
             )
         };
-        s.write_all(hdr).expect("write hdr");
-        if !host.is_empty() {
-            s.write_all(host).expect("write host");
-        }
-        if !guest.is_empty() {
-            s.write_all(guest).expect("write guest");
+        let mut msg = Vec::with_capacity(hdr.len() + host.len() + guest.len());
+        msg.extend_from_slice(hdr);
+        msg.extend_from_slice(host);
+        msg.extend_from_slice(guest);
+        if let Err(e) = s.write_all(&msg) {
+            if !matches!(
+                e.kind(),
+                std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+            ) {
+                panic!("write rpc: {e}");
+            }
         }
         let mut resp = [0u8; 4];
         s.read_exact(&mut resp).expect("read status");
