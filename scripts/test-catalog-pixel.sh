@@ -316,6 +316,37 @@ class RelayHandler(http.server.BaseHTTPRequestHandler):
     def do_HEAD(self):
         self._forward()
 
+def adb_wait_device(max_wait=30):
+    deadline = time.monotonic() + max_wait
+    while time.monotonic() < deadline:
+        try:
+            proc = subprocess.run(
+                ["adb", "-s", serial, "get-state"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if proc.returncode == 0 and proc.stdout.strip() == "device":
+                return True
+        except subprocess.TimeoutExpired:
+            pass
+        time.sleep(2)
+    return False
+
+def ensure_adb_proxy():
+    if not adb_proxy:
+        return True
+    try:
+        rev = subprocess.run(
+            ["adb", "-s", serial, "reverse", f"tcp:{PROXY_PORT}", f"tcp:{PROXY_PORT}"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        return rev.returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
+
 proxy_server = None
 proxy_thread = None
 apt_proxy_args = ""
@@ -325,14 +356,8 @@ if adb_proxy:
     proxy_thread = threading.Thread(target=proxy_server.serve_forever, daemon=True)
     proxy_thread.start()
     rrc, rout = adb_shell(f"true", timeout=10)
-    rev = subprocess.run(
-        ["adb", "-s", serial, "reverse", f"tcp:{PROXY_PORT}", f"tcp:{PROXY_PORT}"],
-        capture_output=True,
-        text=True,
-        timeout=15,
-    )
-    if rev.returncode != 0:
-        print(f"error: adb reverse failed: {rev.stdout}{rev.stderr}", file=sys.stderr)
+    if not ensure_adb_proxy():
+        print(f"error: adb reverse failed for tcp:{PROXY_PORT}", file=sys.stderr)
         proxy_server.shutdown()
         proxy_server.server_close()
         stop_keepalive.set()
@@ -362,6 +387,8 @@ try:
         "Connection timed out",
         "Software caused connection abort",
         "Could not connect",
+        "Unable to connect to 127.0.0.1:18080",
+        "adb: device offline",
     )
 
     total = len(apps)
@@ -428,14 +455,20 @@ try:
         t0 = time.monotonic()
         print(f"[{i}/{total}] INSTALL {app_id} ({', '.join(pkgs)}) ...", flush=True)
         for attempt in range(2):
+            if adb_proxy:
+                adb_wait_device(30)
+                ensure_adb_proxy()
             try:
                 rc, out = run_guest(full_cmd, timeout=1800)
             except subprocess.TimeoutExpired:
                 rc, out = 124, "TIMEOUT after 1800s"
             passed = rc == 0 and "=== CARACAL_APP_PASS ===" in out
-            if passed or attempt == 1 or not any(m in out for m in TRANSIENT_MARKERS):
+            is_transient = rc == 255 or any(m in out for m in TRANSIENT_MARKERS)
+            if passed or attempt == 1 or not is_transient:
                 break
-            print(f"  -> transient network error; retrying {app_id} once...", flush=True)
+            print(f"  -> transient network/ADB error (rc={rc}); waiting & retrying {app_id} once...", flush=True)
+            adb_wait_device(30)
+            ensure_adb_proxy()
             refresh_app_network_window()
         dt = time.monotonic() - t0
         free_mb = free_data_mb()
