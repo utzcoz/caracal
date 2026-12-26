@@ -112,7 +112,7 @@ Device rules:
 - **`caracal-loader` (`#![no_std]` static-PIE):** Build and Clippy-check it with `--release`. Keep `extern "C"` `memcpy`, `memmove`, `memset`, and `memcmp` signatures using `*mut core::ffi::c_void` / `*const core::ffi::c_void` to satisfy `suspicious_runtime_symbol_definitions`.
 - **`aarch64` `caracal-tracebox`:** Do not restore syscall `arg0` (`x0`) on syscall exit because `x0` carries the syscall return value.
 - **JVM unit tests and `org.json`:** Android JVM tests run with `isReturnDefaultValues = true` where `org.json` is stubbed; keep catalog parsing in pure-Kotlin `CatalogJson.kt`.
-- **Robolectric Android tests (`:app`):** `:app` enables `unitTests.isIncludeAndroidResources = true` and uses Robolectric with `@Config(sdk = [35])` for Compose UI (`CaracalScreensTest`) and Android logic tests (`CaracalLogicTest`).
+- **Robolectric Android tests (`:app`):** `:app` enables `unitTests.isIncludeAndroidResources = true` and uses Robolectric with `@Config(sdk = [35])` for Compose UI and Android logic tests.
 - **Wireless ADB instrumentation:** `connectedAndroidTest` can drop split installs over Wi-Fi ADB; `scripts/test-device.sh` installs APKs with `adb install --no-streaming` and runs `am instrument`.
 - **Android 17 `linker64` SELinux noise:** Benign `avc: denied { search }` logs occur for `tcontext=u:object_r:shell_test_data_file:s0` under `/data/local/tests/*`; device scripts filter only that exact context.
 - **Local vs. CI Rust versions:** CI uses `dtolnay/rust-toolchain@stable`, which may be newer than the default local `rustc` (e.g., `1.90.0` vs `1.99.1`). Always check `rustup toolchain list` and run `cargo +<latest>` against the newest installed stable toolchain (e.g., `+1.99.1`) before committing any Rust change.

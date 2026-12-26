@@ -145,7 +145,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | **Linux Host (`x86_64`)** | Pure-Rust workspace + prebuilt scripts | `cargo fmt`, `clippy -D warnings` (all targets & `#![no_std]` release), Rust unit tests, 15s proto fuzzer, SysV IPC, compositor/audio, GPU 14-opcode, V4L2, Ed25519 catalog verification |
 | **Android Static & Unit** | Gradle, Android Gradle Plugin, Jetpack Compose, Material 3, Android NDK | Spotless (`ktfmt` 110-col), zero-baseline Detekt, `checkNoFullyQualifiedNames`, all 7 module unit test suites + Robolectric UI & logic tests, `play` & `foss` APKs |
-| **Real Android Hardware** | **Pixel 8** (`arm64-v8a`), Android 17 (`DP21.261204.009`), kernel `6.1.176`, `Mali-G715 MC7` (Vulkan `1.4.349`, `AHardwareBuffer=true`), SELinux `Enforcing` | **6/6** final-APK showcase stages, multi-app concurrent launch & aspect-ratio render verification, LiteRT upscaler test, pressure & performance suites (`test-pressure-pixel.sh`, `bench-perf-pixel.sh`), `foss` smoke test |
+| **Real Android Hardware** | **Pixel 8** (`arm64-v8a`), Android 17 (`DP21.261204.009`), kernel `6.1.176`, `Mali-G715 MC7` (Vulkan `1.4.349`, `AHardwareBuffer=true`), SELinux `Enforcing` | **6/6** final-APK showcase stages, multi-app concurrent launch & aspect-ratio render verification, LiteRT upscaler test, pressure & performance suites, `foss` smoke test |
 
 ---
 

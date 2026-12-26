@@ -204,7 +204,7 @@ APK assets/
 │   ├── usr/local/libexec/caracal-post-dpkg
 │   └── usr/sbin/policy-rc.d
 └── guest-bins/<arch>/                  # Copied from build/guest/ when present
-    ├── usr/local/bin/{caracal-compositor,caracal-audio-fwd,caracal-gpu-probe,test_wl_client,test_shim,test_compat,test_v4l2_bridge}
+    ├── usr/local/bin/{caracal-compositor,caracal-audio-fwd,caracal-gpu-probe}
     └── usr/local/lib/libcaracal_shim.so
 ```
 
@@ -213,9 +213,9 @@ APK assets/
 - Gradle's `copyGuestBins` task copies `build/guest/` into `generated/guestBinAssets/guest-bins` (no-op if absent so CI `android-build` still succeeds without prebuilt guest binaries).
 - During initialization and APK-update migration, `RootfsProvisioner` / `SubsystemMigrator` installs `guest-overlay/` and `guest-bins/<hostDebianArch>/` with atomic `rename()`, `0755` executable permissions on `usr/local/bin/*`, `usr/local/libexec/*`, `usr/sbin/*`, and `usr/local/lib/*.so`, and stamps `/etc/caracal/runtime-manifest.json` and `/etc/caracal/schema-version`.
 
-## UI & Logic Testing (Robolectric)
+## UI & Logic Testing
 
-`:app` enables `unitTests.isIncludeAndroidResources = true` and runs Robolectric (`@Config(sdk = [35])`) JVM tests with zero emulator overhead:
-- `CaracalLogicTest` — verifies `PhantomProcessDetector` against real `Settings.Global` values, `CaracalPreferences` persistence, bundled Ed25519 catalog loading, bundled `Apache-2.0` license asset loading, and `DebInstallerActivity` confirmation dialog creation.
-- `CaracalScreensTest` — renders `SetupScreen` (including conditional Background Process Limit visibility and expanded two-pane layout), `AppsScreen` (uninstall confirmation dialog), `StoreScreen` (expanded List-Detail + category filtering), `SettingsScreen` (license navigation & hidden disabled hint), and `LicensesScreen` (compact push-detail & medium two-pane search).
-- `AdaptiveLayoutAndLicenseTest` — unit-tests width breakpoints, label formatters, and license catalog completeness/filtering.
+App UI and logic are verified through JVM unit tests powered by Robolectric with no emulator overhead:
+- **Core logic:** Verifies background-process detection, user preference persistence, bundled Ed25519 catalog verification, bundled Apache-2.0 license loading, and `.deb` confirmation dialogs.
+- **Adaptive UI flows:** Exercises compact, medium, and expanded layouts across Setup, Apps, Store, Settings, and Open-Source Licenses, including conditional warning hints, filtering, search, and confirmation dialogs.
+- **Layout & license metadata:** Validates width breakpoints, label formatting, and open-source license catalog completeness.
