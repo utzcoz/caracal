@@ -118,6 +118,7 @@ class CaracalHostService : Service() {
         if (brokerStarted.compareAndSet(true, false)) {
             CaracalHostNative.nativeStopBroker()
         }
+        AppStoreManager.stopCompositor(applicationContext)
         try {
             CaracalHostNative.nativeSetFrameUpscaler(null)
         } catch (_: UnsatisfiedLinkError) {

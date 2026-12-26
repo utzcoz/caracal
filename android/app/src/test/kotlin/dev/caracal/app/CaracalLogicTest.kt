@@ -244,4 +244,21 @@ class CaracalLogicTest {
         assertEquals(0.toByte(), dst.get(dstStride + 7))
         assertEquals(0.toByte(), dst.get(dstStride + 16))
     }
+
+    @Test
+    fun stopCompositorRemovesStaleSocketAndLockFiles() {
+        val sessionDir = CaracalHostService.sessionDir(context).apply { mkdirs() }
+        val xdgDir = CaracalHostService.xdgDir(context).apply { mkdirs() }
+        val pidFile = File(sessionDir, "compositor.pid").apply { writeText("stale") }
+        val imeSock = File(sessionDir, "x11-ime.sock").apply { writeText("sock") }
+        val wlSock = File(xdgDir, "wayland-0").apply { writeText("sock") }
+        val wlLock = File(xdgDir, "wayland-0.lock").apply { writeText("lock") }
+
+        AppStoreManager.stopCompositor(context)
+
+        assertFalse(pidFile.exists())
+        assertFalse(imeSock.exists())
+        assertFalse(wlSock.exists())
+        assertFalse(wlLock.exists())
+    }
 }

@@ -23,6 +23,7 @@ import dev.caracal.protocol.CaracalHostNative
 
 class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
     private var windowToken: Long = 0L
+    private var windowTitle: String = ""
     private lateinit var surfaceView: CaracalSurfaceView
     private lateinit var inputDispatcher: CaracalInputDispatcher
     private lateinit var phoneTopBar: LinearLayout
@@ -34,6 +35,7 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
         val width = intent.getIntExtra(EXTRA_WINDOW_WIDTH, DEFAULT_WIDTH)
         val height = intent.getIntExtra(EXTRA_WINDOW_HEIGHT, DEFAULT_HEIGHT)
         val title = intent.getStringExtra(EXTRA_WINDOW_TITLE)?.takeIf { it.isNotBlank() } ?: "Caracal Window"
+        windowTitle = title
 
         setTaskDescription(
             ActivityManager.TaskDescription.Builder().setLabel(title).build(),
@@ -106,6 +108,7 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
+            lastResumedTitle = windowTitle
             inputDispatcher.activateWindow()
         } else {
             inputDispatcher.releaseHeldMouseButtons()
@@ -119,6 +122,7 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        lastSurfaceSize = width to height
         val scale = DisplayScalePolicy.computeScaleFactor(resources.displayMetrics.density)
         val logicalW = DisplayScalePolicy.logicalDimension(width, scale)
         val logicalH = DisplayScalePolicy.logicalDimension(height, scale)
@@ -176,6 +180,14 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
         const val BTN_RIGHT = MouseButtonTracker.BTN_RIGHT
         const val BTN_MIDDLE = MouseButtonTracker.BTN_MIDDLE
         const val SCALE_1X_FIXED16 = DisplayScalePolicy.SCALE_1X_FIXED16
+
+        @Volatile internal var lastResumedTitle: String? = null
+        @Volatile internal var lastSurfaceSize: Pair<Int, Int>? = null
+
+        internal fun resetTrackedState() {
+            lastResumedTitle = null
+            lastSurfaceSize = null
+        }
 
         fun androidKeyToEvdev(keyCode: Int): Int = InputEventMapper.androidKeyToEvdev(keyCode)
     }

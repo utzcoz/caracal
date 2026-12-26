@@ -2,6 +2,9 @@ package dev.caracal.app
 
 import android.content.Context
 import android.content.Intent
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import dev.caracal.backend.tracebox.HostDnsResolver
 import dev.caracal.backend.tracebox.RootfsProvisioner
@@ -191,6 +194,13 @@ class AppStoreManager(
                 putExtra(AppStoreActivity.EXTRA_LAUNCH_APP_ID, appId)
             }
 
+        fun stopCompositor(context: Context) {
+            CompositorLifecycle.stop(
+                CaracalHostService.sessionDir(context),
+                CaracalHostService.xdgDir(context),
+            )
+        }
+
         internal fun shellQuote(arg: String): String = "'${arg.replace("'", "'\"'\"'")}'"
     }
 }
@@ -213,6 +223,84 @@ private data class ShellLaunchSpec(
     val extraEnv: Map<String, String> = emptyMap(),
     val persona: TraceboxPersona = TraceboxPersona.ADMIN,
 )
+
+private object CompositorLifecycle {
+    const val PID_FILE = "compositor.pid"
+    private const val TERM_WAIT_MS = 300L
+    private const val POLL_MS = 50L
+    val lock = Any()
+    @Volatile var process: Process? = null
+
+    fun stop(sessionDir: File, xdgDir: File) {
+        synchronized(lock) {
+            process?.destroyForcibly()
+            process = null
+            val pidFile = File(sessionDir, PID_FILE)
+            val savedPid = runCatching {
+                pidFile.takeIf { it.isFile }?.readText(Charsets.UTF_8)?.trim()?.toIntOrNull()
+            }
+                .getOrNull()
+            if (savedPid != null && savedPid > 0 && savedPid != Os.getpid()) {
+                terminatePid(savedPid)
+            }
+            stopOrphans()
+            pidFile.delete()
+            File(sessionDir, "x11-ime.sock").delete()
+            File(xdgDir, "wayland-0").delete()
+            File(xdgDir, "wayland-0.lock").delete()
+        }
+    }
+
+    private fun stopOrphans() {
+        val selfPid = Os.getpid()
+        val entries = File("/proc").listFiles() ?: return
+        entries.forEach { entry ->
+            val pid = entry.name.toIntOrNull()
+            if (pid != null && pid > 0 && pid != selfPid) {
+                val cmdline = readCmdline(entry)
+                if (cmdline.contains("caracal-compositor")) {
+                    terminatePid(pid)
+                }
+            }
+        }
+    }
+
+    private fun readCmdline(procEntry: File): String =
+        try {
+            File(procEntry, "cmdline").takeIf { it.canRead() }?.readText(Charsets.UTF_8).orEmpty()
+        } catch (_: IOException) {
+            ""
+        } catch (_: SecurityException) {
+            ""
+        }
+
+    private fun terminatePid(pid: Int) {
+        try {
+            Os.kill(pid, OsConstants.SIGTERM)
+        } catch (_: ErrnoException) {
+            return
+        }
+        val deadline = System.currentTimeMillis() + TERM_WAIT_MS
+        while (System.currentTimeMillis() < deadline && isPidAlive(pid)) {
+            Thread.sleep(POLL_MS)
+        }
+        if (isPidAlive(pid)) {
+            try {
+                Os.kill(pid, OsConstants.SIGKILL)
+            } catch (_: ErrnoException) {
+                Unit
+            }
+        }
+    }
+
+    private fun isPidAlive(pid: Int): Boolean =
+        try {
+            Os.kill(pid, 0)
+            true
+        } catch (_: ErrnoException) {
+            false
+        }
+}
 
 private object StoreRuntime {
     private const val OP_TIMEOUT_SECONDS = 1800L
@@ -261,33 +349,38 @@ private object StoreRuntime {
         val brokerReady =
             awaitCondition(COMPOSITOR_TIMEOUT_MS) { ctrlSock.exists() && CaracalHostService.isRunning() }
         val compBin = findOrRestoreCompositor(env)
-        return when {
-            !brokerReady -> false
-            CaracalHostNative.nativeIsCtrlConnected() -> true
-            compBin == null -> {
-                onOutput("Missing caracal-compositor in rootfs")
-                false
-            }
-            else -> {
-                val spec =
-                    ShellLaunchSpec(
-                        command = "export LD_LIBRARY_PATH=/usr/local/lib; exec $compBin",
-                        binds =
-                            listOf(
-                                sessionDir.absolutePath to AppStoreManager.GUEST_SESSION_DIR,
-                                xdgDir.absolutePath to AppStoreManager.GUEST_XDG_DIR,
-                            ),
-                        extraEnv =
-                            mapOf(
-                                "CARACAL_HOST_DIR" to AppStoreManager.GUEST_SESSION_DIR,
-                                "XDG_RUNTIME_DIR" to AppStoreManager.GUEST_XDG_DIR,
-                                "WAYLAND_DISPLAY" to "wayland-0",
-                                "PULSE_SERVER" to GUEST_PULSE_SERVER,
-                            ),
-                        persona = TraceboxPersona.COMPOSITOR,
-                    )
-                startDetachedShell(env, spec, onOutput, "compositor")
-                awaitCondition(COMPOSITOR_TIMEOUT_MS) { CaracalHostNative.nativeIsCtrlConnected() }
+        return synchronized(CompositorLifecycle.lock) {
+            when {
+                !brokerReady -> false
+                CaracalHostNative.nativeIsCtrlConnected() -> true
+                compBin == null -> {
+                    onOutput("Missing caracal-compositor in rootfs")
+                    false
+                }
+                else -> {
+                    CompositorLifecycle.stop(sessionDir, xdgDir)
+                    val pidPath = "${AppStoreManager.GUEST_SESSION_DIR}/${CompositorLifecycle.PID_FILE}"
+                    val spec =
+                        ShellLaunchSpec(
+                            command =
+                                "echo $$ > $pidPath; export LD_LIBRARY_PATH=/usr/local/lib; exec $compBin",
+                            binds =
+                                listOf(
+                                    sessionDir.absolutePath to AppStoreManager.GUEST_SESSION_DIR,
+                                    xdgDir.absolutePath to AppStoreManager.GUEST_XDG_DIR,
+                                ),
+                            extraEnv =
+                                mapOf(
+                                    "CARACAL_HOST_DIR" to AppStoreManager.GUEST_SESSION_DIR,
+                                    "XDG_RUNTIME_DIR" to AppStoreManager.GUEST_XDG_DIR,
+                                    "WAYLAND_DISPLAY" to "wayland-0",
+                                    "PULSE_SERVER" to GUEST_PULSE_SERVER,
+                                ),
+                            persona = TraceboxPersona.COMPOSITOR,
+                        )
+                    CompositorLifecycle.process = startDetachedShell(env, spec, onOutput, "compositor")
+                    awaitCondition(COMPOSITOR_TIMEOUT_MS) { CaracalHostNative.nativeIsCtrlConnected() }
+                }
             }
         }
     }
