@@ -66,10 +66,14 @@ Caracal is a clean-room, open-source Linux desktop runtime for Android phones, t
 | <img src="docs/assets/media/caracal-app-store.webp" alt="Caracal App Store adaptive screenshot" width="420" /> | <img src="docs/assets/media/caracal-settings-adaptive.webp" alt="Caracal Settings adaptive screenshot" width="420" /> |
 | Detects `arm64` / `x86_64`, verifies Ed25519 | Debian updates, `caracal` user, AI upscaler |
 
-| Apps Home — Compact Phone | Open-Source Licenses — Two-Pane |
-| :---: | :---: |
-| <img src="docs/assets/media/caracal-apps-home.webp" alt="Caracal Apps home phone screenshot" width="230" /> | <img src="docs/assets/media/caracal-licenses.webp" alt="Caracal Open-Source Licenses screenshot" width="420" /> |
-| Bottom navigation bar + starter apps | Bundled Apache-2.0 and dependency notices |
+<div align="center">
+
+| Apps Home — Compact Phone |
+| :---: |
+| <img src="docs/assets/media/caracal-apps-home.webp" alt="Caracal Apps home phone screenshot" width="260" /> |
+| Bottom navigation bar + starter apps |
+
+</div>
 
 ---
 
