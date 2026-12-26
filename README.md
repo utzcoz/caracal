@@ -126,6 +126,23 @@ flowchart TD
     Trace --> Loader
     Loader --> Apps
     GpuSrv <--> Apps
+
+    classDef host fill:#1E3A5F,stroke:#60A5FA,stroke-width:1.5px,color:#F8FAFC
+    classDef rust fill:#7C2D12,stroke:#FB923C,stroke-width:1.5px,color:#FFF7ED
+    classDef gpu fill:#4C1D95,stroke:#C084FC,stroke-width:1.5px,color:#FAF5FF
+    classDef guest fill:#115E59,stroke:#2DD4BF,stroke-width:1.5px,color:#F0FDFA
+    classDef accent fill:#78350F,stroke:#FBBF24,stroke-width:1.5px,color:#FFFBEB
+
+    class UI,Slots,Bridges host
+    class Upscale accent
+    class Comp,Trace,Loader rust
+    class GpuSrv gpu
+    class Apps guest
+
+    style Host fill:#172554,stroke:#60A5FA,stroke-width:2px,color:#DBEAFE
+    style Runtime fill:#431407,stroke:#E87435,stroke-width:2px,color:#FFEDD5
+    style GPU fill:#2E1065,stroke:#A855F7,stroke-width:2px,color:#F3E8FF
+    style Guest fill:#042F2E,stroke:#14B8A6,stroke-width:2px,color:#CCFBF1
 ```
 
 ### Pluggable Backends

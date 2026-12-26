@@ -63,6 +63,22 @@ flowchart TB
     GpuSvc <-->|"AF_UNIX run/caps/gpu.sock + SCM_RIGHTS"| Shim
     Apps --> Shim
     Apps --> Daemons
+
+    classDef host fill:#1E3A5F,stroke:#60A5FA,stroke-width:1.5px,color:#F8FAFC
+    classDef rust fill:#7C2D12,stroke:#FB923C,stroke-width:1.5px,color:#FFF7ED
+    classDef gpu fill:#4C1D95,stroke:#C084FC,stroke-width:1.5px,color:#FAF5FF
+    classDef guest fill:#115E59,stroke:#2DD4BF,stroke-width:1.5px,color:#F0FDFA
+    classDef accent fill:#78350F,stroke:#FBBF24,stroke-width:1.5px,color:#FFFBEB
+
+    class Hub,Diag,Win,BridgeOpt,HostSvc,Slots,Bridges host
+    class GpuSvc gpu
+    class T0,Comp,Shim rust
+    class T1,T2,T3 accent
+    class Daemons,Apps guest
+
+    style Host fill:#172554,stroke:#60A5FA,stroke-width:2px,color:#DBEAFE
+    style Backends fill:#431407,stroke:#E87435,stroke-width:2px,color:#FFEDD5
+    style Guest fill:#042F2E,stroke:#14B8A6,stroke-width:2px,color:#CCFBF1
 ```
 
 ### Pluggable `RuntimeBackend` tiers
@@ -128,6 +144,23 @@ flowchart TB
     Comp -->|"damaged-box fallback on FLAG_UNUSABLE"| MEMFD
     AHB --> SF
     MEMFD --> SF
+
+    classDef host fill:#1E3A5F,stroke:#60A5FA,stroke-width:1.5px,color:#F8FAFC
+    classDef rust fill:#7C2D12,stroke:#FB923C,stroke-width:1.5px,color:#FFF7ED
+    classDef gpu fill:#4C1D95,stroke:#C084FC,stroke-width:1.5px,color:#FAF5FF
+    classDef ok fill:#14532D,stroke:#4ADE80,stroke-width:1.5px,color:#F0FDF4
+    classDef accent fill:#78350F,stroke:#FBBF24,stroke-width:1.5px,color:#FFFBEB
+    classDef decision fill:#334155,stroke:#94A3B8,stroke-width:1.5px,color:#F8FAFC
+
+    class Comp,Shim rust
+    class GfxSrv,HostVK gpu
+    class AHB ok
+    class MEMFD accent
+    class SF host
+    class SW decision
+
+    style GpuProc fill:#2E1065,stroke:#A855F7,stroke-width:2px,color:#F3E8FF
+    style Present fill:#172554,stroke:#60A5FA,stroke-width:2px,color:#DBEAFE
 ```
 
 | Path | Selection | Sync & Readback |

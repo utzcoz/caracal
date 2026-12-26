@@ -34,6 +34,20 @@ flowchart TD
     CoreBins -->|"Updated atomically on APK upgrade"| Layer3
     Overlay -->|"Updated atomically on APK upgrade"| Layer3
     MesaPack -->|"Updated on GPU pack revision"| Layer3
+
+    classDef host fill:#1E3A5F,stroke:#60A5FA,stroke-width:1.5px,color:#F8FAFC
+    classDef rust fill:#7C2D12,stroke:#FB923C,stroke-width:1.5px,color:#FFF7ED
+    classDef gpu fill:#4C1D95,stroke:#C084FC,stroke-width:1.5px,color:#FAF5FF
+    classDef guest fill:#115E59,stroke:#2DD4BF,stroke-width:1.5px,color:#F0FDFA
+
+    class Base host
+    class CoreBins,Overlay rust
+    class MesaPack gpu
+    class UserHome,AptState,UserEtc guest
+
+    style Layer1 fill:#172554,stroke:#60A5FA,stroke-width:2px,color:#DBEAFE
+    style Layer2 fill:#431407,stroke:#E87435,stroke-width:2px,color:#FFEDD5
+    style Layer3 fill:#042F2E,stroke:#14B8A6,stroke-width:2px,color:#CCFBF1
 ```
 
 | Layer | Ownership & Path Scope | Source of Truth | Mutated By |
@@ -234,6 +248,20 @@ flowchart TD
     Commit --> Unlock["Release lock & Launch Main Shell"]
     Verify -->|Fail| Rollback["Restore files/runtime-backup/ + old manifest"]
     Rollback --> RecoverUI["Show Migration Recovery Banner (Retry / Diagnostics)"]
+
+    classDef host fill:#1E3A5F,stroke:#60A5FA,stroke-width:1.5px,color:#F8FAFC
+    classDef rust fill:#7C2D12,stroke:#FB923C,stroke-width:1.5px,color:#FFF7ED
+    classDef ok fill:#14532D,stroke:#4ADE80,stroke-width:1.5px,color:#F0FDF4
+    classDef accent fill:#78350F,stroke:#FBBF24,stroke-width:1.5px,color:#FFFBEB
+    classDef admin fill:#7F1D1D,stroke:#F87171,stroke-width:1.5px,color:#FEF2F2
+    classDef decision fill:#334155,stroke:#94A3B8,stroke-width:1.5px,color:#F8FAFC
+
+    class Start,Normal host
+    class Setup accent
+    class CheckRootfs,CheckStamp,Verify decision
+    class Lock,Drain,Backup,Stage,Swap,Schema rust
+    class Commit,Unlock ok
+    class Rollback,RecoverUI admin
 ```
 
 ### 2.2 Surgical, Atomic Upgrade of Caracal-Managed Files
@@ -307,6 +335,18 @@ flowchart LR
     Active -->|"Flip pointer on verify pass"| SlotNew
     Home -->|"Bind-mounted into active slot"| SlotNew
     PkgList -->|"Optional 1-tap app reinstall"| SlotNew
+
+    classDef rust fill:#7C2D12,stroke:#FB923C,stroke-width:1.5px,color:#FFF7ED
+    classDef guest fill:#115E59,stroke:#2DD4BF,stroke-width:1.5px,color:#F0FDFA
+    classDef ok fill:#14532D,stroke:#4ADE80,stroke-width:1.5px,color:#F0FDF4
+    classDef accent fill:#78350F,stroke:#FBBF24,stroke-width:1.5px,color:#FFFBEB
+
+    class Home,PkgList guest
+    class SlotOld accent
+    class SlotNew ok
+    class Active rust
+
+    style Persistent fill:#042F2E,stroke:#14B8A6,stroke-width:2px,color:#CCFBF1
 ```
 
 ---
@@ -375,6 +415,16 @@ flowchart LR
     AndroidNet["Android ConnectivityManager (NetworkCallback + getLinkProperties)"] --> DnsSync["HostDnsResolver (Kotlin)"]
     DnsSync -->|"Extract dnsServers + domains (fallback 8.8.8.8 / 1.1.1.1 / 2001:4860:4860::8888)"| WriteFile["Atomic rename -> files/run/resolv.conf (0644)"]
     WriteFile -->|"tracebox bind-mount (-b files/run/resolv.conf:/etc/resolv.conf:ro)"| GuestResolv["Guest /etc/resolv.conf (Live across network switches)"]
+
+    classDef host fill:#1E3A5F,stroke:#60A5FA,stroke-width:1.5px,color:#F8FAFC
+    classDef rust fill:#7C2D12,stroke:#FB923C,stroke-width:1.5px,color:#FFF7ED
+    classDef guest fill:#115E59,stroke:#2DD4BF,stroke-width:1.5px,color:#F0FDFA
+    classDef accent fill:#78350F,stroke:#FBBF24,stroke-width:1.5px,color:#FFFBEB
+
+    class AndroidNet host
+    class DnsSync accent
+    class WriteFile rust
+    class GuestResolv guest
 ```
 
 - **Permission:** Add `<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />` to `android/app/src/main/AndroidManifest.xml` (normal, install-time, Play Store compliant).
@@ -531,6 +581,19 @@ flowchart TD
     Host -->|"Launch desktop app"| TBUser
     Host -->|"AppStoreManager / Settings Update / DebInstaller"| TBRoot
     App -->|"Interactive sudo: pass PTY fds via SCM_RIGHTS to elevation broker"| Host
+
+    classDef host fill:#1E3A5F,stroke:#60A5FA,stroke-width:1.5px,color:#F8FAFC
+    classDef rust fill:#7C2D12,stroke:#FB923C,stroke-width:1.5px,color:#FFF7ED
+    classDef guest fill:#115E59,stroke:#2DD4BF,stroke-width:1.5px,color:#F0FDFA
+    classDef admin fill:#7F1D1D,stroke:#F87171,stroke-width:1.5px,color:#FEF2F2
+
+    class Host host
+    class TBUser,LandlockUser rust
+    class App guest
+    class TBRoot,LandlockAdmin,Apt admin
+
+    style DesktopSlot fill:#042F2E,stroke:#14B8A6,stroke-width:2px,color:#CCFBF1
+    style AdminTask fill:#450A0A,stroke:#EF4444,stroke-width:2px,color:#FEE2E2
 ```
 
 #### CLI & Per-Process Credential State
