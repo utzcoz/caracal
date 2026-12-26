@@ -17,14 +17,13 @@
 
 Caracal is a clean-room, open-source Linux desktop runtime for normal Android tablets and desktop modes (Android Desktop Mode, Samsung DeX, and external USB-C/HDMI displays). It installs as an unprivileged `untrusted_app` APK—no root, custom ROM, bootloader unlock, or OEM SELinux changes required.
 
-## Live Demos
+## Live Demo
 
-Recorded directly from Caracal's Wayland surfaces on a stock **Pixel 8** (`arm64-v8a`, Android 17 `DP21.261204.009`, SELinux `Enforcing`)—app-only animated WebP clips with no Android status bar, navigation bar, or launcher chrome.
+Recorded on Android 17 Desktop (`x86_64`, `scrcpy v5.2`)—app-only animated WebP preview showing Caracal's Material 3 adaptive desktop UI, 100+ verified Debian 13 apps, native Linux launcher icons, simultaneous multi-window **LibreOffice**, **KCalc**, and **Mousepad**, live dynamic window resizing, and freeform/fullscreen switching.
 
-| Real Wayland Terminal (`foot 1.21.0`) | Real GTK3 Editor (`Mousepad 0.6.3`, live resize) |
-| :---: | :---: |
-| ![Caracal running foot terminal on Debian 13 arm64](docs/assets/media/linux-terminal-demo.webp) | ![Caracal running Mousepad GTK3 on Debian 13 arm64](docs/assets/media/linux-gui-app-demo.webp) |
-| Live Debian 13 `arm64` shell inside `caracal-tracebox` | Dynamic Wayland window resize (`692×569` → `692×512`) |
+<p align="center">
+  <img src="docs/assets/media/caracal-demo.webp" alt="Caracal multi-window Linux desktop demo on Android 17" width="840" />
+</p>
 
 ## Screenshots
 
