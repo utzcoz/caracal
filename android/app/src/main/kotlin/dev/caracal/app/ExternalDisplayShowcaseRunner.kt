@@ -24,10 +24,9 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 /**
- * Simulates a scrcpy-style extended external display using a private [VirtualDisplay] (never mirroring
- * display 0 or capturing the device launcher), verifies live Wayland guest rendering at both the
- * ANativeWindow surface and the composited virtual display output, and saves ONLY Caracal's app-only capture
- * PNG.
+ * Simulates an extended external display using a private [VirtualDisplay] (never mirroring display 0 or
+ * capturing the device launcher), verifies live Wayland guest rendering at both the ANativeWindow surface and
+ * the composited virtual display output, and saves ONLY Caracal's app-only capture PNG.
  */
 internal class ExternalDisplayShowcaseRunner(
     private val activity: Activity,

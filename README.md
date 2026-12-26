@@ -19,7 +19,7 @@ Caracal is a clean-room, open-source Linux desktop runtime for normal Android ta
 
 ## Live Demo
 
-Recorded on Android 17 Desktop (`x86_64`, `scrcpy v5.2`)—app-only animated WebP preview showing Caracal's Material 3 adaptive desktop UI, 100+ verified Debian 13 apps, native Linux launcher icons, simultaneous multi-window **LibreOffice**, **KCalc**, and **Mousepad**, live dynamic window resizing, and freeform/fullscreen switching.
+Recorded on Android 17 Desktop (`x86_64`)—app-only animated WebP preview showing Caracal's Material 3 adaptive desktop UI, 100+ verified Debian 13 apps, native Linux launcher icons, simultaneous multi-window **LibreOffice**, **KCalc**, and **Mousepad**, live dynamic window resizing, and freeform/fullscreen switching.
 
 <p align="center">
   <img src="docs/assets/media/caracal-demo.webp" alt="Caracal multi-window Linux desktop demo on Android 17" width="840" />

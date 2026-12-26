@@ -7,7 +7,7 @@ set -euo pipefail
 #   [2/6] Isolated :gpu Vulkan/AHardwareBuffer service and :slot_0..15 processes
 #   [3/6] Host bridges (DocumentsProvider, late-bind, V4L2, KeyStore, catalog)
 #   [4/6] Pluggable backends and 0700/0600 socket security
-#   [5/6] Simulated scrcpy-style private external VirtualDisplay render capture
+#   [5/6] Simulated private external VirtualDisplay render capture
 #         (app-only PNG — never mirrors display 0 or captures the launcher)
 #   [6/6] Live Wayland compositor and window presentation
 #
