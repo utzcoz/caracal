@@ -8,6 +8,7 @@ import android.view.Display
 import android.view.View
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
+import java.nio.ByteBuffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -201,5 +202,46 @@ class CaracalLogicTest {
         assertTrue(dualArch.any { it.id == "kde-plasma-desktop" })
         assertTrue(loaded.any { it.id == "box64" && it.supports(HostArchitecture.ARM64) })
         assertTrue(loaded.any { it.id == "wine" && it.supports(HostArchitecture.X86_64) })
+    }
+
+    @Test
+    fun bulkRowHashAndBlitRespectPaddedStrides() {
+        val srcStride = 24
+        val dstStride = 32
+        val src = ByteBuffer.allocateDirect(srcStride * 3)
+        val dst = ByteBuffer.allocateDirect(dstStride * 3)
+        val tile =
+            TileRange(
+                tx = 0,
+                ty = 0,
+                srcX0 = 1,
+                srcY0 = 1,
+                srcW = 2,
+                srcH = 2,
+                dstX0 = 2,
+                dstY0 = 1,
+                dstW = 2,
+                dstH = 2,
+            )
+        val geom = UpscaleFrameGeom(4, 3, srcStride, 6, 3, dstStride)
+        val scratch = ByteArray(UpscaleTilePlanner.INPUT_TILE_SIZE * UpscaleTilePlanner.RGBA_BYTES)
+        val pixels = byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
+        src.position(srcStride + 4)
+        src.put(pixels, 0, 8)
+        src.position(srcStride * 2 + 4)
+        src.put(pixels, 8, 8)
+        val h1 = hashSourceTileBulk(src, geom, tile, scratch)
+        assertTrue(h1 != 0L)
+        src.put(srcStride + 4, 99.toByte())
+        val h2 = hashSourceTileBulk(src, geom, tile, scratch)
+        assertTrue(h1 != h2)
+
+        blitCachedTileBulk(pixels, dst, geom, tile)
+        assertEquals(1.toByte(), dst.get(dstStride + 8))
+        assertEquals(8.toByte(), dst.get(dstStride + 15))
+        assertEquals(9.toByte(), dst.get(dstStride * 2 + 8))
+        assertEquals(16.toByte(), dst.get(dstStride * 2 + 15))
+        assertEquals(0.toByte(), dst.get(dstStride + 7))
+        assertEquals(0.toByte(), dst.get(dstStride + 16))
     }
 }

@@ -113,6 +113,7 @@ internal class LiteRtFrameUpscaler(
         ByteBuffer.allocateDirect(inputFloats.size * FLOAT_BYTES).order(ByteOrder.nativeOrder())
     private val outputByteBuf: ByteBuffer =
         ByteBuffer.allocateDirect(outputFloats.size * FLOAT_BYTES).order(ByteOrder.nativeOrder())
+    private val rowScratch = ByteArray(UpscaleTilePlanner.INPUT_TILE_SIZE * RGBA_BYTES)
     private var initFailed = false
     private var activeAcceleratorName = "none"
     private var cachedGeom: UpscaleFrameGeom? = null
@@ -244,10 +245,10 @@ internal class LiteRtFrameUpscaler(
         tile: TileRange,
     ): Boolean {
         val key = UpscaleTilePlanner.tileKey(tile.tx, tile.ty)
-        val hash = hashSourceTile(src, geom, tile)
+        val hash = hashSourceTileBulk(src, geom, tile, rowScratch)
         val cached = tileCache[key]
         if (cached != null && cached.hash == hash && cached.rgba.size == tile.dstW * tile.dstH * RGBA_BYTES) {
-            blitCachedTile(cached.rgba, dst, geom, tile)
+            blitCachedTileBulk(cached.rgba, dst, geom, tile)
             return true
         }
         return try {
@@ -260,7 +261,7 @@ internal class LiteRtFrameUpscaler(
             outputByteBuf.asFloatBuffer().get(outputFloats)
             val tileRgba = resampleOutputTile(outputFloats, src, geom, tile)
             tileCache[key] = CachedTile(hash, tileRgba)
-            blitCachedTile(tileRgba, dst, geom, tile)
+            blitCachedTileBulk(tileRgba, dst, geom, tile)
             true
         } catch (err: Throwable) {
             Log.w(TAG, "LiteRT upscale tile failed; falling back to CAS: ${err.message}")
@@ -272,16 +273,19 @@ internal class LiteRtFrameUpscaler(
         val tileSize = UpscaleTilePlanner.INPUT_TILE_SIZE
         val maxY = (tile.srcH - 1).coerceAtLeast(0)
         val maxX = (tile.srcW - 1).coerceAtLeast(0)
+        val rowBytes = tile.srcW * RGBA_BYTES
+        val srcView = src.duplicate()
         var outIdx = 0
         for (y in 0 until tileSize) {
             val sy = tile.srcY0 + y.coerceAtMost(maxY)
-            val rowOff = sy * geom.srcStrideBytes
+            val rowOff = sy * geom.srcStrideBytes + tile.srcX0 * RGBA_BYTES
+            srcView.position(rowOff)
+            srcView.get(rowScratch, 0, rowBytes)
             for (x in 0 until tileSize) {
-                val sx = tile.srcX0 + x.coerceAtMost(maxX)
-                val p = rowOff + sx * RGBA_BYTES
-                inputFloats[outIdx] = (src.get(p).toInt() and INT_BYTE_MASK) * INV_255
-                inputFloats[outIdx + 1] = (src.get(p + 1).toInt() and INT_BYTE_MASK) * INV_255
-                inputFloats[outIdx + 2] = (src.get(p + 2).toInt() and INT_BYTE_MASK) * INV_255
+                val p = x.coerceAtMost(maxX) * RGBA_BYTES
+                inputFloats[outIdx] = (rowScratch[p].toInt() and INT_BYTE_MASK) * INV_255
+                inputFloats[outIdx + 1] = (rowScratch[p + 1].toInt() and INT_BYTE_MASK) * INV_255
+                inputFloats[outIdx + 2] = (rowScratch[p + 2].toInt() and INT_BYTE_MASK) * INV_255
                 outIdx += RGB_CHANNELS
             }
         }
@@ -346,13 +350,21 @@ private fun loadModelAsset(context: Context, assetPath: String): ByteBuffer {
     return buffer
 }
 
-private fun hashSourceTile(src: ByteBuffer, geom: UpscaleFrameGeom, tile: TileRange): Long {
+internal fun hashSourceTileBulk(
+    src: ByteBuffer,
+    geom: UpscaleFrameGeom,
+    tile: TileRange,
+    rowScratch: ByteArray,
+): Long {
     var hash = FNV_OFFSET_BASIS
     val rowBytes = tile.srcW * TILE_RGBA_BYTES
+    val srcView = src.duplicate()
     for (y in 0 until tile.srcH) {
         val rowOff = (tile.srcY0 + y) * geom.srcStrideBytes + tile.srcX0 * TILE_RGBA_BYTES
+        srcView.position(rowOff)
+        srcView.get(rowScratch, 0, rowBytes)
         for (x in 0 until rowBytes) {
-            hash = (hash xor (src.get(rowOff + x).toLong() and TILE_BYTE_MASK)) * FNV_PRIME
+            hash = (hash xor (rowScratch[x].toLong() and TILE_BYTE_MASK)) * FNV_PRIME
         }
     }
     return hash
@@ -366,19 +378,18 @@ private fun validateBuffers(src: ByteBuffer, dst: ByteBuffer, geom: UpscaleFrame
         dst.capacity().toLong() >= dstNeeded
 }
 
-private fun blitCachedTile(
+internal fun blitCachedTileBulk(
     rgba: ByteArray,
     dst: ByteBuffer,
     geom: UpscaleFrameGeom,
     tile: TileRange,
 ) {
     val rowBytes = tile.dstW * TILE_RGBA_BYTES
+    val dstView = dst.duplicate()
     for (dy in 0 until tile.dstH) {
         val dstOff = (tile.dstY0 + dy) * geom.dstStrideBytes + tile.dstX0 * TILE_RGBA_BYTES
-        val srcOff = dy * rowBytes
-        for (i in 0 until rowBytes) {
-            dst.put(dstOff + i, rgba[srcOff + i])
-        }
+        dstView.position(dstOff)
+        dstView.put(rgba, dy * rowBytes, rowBytes)
     }
 }
 
