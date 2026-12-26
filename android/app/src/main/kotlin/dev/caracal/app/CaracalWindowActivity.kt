@@ -20,6 +20,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import dev.caracal.protocol.CaracalHostNative
+import java.util.concurrent.ConcurrentHashMap
 
 class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
     private var windowToken: Long = 0L
@@ -36,6 +37,9 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
         val height = intent.getIntExtra(EXTRA_WINDOW_HEIGHT, DEFAULT_HEIGHT)
         val title = intent.getStringExtra(EXTRA_WINDOW_TITLE)?.takeIf { it.isNotBlank() } ?: "Caracal Window"
         windowTitle = title
+        if (windowToken != 0L) {
+            trackedTitles[windowToken] = title
+        }
 
         setTaskDescription(
             ActivityManager.TaskDescription.Builder().setLabel(title).build(),
@@ -123,6 +127,9 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         lastSurfaceSize = width to height
+        if (windowToken != 0L) {
+            trackedSurfaces[windowToken] = width to height
+        }
         val scale = DisplayScalePolicy.computeScaleFactor(resources.displayMetrics.density)
         val logicalW = DisplayScalePolicy.logicalDimension(width, scale)
         val logicalH = DisplayScalePolicy.logicalDimension(height, scale)
@@ -183,10 +190,14 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
 
         @Volatile internal var lastResumedTitle: String? = null
         @Volatile internal var lastSurfaceSize: Pair<Int, Int>? = null
+        internal val trackedTitles = ConcurrentHashMap<Long, String>()
+        internal val trackedSurfaces = ConcurrentHashMap<Long, Pair<Int, Int>>()
 
         internal fun resetTrackedState() {
             lastResumedTitle = null
             lastSurfaceSize = null
+            trackedTitles.clear()
+            trackedSurfaces.clear()
         }
 
         fun androidKeyToEvdev(keyCode: Int): Int = InputEventMapper.androidKeyToEvdev(keyCode)
