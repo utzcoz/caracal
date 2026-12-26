@@ -254,8 +254,8 @@ mod tests {
             dh,
             (dw * 4) as usize,
         );
-        for px in dst.chunks_exact(4) {
-            assert_eq!(px, [42, 120, 200, 255]);
+        for px in dst.as_chunks::<4>().0 {
+            assert_eq!(*px, [42, 120, 200, 255]);
         }
     }
 
