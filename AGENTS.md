@@ -31,8 +31,8 @@ Caracal is a clean-room, open-source Linux desktop runtime that runs GPU-acceler
 
 ### Native Code (Rust)
 - Keep `crates/` **100% pure Rust** — do not add C/C++ source files or headers.
-- Every change must pass `cargo fmt --all -- --check` and all three CI `cargo clippy ... -D warnings` commands (see below).
-- Target latest stable Rust/Clippy (CI uses `dtolnay/rust-toolchain@stable`), including `suspicious_runtime_symbol_definitions`, `clippy::needless_range_loop`, and `clippy::collapsible_match`.
+- Every change must pass `cargo +<latest> fmt --all -- --check` and all three CI `cargo +<latest> clippy ... -D warnings` commands (see below).
+- Target latest stable Rust/Clippy (CI uses `dtolnay/rust-toolchain@stable`), including `suspicious_runtime_symbol_definitions`, `clippy::needless_range_loop`, `clippy::collapsible_match`, `clippy::manual_is_multiple_of`, and `clippy::chunks_exact_to_as_chunks`. Check `rustup toolchain list` and pass `+<latest>` (e.g., `cargo +1.99.1 ...`) or run `rustup update stable` when the default `rustc` lags CI.
 
 ### Android Code (Kotlin)
 - Place Kotlin sources under `src/main/kotlin`, `src/test/kotlin`, and `src/androidTest/kotlin` (never `src/main/java`).
@@ -54,6 +54,14 @@ Caracal is a clean-room, open-source Linux desktop runtime that runs GPU-acceler
 - Keep every commit message line at most **100 characters** (lines containing links are exempt); validated by `./scripts/check-commit-msg.sh` and CI.
 - Separate the commit subject line from the body with a single blank line, and do not add extra unnecessary empty lines inside the commit body (use one compact paragraph or tight bullet list, e.g., via `git commit -F -` instead of multiple `-m` flags).
 - Keep `android/app/src/main/jniLibs/` and `build/` untracked/gitignored (rebuild via `./scripts/build-native.sh`).
+
+## Pre-Commit CI Gate (Mandatory)
+
+Before making or pushing commits, run the matching local checks from `.github/workflows/ci.yml`:
+
+1. **`commit-message-check`:** Validate every commit with `./scripts/check-commit-msg.sh --commit HEAD` (and `--range origin/main..HEAD` before finishing).
+2. **`rust-host-and-tests` (any Rust, catalog, or prebuilt change):** Using the latest installed stable toolchain (`+<latest>`, e.g. `+1.99.1`), run `cargo +<latest> fmt --all -- --check`, all three `cargo +<latest> clippy ... -D warnings` commands, all six `cargo +<latest> test -p ...` crates, `./scripts/build-native.sh --host`, `./build/host/caracal-fuzz-proto --seconds 15`, `LD_PRELOAD=./build/host/libcaracal_shim.so ./build/host/test_shim`, `./build/host/test_compositor_host`, `./build/host/test_gpu_host`, `bash -n prebuilts/*.sh`, `LD_PRELOAD=./build/host/libcaracal_shim.so ./build/host/test_v4l2_bridge`, and `./catalog/verify-catalog.sh`.
+3. **`android-build` (any Android, native, or catalog change):** Run `./scripts/build-native.sh --android`, `./catalog/verify-catalog.sh`, and in `android/` run `gradle spotlessCheck detekt :core-protocol:testDebugUnitTest :backend-tracebox:testDebugUnitTest :bridge-template:testDebugUnitTest :backend-shizuku:testDebugUnitTest :backend-avf:testDebugUnitTest :backend-root:testDebugUnitTest :app:testPlayDebugUnitTest :app:assemblePlayDebug :app:assembleFossDebug --no-daemon`.
 
 ## Build, Lint & Test Commands
 
@@ -107,4 +115,4 @@ Device rules:
 - **Robolectric Android tests (`:app`):** `:app` enables `unitTests.isIncludeAndroidResources = true` and uses Robolectric `4.18.1` with `@Config(sdk = [35])` for Compose UI (`CaracalScreensTest`) and Android logic tests (`CaracalLogicTest`).
 - **Wireless ADB instrumentation:** `connectedAndroidTest` can drop split installs over Wi-Fi ADB; `scripts/test-device.sh` installs APKs with `adb install --no-streaming` and runs `am instrument`.
 - **Android 17 `linker64` SELinux noise:** Benign `avc: denied { search }` logs occur for `tcontext=u:object_r:shell_test_data_file:s0` under `/data/local/tests/*`; device scripts filter only that exact context.
-- **Local vs. CI Rust versions:** CI uses `dtolnay/rust-toolchain@stable`, which may be newer than the local host `rustc`. Re-check under the latest stable toolchain/Clippy when touching low-level or `unsafe` Rust code.
+- **Local vs. CI Rust versions:** CI uses `dtolnay/rust-toolchain@stable`, which may be newer than the default local `rustc` (e.g., `1.90.0` vs `1.99.1`). Always check `rustup toolchain list` and run `cargo +<latest>` against the newest installed stable toolchain (e.g., `+1.99.1`) before committing any Rust change.
