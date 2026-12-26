@@ -196,7 +196,7 @@ def refresh_app_network_window():
 
 stop_keepalive = threading.Event()
 def keepalive_loop():
-    while not stop_keepalive.wait(45):
+    while not stop_keepalive.wait(15):
         try:
             refresh_app_network_window()
         except Exception:
@@ -343,6 +343,11 @@ if adb_proxy:
     print(f"ADB reverse proxy active on 127.0.0.1:{PROXY_PORT}")
 
 try:
+    # Recover from any interrupted dpkg state left by an earlier aborted run.
+    rc_rec, _ = run_guest("dpkg --audit >/dev/null 2>&1 || dpkg --configure -a", timeout=180)
+    if rc_rec != 0:
+        print("warn: dpkg pre-flight recovery exited non-zero; continuing", file=sys.stderr)
+
     if not skip_update:
         print("Updating APT package lists inside rootfs...")
         rc, out = run_guest(f"apt-get update {apt_proxy_args}-o Acquire::Retries=3", timeout=300)
