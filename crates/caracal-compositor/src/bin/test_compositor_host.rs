@@ -862,6 +862,13 @@ fn main() {
                             "HOST_WINDOW_CREATE token={win_token} {win_w}x{win_h} title=\"{title}\""
                         );
                         let _ = io::stdout().flush();
+                    } else if hdr.msg_type == CTRL_WINDOW_RESIZE {
+                        if let Some(wr) = from_bytes_copy::<CtrlWindowResize>(
+                            &ctrl_buf[off + size_of::<MsgHdr>()..],
+                        ) {
+                            win_w = wr.width;
+                            win_h = wr.height;
+                        }
                     }
                     off += total;
                 }
@@ -951,7 +958,13 @@ fn main() {
                             }
                         }
                     } else if n == 0 {
-                        fail("present.sock closed unexpectedly");
+                        if !sent_resize_and_input {
+                            fail("present.sock closed unexpectedly");
+                        }
+                        unsafe { libc::close(present_conn) };
+                        present_conn = -1;
+                        got_present_pair = false;
+                        hello_len = 0;
                     }
                 }
             }
@@ -971,6 +984,12 @@ fn main() {
             let tr_off = trailer_offset(stride, win_h);
             let total = tr_off + PRESENT_TRAILER_BYTES as usize;
 
+            if !present_map.is_null() && present_map_size > 0 {
+                unsafe { libc::munmap(present_map.cast(), present_map_size) };
+            }
+            if present_memfd >= 0 {
+                unsafe { libc::close(present_memfd) };
+            }
             let name = c"caracal-test-present";
             present_memfd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
             if present_memfd < 0

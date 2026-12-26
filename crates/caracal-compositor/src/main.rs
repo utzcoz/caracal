@@ -343,6 +343,10 @@ struct WindowState {
 
     width: u32,
     height: u32,
+    buffer_scale: i32,
+    pending_geom: Option<(i32, i32, i32, i32)>,
+    geom: Option<(i32, i32, i32, i32)>,
+    resize_retries: u8,
 
     // Present plane (single-MEMFD or 3-slot swapchain)
     present_fd: RawFd,
@@ -386,6 +390,10 @@ impl WindowState {
             destroyed_sent: false,
             width: 0,
             height: 0,
+            buffer_scale: 1,
+            pending_geom: None,
+            geom: None,
+            resize_retries: 0,
             present_fd: -1,
             meta_buf: [0u8; size_of::<PresentMeta>()],
             meta_got: 0,
@@ -609,6 +617,41 @@ impl Drop for WindowState {
     }
 }
 
+fn encode_toplevel_states(w: i32, h: i32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8);
+    if w > 0 && h > 0 {
+        out.extend_from_slice(&(xdg_toplevel::State::Maximized as u32).to_le_bytes());
+    }
+    out.extend_from_slice(&(xdg_toplevel::State::Activated as u32).to_le_bytes());
+    out
+}
+
+fn compute_crop_rect(
+    buf_w: u32,
+    buf_h: u32,
+    geom: Option<(i32, i32, i32, i32)>,
+    scale: i32,
+) -> (u32, u32, u32, u32) {
+    let Some((gx, gy, gw, gh)) = geom else {
+        return (0, 0, buf_w, buf_h);
+    };
+    if gw <= 0 || gh <= 0 || buf_w == 0 || buf_h == 0 {
+        return (0, 0, buf_w, buf_h);
+    }
+    let s = scale.max(1) as i64;
+    let cx = ((gx as i64) * s).clamp(0, buf_w as i64) as u32;
+    let cy = ((gy as i64) * s).clamp(0, buf_h as i64) as u32;
+    let max_w = buf_w.saturating_sub(cx);
+    let max_h = buf_h.saturating_sub(cy);
+    let cw = ((gw as i64) * s).clamp(0, max_w as i64) as u32;
+    let ch = ((gh as i64) * s).clamp(0, max_h as i64) as u32;
+    if cw == 0 || ch == 0 {
+        (0, 0, buf_w, buf_h)
+    } else {
+        (cx, cy, cw, ch)
+    }
+}
+
 fn send_output_metrics(out: &wl_output::WlOutput, m: &CtrlDisplayMetrics, include_identity: bool) {
     let w = m.width.max(1) as i32;
     let h = m.height.max(1) as i32;
@@ -825,6 +868,17 @@ impl CompState {
         }
     }
 
+    fn send_window_resize(&self, token: u64, w: u32, h: u32) {
+        let msg = CtrlWindowResize {
+            window_token: token,
+            width: w,
+            height: h,
+            scale_fixed16: 0,
+            reserved: 0,
+        };
+        self.send_ctrl_msg(CTRL_WINDOW_RESIZE, as_bytes(&msg));
+    }
+
     fn send_window_destroy(&mut self, win_id: u64) {
         let token = match self.windows.get_mut(&win_id) {
             Some(win) if win.created && !win.destroyed_sent => {
@@ -874,7 +928,7 @@ impl CompState {
         let (Some(tl), Some(xs)) = (win.xdg_toplevel.as_ref(), win.xdg_surface.as_ref()) else {
             return;
         };
-        tl.configure(w, h, Vec::new());
+        tl.configure(w, h, encode_toplevel_states(w, h));
         xs.configure(serial);
         win.initial_configure_sent = true;
     }
@@ -1057,6 +1111,7 @@ impl CompState {
         let now_ms = self.now_msec();
         let want_fallback = self.use_swapchain;
         let mut trigger_fallback = false;
+        let mut trigger_resize_retry: Option<(u64, u32, u32)> = None;
         let mut close_only = false;
 
         {
@@ -1166,7 +1221,19 @@ impl CompState {
                                     return;
                                 };
                                 let is_swapchain = (meta.format & PRESENT_FMT_SWAPCHAIN) != 0;
-                                if is_swapchain {
+                                if win.width > 0
+                                    && win.height > 0
+                                    && (meta.width != win.width || meta.height != win.height)
+                                    && win.resize_retries < 3
+                                {
+                                    for extra in win.pending_fds.drain(..) {
+                                        if extra >= 0 {
+                                            unsafe { libc::close(extra) };
+                                        }
+                                    }
+                                    win.resize_retries += 1;
+                                    trigger_resize_retry = Some((win.token, win.width, win.height));
+                                } else if is_swapchain {
                                     let fd_count = win.pending_fds.len() as u32;
                                     if validate_present_meta(&meta, fd_count).is_err() {
                                         eprintln!(
@@ -1293,7 +1360,13 @@ impl CompState {
             }
         }
 
-        if trigger_fallback {
+        if let Some((token, rw, rh)) = trigger_resize_retry {
+            if let Some(win) = self.windows.get_mut(&win_id) {
+                win.close_present();
+            }
+            self.send_window_resize(token, rw, rh);
+            self.start_present_handshake(win_id, token);
+        } else if trigger_fallback {
             self.fallback_to_single_memfd(win_id);
         } else if close_only {
             if let Some(win) = self.windows.get_mut(&win_id) {
@@ -1521,11 +1594,10 @@ impl CompState {
         let Some(win_id) = win_id else {
             return;
         };
-        let Some((cid, surf)) = self
-            .windows
-            .get(&win_id)
-            .map(|w| (w.client_id.clone(), w.surface.clone()))
-        else {
+        let Some((cid, surf, geom_off)) = self.windows.get(&win_id).map(|w| {
+            let off = w.geom.map(|(gx, gy, _, _)| (gx, gy)).unwrap_or((0, 0));
+            (w.client_id.clone(), w.surface.clone(), off)
+        }) else {
             return;
         };
 
@@ -1571,26 +1643,23 @@ impl CompState {
                 }
             }
             INPUT_PTR_MOTION => {
-                self.ptr_x = msg.value_x;
-                self.ptr_y = msg.value_y;
+                let px = msg.value_x + geom_off.0;
+                let py = msg.value_y + geom_off.1;
+                self.ptr_x = px;
+                self.ptr_y = py;
                 if !self.ptr_entered {
                     let enter_serial = self.next_serial();
                     for ptr in &self.pointers {
                         if ptr.client_id == cid {
-                            ptr.resource.enter(
-                                enter_serial,
-                                &surf,
-                                msg.value_x as f64,
-                                msg.value_y as f64,
-                            );
+                            ptr.resource
+                                .enter(enter_serial, &surf, px as f64, py as f64);
                             self.ptr_entered = true;
                         }
                     }
                 }
                 for ptr in &self.pointers {
                     if ptr.client_id == cid {
-                        ptr.resource
-                            .motion(tms, msg.value_x as f64, msg.value_y as f64);
+                        ptr.resource.motion(tms, px as f64, py as f64);
                         if ptr.resource.version() >= 5 {
                             ptr.resource.frame();
                         }
@@ -1860,6 +1929,13 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                     win.pending_buffer = Some(buffer);
                 }
             }
+            wl_surface::Request::SetBufferScale { scale } => {
+                if scale >= 1 {
+                    if let Some(win) = state.windows.get_mut(&win_id) {
+                        win.buffer_scale = scale;
+                    }
+                }
+            }
             wl_surface::Request::Frame { callback } => {
                 let cb = data_init.init(callback, ());
                 if let Some(win) = state.windows.get_mut(&win_id) {
@@ -1916,35 +1992,71 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
 
                 let w = shm_data.width;
                 let h = shm_data.height;
+                let (cx, cy, eff_w, eff_h) = {
+                    let Some(win) = state.windows.get_mut(&win_id) else {
+                        buffer.release();
+                        return;
+                    };
+                    if let Some(g) = win.pending_geom.take() {
+                        win.geom = Some(g);
+                    }
+                    compute_crop_rect(w, h, win.geom, win.buffer_scale)
+                };
                 let need_create = state
                     .windows
                     .get(&win_id)
                     .is_some_and(|win| !win.created && win.xdg_toplevel.is_some());
                 if need_create {
-                    state.send_window_create(win_id, w, h);
+                    state.send_window_create(win_id, eff_w, eff_h);
                 }
 
                 let mut should_set_focus = false;
+                let mut resize_req: Option<(u64, u32, u32)> = None;
                 if let Some(win) = state.windows.get_mut(&win_id) {
                     let pool_guard = shm_data.pool.lock().unwrap();
-                    let min_end = shm_data
+                    let src_off = shm_data
                         .offset
-                        .saturating_add(shm_data.stride.saturating_mul(h as usize - 1))
-                        .saturating_add((w as usize) * 4);
+                        .saturating_add((cy as usize).saturating_mul(shm_data.stride))
+                        .saturating_add((cx as usize).saturating_mul(4));
+                    let min_end = src_off
+                        .saturating_add(shm_data.stride.saturating_mul(eff_h as usize - 1))
+                        .saturating_add((eff_w as usize) * 4);
                     if min_end <= pool_guard.len {
                         let src_slice = unsafe {
                             std::slice::from_raw_parts(
-                                pool_guard.map.add(shm_data.offset),
-                                pool_guard.len - shm_data.offset,
+                                pool_guard.map.add(src_off),
+                                pool_guard.len - src_off,
                             )
                         };
-                        if win.present_ready
+                        let need_resize = win.created
+                            && (win.present_ready || win.present_fd >= 0)
+                            && (eff_w != win.width
+                                || eff_h != win.height
+                                || (win.present_ready
+                                    && (eff_w != win.meta.width || eff_h != win.meta.height)));
+                        if need_resize {
+                            win.width = eff_w;
+                            win.height = eff_h;
+                            win.resize_retries = 0;
+                            win.stage_bgra_frame(
+                                src_slice,
+                                shm_data.stride,
+                                eff_w,
+                                eff_h,
+                                shm_data.force_opaque,
+                            );
+                            let token = win.token;
+                            win.close_present();
+                            resize_req = Some((token, eff_w, eff_h));
+                            buffer.release();
+                            win.fire_active_callbacks(now_ms);
+                        } else if win.present_ready
                             && !win.swapchain_mode
                             && !win.present_map.is_null()
                             && !win.trailer.is_null()
                         {
-                            let copy_w = w.min(win.meta.width);
-                            let copy_h = h.min(win.meta.height);
+                            let copy_w = eff_w.min(win.meta.width);
+                            let copy_h = eff_h.min(win.meta.height);
                             let dst_stride = win.meta.stride_bytes as usize;
                             let dst_len = dst_stride * (win.meta.height as usize);
                             unsafe {
@@ -1983,8 +2095,8 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                             win.fire_active_callbacks(now_ms);
                         } else if win.present_ready && win.swapchain_mode {
                             if let Some(slot) = win.acquire_free_swap_slot() {
-                                let copy_w = w.min(win.meta.width);
-                                let copy_h = h.min(win.meta.height);
+                                let copy_w = eff_w.min(win.meta.width);
+                                let copy_h = eff_h.min(win.meta.height);
                                 let dst_stride = win.meta.stride_bytes as usize;
                                 let dst_len = win.swap_slots[slot].size;
                                 let dst_ptr = win.swap_slots[slot].map;
@@ -2006,8 +2118,8 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                                 win.stage_bgra_frame(
                                     src_slice,
                                     shm_data.stride,
-                                    w,
-                                    h,
+                                    eff_w,
+                                    eff_h,
                                     shm_data.force_opaque,
                                 );
                             }
@@ -2017,8 +2129,8 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                             win.stage_bgra_frame(
                                 src_slice,
                                 shm_data.stride,
-                                w,
-                                h,
+                                eff_w,
+                                eff_h,
                                 shm_data.force_opaque,
                             );
                             buffer.release();
@@ -2032,8 +2144,13 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                         win.fire_active_callbacks(now_ms);
                     }
                     drop(pool_guard);
-                    win.width = w;
-                    win.height = h;
+                    win.width = eff_w;
+                    win.height = eff_h;
+                }
+
+                if let Some((token, rw, rh)) = resize_req {
+                    state.send_window_resize(token, rw, rh);
+                    state.start_present_handshake(win_id, token);
                 }
 
                 if should_set_focus && state.focused_win.is_none() {
@@ -2238,11 +2355,31 @@ impl Dispatch<xdg_surface::XdgSurface, u64> for CompState {
         _dh: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
-        if let xdg_surface::Request::GetToplevel { id } = request {
-            let tl = data_init.init(id, win_id);
-            if let Some(win) = state.windows.get_mut(&win_id) {
-                win.xdg_toplevel = Some(tl);
+        match request {
+            xdg_surface::Request::GetToplevel { id } => {
+                let tl = data_init.init(id, win_id);
+                if let Some(win) = state.windows.get_mut(&win_id) {
+                    win.xdg_toplevel = Some(tl);
+                    let cid = win.client_id.clone();
+                    let surf = win.surface.clone();
+                    for out in &state.outputs {
+                        if state.dh.get_client(out.id()).is_ok_and(|c| c.id() == cid) {
+                            surf.enter(out);
+                        }
+                    }
+                }
             }
+            xdg_surface::Request::SetWindowGeometry {
+                x,
+                y,
+                width,
+                height,
+            } if width > 0 && height > 0 => {
+                if let Some(win) = state.windows.get_mut(&win_id) {
+                    win.pending_geom = Some((x, y, width, height));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -2456,6 +2593,12 @@ impl GlobalDispatch<wl_output::WlOutput, ()> for CompState {
     ) {
         let out = data_init.init(resource, ());
         send_output_metrics(&out, &state.display_metrics, true);
+        let cid = _client.id();
+        for win in state.windows.values() {
+            if win.client_id == cid && win.xdg_toplevel.is_some() {
+                win.surface.enter(&out);
+            }
+        }
         state.outputs.push(out);
     }
 }
@@ -2823,5 +2966,56 @@ fn main() {
     unsafe {
         libc::close(sig_pipe[0]);
         libc::close(sig_pipe[1]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toplevel_states_encode_maximized_and_activated() {
+        let initial = encode_toplevel_states(0, 0);
+        assert_eq!(initial.len(), 4);
+        assert_eq!(
+            u32::from_le_bytes(initial[0..4].try_into().unwrap()),
+            xdg_toplevel::State::Activated as u32
+        );
+
+        let sized = encode_toplevel_states(1134, 414);
+        assert_eq!(sized.len(), 8);
+        assert_eq!(
+            u32::from_le_bytes(sized[0..4].try_into().unwrap()),
+            xdg_toplevel::State::Maximized as u32
+        );
+        assert_eq!(
+            u32::from_le_bytes(sized[4..8].try_into().unwrap()),
+            xdg_toplevel::State::Activated as u32
+        );
+    }
+
+    #[test]
+    fn crop_rect_handles_none_scale_and_clamping() {
+        assert_eq!(compute_crop_rect(800, 600, None, 1), (0, 0, 800, 600));
+        assert_eq!(
+            compute_crop_rect(1000, 800, Some((26, 23, 948, 750)), 1),
+            (26, 23, 948, 750)
+        );
+        assert_eq!(
+            compute_crop_rect(1600, 1200, Some((10, 20, 780, 560)), 2),
+            (20, 40, 1560, 1120)
+        );
+        assert_eq!(
+            compute_crop_rect(500, 400, Some((400, 300, 300, 250)), 1),
+            (400, 300, 100, 100)
+        );
+        assert_eq!(
+            compute_crop_rect(500, 400, Some((600, 500, 100, 100)), 1),
+            (0, 0, 500, 400)
+        );
+        assert_eq!(
+            compute_crop_rect(500, 400, Some((0, 0, 0, 100)), 1),
+            (0, 0, 500, 400)
+        );
     }
 }
