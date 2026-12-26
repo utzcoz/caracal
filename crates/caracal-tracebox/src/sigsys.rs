@@ -17,6 +17,7 @@ pub enum Pend {
     LinkFallback,
     ChownFallback,
     StatNlink,
+    BindAlias,
 }
 
 pub struct ProcState {
@@ -55,6 +56,11 @@ pub struct ProcState {
     pub stat_buf_addr: u64,
     pub stat_is_statx: bool,
     pub stat_nlink: u32,
+
+    // For aliasing AF_UNIX bind paths that exceed sockaddr_un.sun_path.
+    pub bind_alias_link_host: Vec<u8>,
+    pub bind_alias_target_guest: Vec<u8>,
+    pub bind_alias_sock_host: Vec<u8>,
 }
 
 impl ProcState {
@@ -84,6 +90,9 @@ impl ProcState {
             stat_buf_addr: 0,
             stat_is_statx: false,
             stat_nlink: 0,
+            bind_alias_link_host: Vec::new(),
+            bind_alias_target_guest: Vec::new(),
+            bind_alias_sock_host: Vec::new(),
         }
     }
 

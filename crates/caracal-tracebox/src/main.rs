@@ -695,6 +695,103 @@ fn rewrite_guest_path_arg(
     Ok((Some(orig_ptr), Some(host_path)))
 }
 
+fn fnv1a_64_bytes(seed: u64, bytes: &[u8]) -> u64 {
+    let mut hash = seed;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn unix_sock_alias_paths(rootfs: &[u8], host_sock: &[u8]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let h1 = fnv1a_64_bytes(0xcbf2_9ce4_8422_2325, host_sock);
+    let h2 = fnv1a_64_bytes(fnv1a_64_bytes(0x8422_2325_cbf2_9ce4, &[0x01]), host_sock);
+    let tag = format!("{h1:016x}{:08x}", h2 & 0xffff_ffff);
+    let trimmed = if rootfs.len() > 1 && rootfs.last() == Some(&b'/') {
+        &rootfs[..rootfs.len() - 1]
+    } else {
+        rootfs
+    };
+    let base = if trimmed == b"/" { &[][..] } else { trimmed };
+    let mut alias_dir_host = Vec::with_capacity(base.len() + 3);
+    alias_dir_host.extend_from_slice(base);
+    alias_dir_host.extend_from_slice(b"/.s");
+
+    let mut alias_host = Vec::with_capacity(alias_dir_host.len() + 1 + tag.len());
+    alias_host.extend_from_slice(&alias_dir_host);
+    alias_host.push(b'/');
+    alias_host.extend_from_slice(tag.as_bytes());
+
+    let mut alias_guest = Vec::with_capacity(4 + tag.len());
+    alias_guest.extend_from_slice(b"/.s/");
+    alias_guest.extend_from_slice(tag.as_bytes());
+
+    (alias_dir_host, alias_host, alias_guest)
+}
+
+fn prepare_long_unix_bind(
+    rootfs: &[u8],
+    host_sock: &[u8],
+    sun_path_len: usize,
+) -> Result<(Vec<u8>, Vec<u8>), i32> {
+    let parent = match host_sock.iter().rposition(|&b| b == b'/') {
+        Some(0) => b"/".as_slice(),
+        Some(pos) => &host_sock[..pos],
+        None => return Err(-libc::EINVAL),
+    };
+    let parent_c = CString::new(parent).map_err(|_| -libc::EINVAL)?;
+    let mut parent_st = unsafe { std::mem::zeroed::<libc::stat>() };
+    if unsafe { libc::stat(parent_c.as_ptr(), &mut parent_st) } != 0 {
+        return Err(-mem_io::errno());
+    }
+    if (parent_st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+        return Err(-libc::ENOTDIR);
+    }
+
+    let host_c = CString::new(host_sock).map_err(|_| -libc::EINVAL)?;
+    let mut existing_st = unsafe { std::mem::zeroed::<libc::stat>() };
+    if unsafe { libc::lstat(host_c.as_ptr(), &mut existing_st) } == 0 {
+        return Err(-libc::EADDRINUSE);
+    }
+    let lerr = mem_io::errno();
+    if lerr != libc::ENOENT {
+        return Err(-lerr);
+    }
+
+    let (alias_dir_host, alias_host, alias_guest) = unix_sock_alias_paths(rootfs, host_sock);
+    if alias_host.len() >= sun_path_len {
+        return Err(-libc::ENAMETOOLONG);
+    }
+    let alias_dir_c = CString::new(alias_dir_host).map_err(|_| -libc::EINVAL)?;
+    if unsafe { libc::mkdir(alias_dir_c.as_ptr(), 0o777) } != 0 {
+        let merr = mem_io::errno();
+        if merr != libc::EEXIST {
+            return Err(-merr);
+        }
+    }
+    let alias_host_c = CString::new(alias_host.as_slice()).map_err(|_| -libc::EINVAL)?;
+    if unsafe { libc::unlink(alias_host_c.as_ptr()) } != 0 {
+        let uerr = mem_io::errno();
+        if uerr != libc::ENOENT {
+            return Err(-uerr);
+        }
+    }
+    Ok((alias_host, alias_guest))
+}
+
+fn resolve_long_unix_connect_err(host_sock: &[u8]) -> i32 {
+    let Ok(host_c) = CString::new(host_sock) else {
+        return -libc::EINVAL;
+    };
+    let mut st = unsafe { std::mem::zeroed::<libc::stat>() };
+    if unsafe { libc::lstat(host_c.as_ptr(), &mut st) } < 0 {
+        -mem_io::errno()
+    } else {
+        -libc::ECONNREFUSED
+    }
+}
+
 fn handle_emulate_ret(ps: &mut ProcState, cr: &mut CaracalRegs, ret: i64) {
     ps.pend = Pend::EmuRet;
     ps.emu_ret = ret;
@@ -1268,28 +1365,78 @@ fn handle_seccomp_stop_inner(
                     let raw = &sun_in[sun_path_off..sun_path_off + max_bytes];
                     let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
                     let guest_sock = &raw[..end];
-                    if let Ok(host_sock) =
-                        cfg.lock_paths()
-                            .guest_to_host(ps.pid, libc::AT_FDCWD, guest_sock, true)
-                    {
-                        if guest_sock != host_sock.as_slice() {
-                            if host_sock.len() >= sun_path_len {
-                                if cfg.verbose {
-                                    eprintln!(
-                                        "caracal-tracebox: unix socket path too long ({}): {}",
-                                        host_sock.len(),
-                                        String::from_utf8_lossy(&host_sock)
-                                    );
-                                }
-                                handle_emulate_ret(ps, &mut cr, -(libc::ENAMETOOLONG as i64));
+                    let is_bind = nr == libc::SYS_bind;
+                    let follow_last = nr == libc::SYS_connect;
+                    let translated = {
+                        let paths = cfg.lock_paths();
+                        paths
+                            .guest_to_host_ex(ps.pid, libc::AT_FDCWD, guest_sock, follow_last)
+                            .ok()
+                            .map(|(hp, ro)| {
+                                let rg = if is_bind && cfg.cred.is_virt_user() {
+                                    Some(paths.host_to_guest(&hp))
+                                } else {
+                                    None
+                                };
+                                (hp, ro, rg, paths.rootfs.clone())
+                            })
+                    };
+                    if let Some((host_sock, is_ro, resolved_guest, rootfs)) = translated {
+                        if is_bind {
+                            if is_ro {
+                                handle_emulate_ret(ps, &mut cr, -(libc::EROFS as i64));
                                 return;
                             }
+                            if let Some(rg) = resolved_guest {
+                                if is_protected_system_path(&rg) {
+                                    handle_emulate_ret(ps, &mut cr, -(libc::EACCES as i64));
+                                    return;
+                                }
+                            }
+                        }
+                        if guest_sock != host_sock.as_slice() {
+                            let (target_sock, bind_alias) = if host_sock.len() >= sun_path_len {
+                                if is_bind {
+                                    match prepare_long_unix_bind(&rootfs, &host_sock, sun_path_len)
+                                    {
+                                        Ok((alias_host, alias_guest)) => {
+                                            (alias_host.clone(), Some((alias_host, alias_guest)))
+                                        }
+                                        Err(e) => {
+                                            if cfg.verbose {
+                                                eprintln!(
+                                                    "caracal-tracebox: unix socket alias failed ({}): {} (err={})",
+                                                    host_sock.len(),
+                                                    String::from_utf8_lossy(&host_sock),
+                                                    -e
+                                                );
+                                            }
+                                            handle_emulate_ret(ps, &mut cr, e as i64);
+                                            return;
+                                        }
+                                    }
+                                } else {
+                                    let err = resolve_long_unix_connect_err(&host_sock);
+                                    if cfg.verbose {
+                                        eprintln!(
+                                            "caracal-tracebox: unix socket connect path too long ({}): {} (err={})",
+                                            host_sock.len(),
+                                            String::from_utf8_lossy(&host_sock),
+                                            -err
+                                        );
+                                    }
+                                    handle_emulate_ret(ps, &mut cr, err as i64);
+                                    return;
+                                }
+                            } else {
+                                (host_sock.clone(), None)
+                            };
                             let mut sun_out = [0u8; size_of::<libc::sockaddr_un>()];
                             let fam_bytes = (libc::AF_UNIX as libc::sa_family_t).to_ne_bytes();
                             sun_out[..fam_bytes.len()].copy_from_slice(&fam_bytes);
-                            sun_out[sun_path_off..sun_path_off + host_sock.len()]
-                                .copy_from_slice(&host_sock);
-                            let new_len = sun_path_off + host_sock.len() + 1;
+                            sun_out[sun_path_off..sun_path_off + target_sock.len()]
+                                .copy_from_slice(&target_sock);
+                            let new_len = sun_path_off + target_sock.len() + 1;
                             if mem_write(ps.pid, scratch, &sun_out[..new_len]).is_ok() {
                                 regs_set_arg(&mut cr, 1, scratch);
                                 regs_set_arg(&mut cr, 2, new_len as u64);
@@ -1298,7 +1445,14 @@ fn handle_seccomp_stop_inner(
                                 ps.restore_arg0_val = addr_ptr;
                                 ps.restore_arg1_idx = Some(2);
                                 ps.restore_arg1_val = addr_len;
-                                ps.pend = Pend::RestoreTwo;
+                                if let Some((alias_host, alias_guest)) = bind_alias {
+                                    ps.bind_alias_link_host = host_sock;
+                                    ps.bind_alias_target_guest = alias_guest;
+                                    ps.bind_alias_sock_host = alias_host;
+                                    ps.pend = Pend::BindAlias;
+                                } else {
+                                    ps.pend = Pend::RestoreTwo;
+                                }
                             }
                         }
                     }
@@ -1848,6 +2002,52 @@ fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
             }
             false
         }
+        Pend::BindAlias => {
+            let mut dirty = false;
+            if let Some(idx) = ps.restore_arg0_idx.take() {
+                if !(cfg!(target_arch = "aarch64") && idx == 0) {
+                    regs_set_arg(&mut cr, idx, ps.restore_arg0_val);
+                    dirty = true;
+                }
+            }
+            if let Some(idx) = ps.restore_arg1_idx.take() {
+                if !(cfg!(target_arch = "aarch64") && idx == 0) {
+                    regs_set_arg(&mut cr, idx, ps.restore_arg1_val);
+                    dirty = true;
+                }
+            }
+            let link_host = std::mem::take(&mut ps.bind_alias_link_host);
+            let target_guest = std::mem::take(&mut ps.bind_alias_target_guest);
+            let sock_host = std::mem::take(&mut ps.bind_alias_sock_host);
+            if regs_get_ret(&cr) == 0 && !link_host.is_empty() {
+                let link_ok = (|| -> Result<(), i32> {
+                    let target_c = CString::new(target_guest).map_err(|_| libc::EINVAL)?;
+                    let link_c = CString::new(link_host).map_err(|_| libc::EINVAL)?;
+                    if unsafe { libc::symlink(target_c.as_ptr(), link_c.as_ptr()) } != 0 {
+                        return Err(mem_io::errno());
+                    }
+                    Ok(())
+                })();
+                if let Err(err) = link_ok {
+                    if let Ok(sock_c) = CString::new(sock_host) {
+                        unsafe {
+                            libc::unlink(sock_c.as_ptr());
+                        }
+                    }
+                    let ret = if err == libc::EEXIST {
+                        -(libc::EADDRINUSE as i64)
+                    } else {
+                        -(err as i64)
+                    };
+                    regs_set_ret(&mut cr, ret);
+                    dirty = true;
+                }
+            }
+            if dirty {
+                let _ = regs_set(ps.pid, &cr);
+            }
+            false
+        }
         Pend::LinkFallback => {
             let mut dirty = false;
             if let Some(idx) = ps.restore_arg0_idx.take() {
@@ -2112,6 +2312,23 @@ fn main() -> ExitCode {
     // Prepare child execve arguments and Landlock paths before fork()
     // so the child avoids heap allocation.
     let rootfs_for_ll = cfg.lock_paths().rootfs.clone();
+    {
+        let trimmed = if rootfs_for_ll.len() > 1 && rootfs_for_ll.last() == Some(&b'/') {
+            &rootfs_for_ll[..rootfs_for_ll.len() - 1]
+        } else {
+            rootfs_for_ll.as_slice()
+        };
+        let mut alias_dir = Vec::with_capacity(trimmed.len() + 3);
+        if trimmed != b"/" {
+            alias_dir.extend_from_slice(trimmed);
+        }
+        alias_dir.extend_from_slice(b"/.s");
+        if let Ok(alias_dir_c) = CString::new(alias_dir) {
+            unsafe {
+                let _ = libc::mkdir(alias_dir_c.as_ptr(), 0o777);
+            }
+        }
+    }
     let loader_dir_for_ll: Vec<u8> = PathBuf::from(std::ffi::OsStr::from_bytes(&cfg.loader_path))
         .parent()
         .map(|p| p.as_os_str().as_bytes().to_vec())
@@ -2905,6 +3122,59 @@ mod tests {
         std::fs::remove_file(&b).unwrap();
         assert_eq!(vl.live_nlink(ab), None);
         assert!(vl.is_empty());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn unix_sock_alias_helpers_and_validation() {
+        let base = std::env::temp_dir().join(format!("caracal-sockalias-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let tmp_dir = base.join("tmp");
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let rootfs = base.as_os_str().as_bytes();
+        let long_sock = tmp_dir.join(
+            "OSL_PIPE_1000_SingleOfficeIPC_885f70dcf33239c69f69681f283dae1f_extra_padding_for_test",
+        );
+        let long_sock_b = long_sock.as_os_str().as_bytes();
+
+        let (dir_host, alias_host, alias_guest) = unix_sock_alias_paths(rootfs, long_sock_b);
+        assert_eq!(dir_host, base.join(".s").as_os_str().as_bytes());
+        assert!(alias_guest.starts_with(b"/.s/"));
+        assert_eq!(alias_guest.len(), 4 + 24);
+        assert!(alias_host.starts_with(&dir_host));
+        assert!(alias_host.ends_with(&alias_guest[4..]));
+
+        let (dir_host2, alias_host2, alias_guest2) = unix_sock_alias_paths(rootfs, long_sock_b);
+        assert_eq!(dir_host, dir_host2);
+        assert_eq!(alias_host, alias_host2);
+        assert_eq!(alias_guest, alias_guest2);
+
+        let missing_parent = base.join("no-such-dir").join("sock");
+        assert_eq!(
+            prepare_long_unix_bind(rootfs, missing_parent.as_os_str().as_bytes(), 108),
+            Err(-libc::ENOENT)
+        );
+        assert_eq!(resolve_long_unix_connect_err(long_sock_b), -libc::ENOENT);
+
+        let dir_path = std::path::Path::new(std::ffi::OsStr::from_bytes(&dir_host));
+        let alias_path = std::path::Path::new(std::ffi::OsStr::from_bytes(&alias_host));
+        std::fs::create_dir_all(dir_path).unwrap();
+        std::fs::write(alias_path, b"stale").unwrap();
+        let (prep_host, prep_guest) = prepare_long_unix_bind(rootfs, long_sock_b, 108).unwrap();
+        assert_eq!(prep_host, alias_host);
+        assert_eq!(prep_guest, alias_guest);
+        assert!(!alias_path.exists());
+
+        std::fs::write(&long_sock, b"exists").unwrap();
+        assert_eq!(
+            prepare_long_unix_bind(rootfs, long_sock_b, 108),
+            Err(-libc::EADDRINUSE)
+        );
+        assert_eq!(
+            resolve_long_unix_connect_err(long_sock_b),
+            -libc::ECONNREFUSED
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }

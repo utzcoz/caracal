@@ -243,6 +243,7 @@ pub fn apply_profile(
                     b"/tmp",
                     b"/var/tmp",
                     b"/dev/shm",
+                    b"/.s",
                 ] {
                     add_rootfs_sub_rule(ruleset_fd, rootfs, sub, rw_all);
                 }
@@ -258,7 +259,7 @@ pub fn apply_profile(
                 for p in host_pseudo {
                     add_path_rule(ruleset_fd, p, ro_exec);
                 }
-                for sub in [b"/tmp".as_slice(), b"/dev/shm"] {
+                for sub in [b"/tmp".as_slice(), b"/dev/shm", b"/.s"] {
                     add_rootfs_sub_rule(ruleset_fd, rootfs, sub, rw_all);
                 }
                 for bind in rw_binds {
