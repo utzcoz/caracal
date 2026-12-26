@@ -137,41 +137,6 @@ flowchart LR
 | **2** | `backend-avf` | Optional Android Virtualization Framework | Linux Terminal `vsock` backend for VM workloads |
 | **3** | `backend-root` | Optional root | Direct `clone` namespace backend on rooted devices |
 
-<details>
-<summary><strong>Repository Layout</strong></summary>
-
-```text
-caracal/
-├── android/         # Kotlin (src/main/kotlin) host app, play/foss flavors, Spotless + Detekt
-│   ├── core-protocol/      # JNI/Kotlin protocol bindings (CaracalProto, host/bridge/PTY JNI)
-│   ├── backend-api/        # RuntimeBackend interface + capability probing
-│   ├── backend-tracebox/   # Tier 0 TraceboxBackend, RootfsProvisioner, SubsystemMigrator, HostDnsResolver
-│   ├── backend-shizuku/    # Tier 1 optional Shizuku / Wireless ADB backend
-│   ├── backend-avf/        # Tier 2 optional AVF Linux Terminal vsock backend
-│   ├── backend-root/       # Tier 3 optional root clone-namespace backend
-│   ├── gpu-host/           # Isolated :gpu CaracalGpuService + JNI bindings
-│   ├── bridge-template/    # Optional foss Bridge APK builder, EC v2 signer, verifier
-│   └── app/                # Compose Adaptive UI, LicensesActivity, App Store, :slot_0..15, DocumentsProvider, .deb installer
-├── crates/          # 100% pure-Rust native workspace (Apache-2.0)
-│   ├── caracal-proto/      # Shared wire protocol, layout asserts, RW-lock, SCM_RIGHTS, fuzzer
-│   ├── caracal-loader/     # #![no_std] static-PIE ELF loader (zero DT_NEEDED, x86_64 + aarch64)
-│   ├── caracal-tracebox/   # ptrace + seccomp-BPF + Landlock + SIGSYS + --anon-exec + CRLB
-│   ├── caracal-shim/       # LD_PRELOAD cdylib (libcaracal_shim.so: SysV IPC + V4L2 camera)
-│   ├── caracal-host/       # Android JNI cdylib (broker, swapchain, ANativeWindow, AAudio, bridges)
-│   ├── caracal-gpu/        # Isolated :gpu CRGS Vulkan/AHardwareBuffer RPC server + probe
-│   └── caracal-compositor/ # Pure-Rust Wayland compositor, quirks, XWayland/IME, clipboard, audio-fwd
-├── catalog/         # Ed25519-signed v2 catalog (102 apps, arm64/x86_64), schema, verify-catalog.sh
-├── prebuilts/       # Reproducible build scripts for Mesa Zink/Venus, guest bins, and rootfs
-├── guest-overlay/   # Debian 13 runtime scripts, PulseAudio config, apt/dpkg/sudo/portal wrappers
-├── scripts/         # build-native.sh, build-guest-arm64.sh, test-local.sh, test-device.sh,
-│                    # run-showcase.sh, test-catalog-pixel.sh, test-pressure-pixel.sh,
-│                    # bench-perf-pixel.sh, check-commit-msg.sh
-└── docs/            # APP_UI_DESIGN.md, LINUX_SUBSYSTEM_UPDATE_AND_USERS.md, ARCHITECTURE.md,
-                     # PROTOCOL.md, SECURITY.md, caracal-icon.svg, media/
-```
-
-</details>
-
 ---
 
 ## Verified Quality & Test Suite
