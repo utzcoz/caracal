@@ -225,7 +225,7 @@ The 64-byte `MEMFD` trailer (`PresentTrailer` / `CRTR`) uses a three-phase bound
 
 ## 7. Security model summary
 
-See [docs/SECURITY.md](SECURITY.md) for the complete threat model, trust boundaries, socket permissions (`0700`/`0600`), `SO_PEERCRED` enforcement, execution confinement (`seccomp-BPF`, Landlock ABI probing, `--anon-exec`, `x86_64` `SIGSYS` rewriting, `BIND_FLAG_READONLY` `-EROFS`), cryptography, privacy controls, and Play Store vs `foss` permission separation.
+See [docs/security.md](security.md) for the complete threat model, trust boundaries, socket permissions (`0700`/`0600`), `SO_PEERCRED` enforcement, execution confinement (`seccomp-BPF`, Landlock ABI probing, `--anon-exec`, `x86_64` `SIGSYS` rewriting, `BIND_FLAG_READONLY` `-EROFS`), cryptography, privacy controls, and Play Store vs `foss` permission separation.
 
 ## 8. Repository layout
 
@@ -254,5 +254,5 @@ caracal/
 ├── prebuilts/                  # Reproducible scripts for Mesa Zink/Venus, compositor/shim, Debian 13 rootfs + patches/
 ├── guest-overlay/              # Debian 13 scripts (apt/dpkg/sudo/notify/open-url/print/secret), PulseAudio, policy-rc.d
 ├── scripts/                    # build-native.sh, build-guest-arm64.sh, test-local.sh, test-device.sh, run-showcase.sh, check-commit-msg.sh
-└── docs/                       # app-ui-prototype.html, LINUX_SUBSYSTEM_UPDATE_AND_USERS.md, ARCHITECTURE.md, PROTOCOL.md, SECURITY.md
+└── docs/                       # app-ui-prototype.html, linux-subsystem-update-and-users.md, architecture.md, protocol.md, security.md
 ```

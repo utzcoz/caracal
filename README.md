@@ -215,10 +215,10 @@ gradle spotlessCheck detekt \
 | Document | Description |
 | :--- | :--- |
 | [Interactive UI Prototype](docs/app-ui-prototype.html) | Standalone HTML visual prototype of Material 3 adaptive screens and themes |
-| [Linux Subsystem Update & User Architecture](docs/LINUX_SUBSYSTEM_UPDATE_AND_USERS.md) | Rootfs packaging, safe migrations, `apt` updates, and `caracal` user design |
-| [Architecture Design](docs/ARCHITECTURE.md) | Runtime architecture, compositor, GPU isolation, and backend tiers |
-| [Wire Protocol Specification (`v1`)](docs/PROTOCOL.md) | Shared binary protocol, `SCM_RIGHTS`, and late-bind (`CRLB`) framing |
-| [Security Architecture & Threat Model](docs/SECURITY.md) | Sandboxing, Landlock profiles, socket permissions, and threat boundaries |
+| [Linux Subsystem Update & User Architecture](docs/linux-subsystem-update-and-users.md) | Rootfs packaging, safe migrations, `apt` updates, and `caracal` user design |
+| [Architecture Design](docs/architecture.md) | Runtime architecture, compositor, GPU isolation, and backend tiers |
+| [Wire Protocol Specification (`v1`)](docs/protocol.md) | Shared binary protocol, `SCM_RIGHTS`, and late-bind (`CRLB`) framing |
+| [Security Architecture & Threat Model](docs/security.md) | Sandboxing, Landlock profiles, socket permissions, and threat boundaries |
 | [Contributor & Agent Guide](AGENTS.md) | Code conventions, pre-commit CI gate, and commit message rules |
 
 ## Non-Goals

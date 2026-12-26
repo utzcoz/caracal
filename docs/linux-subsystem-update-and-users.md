@@ -2,7 +2,7 @@
 
 This document defines how Caracal packages, updates, maintains, and isolates its Debian Linux userspace across Android APK updates, independent `apt` upgrades, major Debian base releases, and non-root desktop user execution under `caracal-tracebox` from Android 14 (`untrusted_app`).
 
-It builds directly on [ARCHITECTURE.md](ARCHITECTURE.md) and [SECURITY.md](SECURITY.md).
+It builds directly on [architecture.md](architecture.md) and [security.md](security.md).
 
 ---
 

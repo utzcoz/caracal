@@ -7,7 +7,7 @@ Guide for contributors and AI agents working on **Caracal**.
 Caracal is a clean-room, open-source Linux desktop runtime that runs GPU-accelerated Debian 13 (`trixie/slim`) apps as native multi-window tasks from Android 14 (`untrusted_app`). No root, custom ROM, bootloader unlock, or OEM SELinux modifications are required.
 
 - License: `Apache-2.0` (`LICENSE`)
-- Key docs: `README.md`, `docs/app-ui-prototype.html`, `docs/LINUX_SUBSYSTEM_UPDATE_AND_USERS.md`, `docs/ARCHITECTURE.md`, `docs/PROTOCOL.md`, `docs/SECURITY.md`
+- Key docs: `README.md`, `docs/app-ui-prototype.html`, `docs/linux-subsystem-update-and-users.md`, `docs/architecture.md`, `docs/protocol.md`, `docs/security.md`
 
 ## Repository Layout
 

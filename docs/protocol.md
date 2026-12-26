@@ -8,7 +8,7 @@ The canonical wire protocol definitions live in [`crates/caracal-proto/src/lib.r
 - **Byte order and alignment:** Fixed-size `#[repr(C)]` little-endian structs (`PROTO_VERSION = 1`) with compile-time `size_of::<T>()` assertions.
 - **Envelope:** Framed control/RPC planes start with `MsgHdr` (16 bytes: `magic: u32`, `version: u16`, `msg_type: u16`, `payload_len: u32`, `flags: u32`) followed by `payload_len` bytes. Hard caps reject oversized frames before allocation.
 - **File descriptors:** Passed strictly via `SCM_RIGHTS` (`recv_with_fds` / `send_with_fds`) with an explicit expected count per message type. Unexpected or excess fds are closed and treated as protocol errors.
-- **Trust boundary:** Host parsers treat guest peers as lower-trust input; all wire planes are exercised by the 18-mode `caracal-fuzz-proto` harness and cross-UID `SO_PEERCRED` regression tests (see [docs/SECURITY.md](SECURITY.md)).
+- **Trust boundary:** Host parsers treat guest peers as lower-trust input; all wire planes are exercised by the 18-mode `caracal-fuzz-proto` harness and cross-UID `SO_PEERCRED` regression tests (see [docs/security.md](security.md)).
 - **Socket partitioning:** `ctrl.sock`, `input.sock`, `present.sock`, and `audio_*.sock` live under `/run/caracal-host/session/` (session processes only); `camera.sock`, `usb.sock`, `portal.sock`, and `gpu.sock` live under `/run/caracal-host/caps/` (bind-mounted selectively into authorized app sandboxes).
 
 ## Planes
