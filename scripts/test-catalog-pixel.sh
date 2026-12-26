@@ -211,7 +211,7 @@ def run_guest(guest_cmd, timeout=1800):
         f'[ -s "$FILES/run/resolv.conf" ] || '
         f'  cp "$FILES/rootfs/etc/resolv.conf" "$FILES/run/resolv.conf" 2>/dev/null || '
         f'  printf "nameserver 8.8.8.8\\n" > "$FILES/run/resolv.conf"; '
-        f'exec env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin '
+        f'exec env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/games:/usr/games '
         f'HOME=/root TERM=xterm-256color LANG=C.UTF-8 DEBIAN_FRONTEND=noninteractive '
         f'APT_LISTCHANGES_FRONTEND=none '
         f'sh -c \'exec "$@"\' _ '
@@ -438,7 +438,8 @@ try:
         bin_check = (
             f"command -v {shlex.quote(bin_name)} >/dev/null 2>&1 || "
             f"[ -x /usr/local/bin/{shlex.quote(bin_name)} ] || "
-            f"[ -x /usr/bin/{shlex.quote(bin_name)} ]"
+            f"[ -x /usr/bin/{shlex.quote(bin_name)} ] || "
+            f"[ -x /usr/games/{shlex.quote(bin_name)} ]"
         )
         if app_id == "kde-plasma-desktop":
             bin_check = "command -v startplasma-wayland >/dev/null 2>&1 || command -v plasmashell >/dev/null 2>&1 || command -v kwin_wayland >/dev/null 2>&1"
