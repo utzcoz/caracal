@@ -13,6 +13,133 @@ The canonical wire protocol definitions live in [`crates/caracal-proto/src/lib.r
 
 ## Planes
 
+### Plane Topology & Socket Partitioning
+
+```mermaid
+flowchart TD
+    subgraph Host["Android Host (SO_PEERCRED, 0700/0600)"]
+        HostSvc["CaracalHostService (libcaracal_host.so)"]
+        GpuSvc["CaracalGpuService (:gpu, libcaracal_gpu.so)"]
+        TraceCtl["TraceboxBackend (Late-Bind Controller)"]
+    end
+
+    subgraph SessionPlanes["Session Planes — /run/caracal-host/session/"]
+        Ctrl["Control: ctrl.sock (CRCW)"]
+        Input["Input: input.sock (CRNP, 36 B records)"]
+        Present["Present: present.sock (CRDB / CRTR + SCM_RIGHTS)"]
+        Audio["Audio: audio_out.sock & audio_in.sock (48 kHz s16le)"]
+    end
+
+    subgraph CapPlanes["Capability & Supervisor Planes — /run/caracal-host/caps/ & CRLB"]
+        GpuPlane["GPU: caps/gpu.sock (CRGS + dma-buf/sync_file)"]
+        CamPlane["Camera: caps/camera.sock (CRCM)"]
+        UsbPlane["USB / Block: caps/usb.sock (CRUS / CRBK)"]
+        PortalPlane["Portal: caps/portal.sock (CRPT)"]
+        BindPlane["Late Binds: CARACAL_LATE_BINDS_SOCK (CRLB)"]
+    end
+
+    subgraph GuestPeers["Debian 13 Guest Peers"]
+        Comp["caracal-compositor"]
+        AudioFwd["caracal-audio-fwd (PulseAudio FIFOs)"]
+        Shim["libcaracal_shim.so & caracal-gpu-probe"]
+        Portals["caracal-notify / secret / open-url / print"]
+        TBGuest["caracal-tracebox (late_binds)"]
+    end
+
+    HostSvc <--> Ctrl
+    HostSvc <--> Input
+    HostSvc <--> Present
+    HostSvc <--> Audio
+    HostSvc <--> CamPlane
+    HostSvc <--> UsbPlane
+    HostSvc <--> PortalPlane
+    GpuSvc <--> GpuPlane
+    TraceCtl --> BindPlane
+
+    Ctrl <--> Comp
+    Input <--> Comp
+    Present <--> Comp
+    Audio <--> AudioFwd
+    GpuPlane <--> Shim
+    CamPlane <--> Shim
+    UsbPlane <--> Shim
+    PortalPlane <--> Portals
+    BindPlane --> TBGuest
+
+    classDef host fill:#1E3A5F,stroke:#60A5FA,stroke-width:1.5px,color:#F8FAFC
+    classDef rust fill:#7C2D12,stroke:#FB923C,stroke-width:1.5px,color:#FFF7ED
+    classDef gpu fill:#4C1D95,stroke:#C084FC,stroke-width:1.5px,color:#FAF5FF
+    classDef guest fill:#115E59,stroke:#2DD4BF,stroke-width:1.5px,color:#F0FDFA
+    classDef accent fill:#78350F,stroke:#FBBF24,stroke-width:1.5px,color:#FFFBEB
+
+    class HostSvc,TraceCtl host
+    class GpuSvc,GpuPlane gpu
+    class Ctrl,Input,Present,Audio rust
+    class CamPlane,UsbPlane,PortalPlane,BindPlane accent
+    class Comp,AudioFwd,Shim,Portals,TBGuest guest
+
+    style Host fill:#172554,stroke:#60A5FA,stroke-width:2px,color:#DBEAFE
+    style SessionPlanes fill:#431407,stroke:#E87435,stroke-width:2px,color:#FFEDD5
+    style CapPlanes fill:#2E1065,stroke:#A855F7,stroke-width:2px,color:#F3E8FF
+    style GuestPeers fill:#042F2E,stroke:#14B8A6,stroke-width:2px,color:#CCFBF1
+```
+
+### Session Plane Flows
+
+```mermaid
+sequenceDiagram
+    participant Host as CaracalHostService
+    participant Comp as caracal-compositor
+    participant Audio as caracal-audio-fwd
+
+    Note over Host,Comp: Control Plane — ctrl.sock (CRCW)
+    Host->>Comp: CTRL_WINDOW_CREATE (window_token)
+    Host->>Comp: CTRL_DISPLAY_METRICS / CLIPBOARD_SET / IME_COMMIT
+
+    Note over Host,Comp: Present Plane — present.sock (CRDB / CRTR)
+    Comp->>Host: PresentHello (window_token)
+    Host->>Comp: PresentMeta + SCM_RIGHTS fds (3-slot swapchain or MEMFD)
+    Comp->>Host: PresentFrame ('F', slot) or CRTR trailer update
+    Host-->>Comp: PresentRelease ('R', slot) or PRESENT_ACK
+
+    Note over Host,Comp: Input Plane — input.sock (CRNP)
+    Host->>Comp: 36 B InputMsg (KEY / PTR / TOUCH / PINCH)
+    Comp-->>Host: 1 B INPUT_READY
+
+    Note over Host,Audio: Audio Plane — audio_out.sock / audio_in.sock
+    Audio->>Host: Continuous 48 kHz stereo s16le PCM (output)
+    Host-->>Audio: Continuous 48 kHz stereo s16le PCM (mic, idle suspend)
+```
+
+### Capability & Supervisor Plane Flows
+
+```mermaid
+sequenceDiagram
+    participant Guest as Shim / Portals / Tracebox
+    participant Host as CaracalHostService
+    participant GPU as CaracalGpuService (:gpu)
+
+    Note over Guest,GPU: GPU Plane — caps/gpu.sock (CRGS)
+    Guest->>GPU: GpuReq (64 B) + SCM_RIGHTS (dma-buf / sync_file)
+    GPU-->>Guest: GpuResp (32 B, status + payload)
+
+    Note over Guest,Host: Camera Plane — caps/camera.sock (CRCM)
+    Guest->>Host: CameraReq (20 B, size + YUYV / NV12 / I420)
+    Host-->>Guest: Raw video frames (~30 fps until EOF closes Camera2)
+
+    Note over Guest,Host: USB / Block Plane — caps/usb.sock (CRUS / CRBK)
+    Guest->>Host: UsbReq / UsbBlkReq (<= 1 MiB chunk)
+    Host-->>Guest: UsbResp + optional SCM_RIGHTS fd
+
+    Note over Guest,Host: Portal Plane — caps/portal.sock (CRPT)
+    Guest->>Host: PortalHdr (16 B) + payload (<= 64 KiB: notify / secret / open-url / print / screencast)
+
+    Note over Guest,Host: Late-Bind Plane — CARACAL_LATE_BINDS_SOCK (CRLB)
+    Host->>Guest: BindMountReq (24 B, ADD / REMOVE, optional READONLY)
+```
+
+### Plane Reference
+
 | Plane | Socket path | Magic | Guest peer | Structs, framing & payload | Limits / timeouts |
 | --- | --- | --- | --- | --- | --- |
 | Control | `session/ctrl.sock` | `CRCW` (`0x5743_5243`) | `caracal-compositor` | `MsgHdr` (16 B) + `CtrlWindowCreate` (152 B), `CtrlWindowResize` (24 B), `CtrlWindowId` (8 B), `CtrlDisplayMetrics` (24 B), `CtrlClipboardHdr` (16 B), `CtrlImeCommitHdr` (16 B); opcodes `CTRL_WINDOW_CREATE` (1), `DESTROY` (2), `TITLE` (3), `RESIZE` (4), `ACTIVATE` (5), `DISPLAY_METRICS` (6), `EXEC_COMMAND` (7), `CLIPBOARD_SET` (8), `IME_COMMIT` (9). | `CTRL_MAX_EXEC_BYTES` = 16 KiB; `CTRL_MAX_CLIP_BYTES` = 64 KiB; `CTRL_MAX_CURSOR_DIM` = 256 px; MIME <= 256 B; dims `<= 16384 px`. |
