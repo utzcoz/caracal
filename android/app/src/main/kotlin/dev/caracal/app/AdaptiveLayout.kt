@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -45,7 +46,7 @@ internal data class ActiveAppOperation(
     val appId: String? = null,
     val message: String,
     val detail: String? = null,
-    val buttonLabel: String = "Working\u2026",
+    val buttonLabel: String = "",
 )
 
 internal data class AppActionCallbacks(
@@ -172,17 +173,11 @@ internal fun UninstallConfirmationDialog(
                 tint = MaterialTheme.colorScheme.error,
             )
         },
-        title = { Text(text = "Uninstall ${app.name}?") },
-        text = {
-            Text(
-                text =
-                    "This removes the installed package from your Linux environment. " +
-                        "Personal files in your home folder are preserved.",
-            )
-        },
+        title = { Text(text = stringResource(R.string.uninstall_dialog_title, app.name)) },
+        text = { Text(text = stringResource(R.string.uninstall_dialog_body)) },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(text = "Cancel")
+                Text(text = stringResource(R.string.action_cancel))
             }
         },
         confirmButton = {
@@ -195,7 +190,7 @@ internal fun UninstallConfirmationDialog(
                     ),
                 shape = CircleShape,
             ) {
-                Text(text = "Uninstall")
+                Text(text = stringResource(R.string.action_uninstall))
             }
         },
     )

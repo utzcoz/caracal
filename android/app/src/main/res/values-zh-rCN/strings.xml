@@ -1,0 +1,274 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- App & Activity labels -->
+    <string name="activity_app_store">Caracal 应用商店</string>
+    <string name="activity_diagnostics">Caracal 诊断</string>
+    <string name="activity_licenses">开源许可证</string>
+    <string name="window_default_title">Caracal 窗口</string>
+    <string name="files_root_title">Caracal 文件</string>
+    <string name="drawer_subtitle">Linux 工作区</string>
+
+    <!-- Navigation -->
+    <string name="nav_apps">应用</string>
+    <string name="nav_store">商店</string>
+    <string name="nav_settings">设置</string>
+
+    <!-- Setup & Migration -->
+    <string name="setup_welcome">欢迎使用 Caracal</string>
+    <string name="setup_subtitle">在原生 Android 窗口中运行硬件加速的 Linux 桌面应用。</string>
+    <string name="setup_cap_wayland_title">原生 Wayland 窗口</string>
+    <string name="setup_cap_wayland_detail">多窗口桌面应用，支持键盘、鼠标与剪贴板互通。</string>
+    <string name="setup_cap_gpu_title">硬件加速图形</string>
+    <string name="setup_cap_gpu_detail">隔离的 Vulkan 渲染桥接，提供流畅的桌面性能。</string>
+    <string name="setup_cap_isolated_title">隔离的标准工作区</string>
+    <string name="setup_cap_isolated_detail">无需 Root，应用以普通用户权限在受限环境中运行。</string>
+    <string name="setup_req_header">系统要求</string>
+    <string name="setup_isolated_runtime">隔离运行时</string>
+    <string name="setup_debian_size">Debian 13 · %1$s</string>
+    <string name="setup_req_desc">下载经 SHA-256 校验的 Debian 13 系统镜像，配置 DNS 与包管理，并安装本地显示服务。</string>
+    <string name="setup_ready_default">准备配置您的 Linux 环境。</string>
+    <string name="setup_btn_running">正在配置&#8230;</string>
+    <string name="setup_btn_retry">重试</string>
+    <string name="setup_btn_start">配置 Linux 环境</string>
+    <string name="setup_err_dev_unavailable">此设备无法打开开发者选项。</string>
+    <string name="setup_err_dev_denied">无法直接打开开发者选项。</string>
+    <string name="setup_progress_prepare">正在准备下载&#8230;</string>
+    <string name="setup_progress_download">正在下载 Debian 13&#8230; %1$s / %2$s</string>
+    <string name="setup_progress_extract">正在校验完整性并解压系统镜像&#8230;</string>
+    <string name="setup_progress_overlay">正在配置显示与运行时服务&#8230;</string>
+    <string name="setup_progress_migrate">正在完成工作区配置&#8230;</string>
+    <string name="setup_progress_done">配置完成。</string>
+    <string name="setup_err_failed">配置未能完成：%1$s。</string>
+    <string name="setup_err_unexpected">未知错误</string>
+    <string name="migrating_title">正在更新 Linux 环境</string>
+    <string name="migrating_subtitle">您的个人文件和已安装应用将会保留。</string>
+    <string name="migrating_verifying">正在验证 Linux 环境&#8230;</string>
+
+    <!-- Background Process Monitor -->
+    <string name="bg_proc_title">后台进程限制</string>
+    <string name="bg_proc_body">%1$s Android 可能会意外终止后台 Linux 进程。建议在开发者选项中禁用子进程限制以获得稳定的多任务体验。</string>
+    <string name="bg_proc_open_dev">打开开发者选项</string>
+    <string name="phantom_status_disabled">后台进程监控已禁用。</string>
+    <string name="phantom_status_enabled">后台进程监控已启用。</string>
+    <string name="phantom_status_default">Android %1$s 默认启用了后台进程监控。</string>
+    <string name="phantom_status_unknown">后台进程监控状态未知。</string>
+    <string name="phantom_status_unavailable">无法获取后台进程监控状态。</string>
+
+    <!-- Apps & Shared Actions -->
+    <string name="apps_title">应用</string>
+    <string name="apps_refresh_cd">刷新应用</string>
+    <string name="apps_debian_badge">Debian %1$s · %2$s</string>
+    <string name="apps_empty_title">工作区已就绪</string>
+    <string name="apps_empty_body">安装下方的推荐应用，或前往商店添加更多 Linux 桌面软件。</string>
+    <string name="apps_open_store">打开商店</string>
+    <string name="apps_section_recommended">推荐应用</string>
+    <string name="apps_section_installed">已安装应用</string>
+    <string name="action_install">安装</string>
+    <string name="action_launch">启动</string>
+    <string name="action_pin">固定到桌面</string>
+    <string name="action_add_to_home">添加到主屏幕</string>
+    <string name="action_uninstall">卸载</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_close">关闭</string>
+    <string name="action_reset">重置</string>
+    <string name="action_run">运行</string>
+    <string name="badge_installed">已安装</string>
+    <string name="badge_available">可安装</string>
+    <string name="uninstall_dialog_title">卸载 %1$s？</string>
+    <string name="uninstall_dialog_body">这将从您的 Linux 环境中移除已安装的软件包，主目录中的个人文件会被保留。</string>
+
+    <!-- Store & Categories -->
+    <string name="store_title">应用商店</string>
+    <string name="store_subtitle">适用于 %2$s 的 %1$s可用</string>
+    <string name="store_subtitle_hidden">适用于 %2$s 的 %1$s可用 · %3$d 个不可用</string>
+    <string name="store_verified_catalog">已签名验证目录</string>
+    <string name="store_search_placeholder">搜索应用</string>
+    <string name="store_search_clear_cd">清除搜索</string>
+    <string name="store_log_activity">活动日志</string>
+    <string name="store_log_hide">隐藏日志</string>
+    <string name="store_log_short">日志</string>
+    <string name="store_empty">未找到匹配的应用，请尝试其他搜索词或分类。</string>
+    <string name="store_detail_empty">请选择应用以查看软件包详情和兼容性。</string>
+    <string name="store_detail_arch">架构</string>
+    <string name="store_detail_source">来源</string>
+    <string name="store_detail_packages">软件包</string>
+    <string name="store_detail_profile">显示配置</string>
+    <string name="store_log_empty">软件包安装与更新记录将显示在此处。</string>
+    <string name="source_direct_pkg">直接安装包</string>
+    <string name="source_debian_repo">Debian 软件源</string>
+    <string name="app_count_one">1 个应用</string>
+    <string name="app_count_other">%1$d 个应用</string>
+    <string name="cat_all">全部</string>
+    <string name="cat_installed">已安装</string>
+    <string name="cat_development">开发</string>
+    <string name="cat_network">网络</string>
+    <string name="cat_office">办公</string>
+    <string name="cat_graphics">图形</string>
+    <string name="cat_audio_video">影音</string>
+    <string name="cat_science">科学</string>
+    <string name="cat_education">教育</string>
+    <string name="cat_game">游戏</string>
+    <string name="cat_utility">实用工具</string>
+    <string name="cat_system">系统</string>
+    <string name="cat_text_editor">文本编辑</string>
+    <string name="cat_terminal">终端</string>
+    <string name="cat_web_browser">网页浏览器</string>
+    <string name="cat_3d_graphics">3D 图形</string>
+    <string name="cat_ide">集成开发环境</string>
+    <string name="cat_player">播放器</string>
+    <string name="cat_emulator">模拟器</string>
+
+    <!-- Settings -->
+    <string name="settings_title">设置</string>
+    <string name="settings_cat_general_title">常规与更新</string>
+    <string name="settings_cat_general_subtitle">Debian 更新与运行环境</string>
+    <string name="settings_cat_input_title">输入与安全</string>
+    <string name="settings_cat_input_subtitle">键盘、鼠标、DNS 与隔离</string>
+    <string name="settings_cat_storage_title">存储与外观</string>
+    <string name="settings_cat_storage_subtitle">文件、软件包与主题</string>
+    <string name="settings_cat_about_title">关于与法律信息</string>
+    <string name="settings_cat_about_subtitle">版本、许可证与诊断</string>
+    <string name="settings_reset_title">重置 Linux 环境？</string>
+    <string name="settings_reset_body">这将永久删除本地 Debian 13 环境、已安装应用以及 Caracal 内的个人文件，并返回初始配置界面。</string>
+    <string name="settings_updates_header">软件更新</string>
+    <string name="settings_updates_desc">Debian 系统软件包可独立于 Caracal 应用版本更新，不会影响已保存的文件。</string>
+    <string name="settings_updates_check">检查更新</string>
+    <string name="settings_updates_checking">正在检查&#8230;</string>
+    <string name="settings_updates_install">安装更新</string>
+    <string name="updates_up_to_date">已是最新</string>
+    <string name="updates_one">有 1 个更新可用</string>
+    <string name="updates_many">有 %1$d 个更新可用</string>
+    <string name="settings_env_header">LINUX 环境</string>
+    <string name="settings_env_os">操作系统</string>
+    <string name="settings_env_os_val">Debian %1$s</string>
+    <string name="settings_env_de">桌面环境</string>
+    <string name="settings_env_account">账户</string>
+    <string name="settings_env_account_val">%1$s（标准用户）</string>
+    <string name="settings_env_arch">架构</string>
+    <string name="settings_env_display">显示服务</string>
+    <string name="settings_env_ready">就绪</string>
+    <string name="settings_env_unavailable">不可用</string>
+    <string name="settings_env_schema">环境架构版本</string>
+    <string name="settings_env_schema_val">版本 %1$d</string>
+    <string name="settings_env_reset">重置环境</string>
+    <string name="settings_appearance_header">外观</string>
+    <string name="settings_lang_title">语言</string>
+    <string name="settings_lang_subtitle">选择应用显示语言或跟随系统设置。</string>
+    <string name="settings_lang_system">跟随系统</string>
+    <string name="settings_dynamic_color_title">跟随壁纸配色</string>
+    <string name="settings_dynamic_color_subtitle">使用 Android 动态取色替代 Caracal 默认主题。</string>
+    <string name="settings_upscale_title">端侧 AI 窗口超分</string>
+    <string name="settings_upscale_subtitle">使用 LiteRT (QuickSRNet) 将 Linux 窗口超分至原生显示清晰度。</string>
+    <string name="settings_input_header">输入与安全</string>
+    <string name="settings_keyboard_label">键盘</string>
+    <string name="settings_keyboard_val">实体键盘与输入法</string>
+    <string name="settings_pointer_label">指针与滚动</string>
+    <string name="settings_pointer_val">按键、悬停与滚轮</string>
+    <string name="settings_dns_label">网络 DNS</string>
+    <string name="settings_isolation_label">工作区隔离</string>
+    <string name="settings_isolation_landlock">内核 Landlock (ABI %1$d)</string>
+    <string name="settings_isolation_sandbox">标准沙盒</string>
+    <string name="settings_files_header">文件与软件包</string>
+    <string name="settings_files_body">您的 Linux 主目录可在 Android“文件”应用中以“Caracal 文件”访问；从任意文件管理器打开 .deb 软件包即可直接安装到 Caracal。</string>
+    <string name="settings_about_header">关于与法律信息</string>
+    <string name="settings_about_version">Caracal 版本</string>
+    <string name="settings_about_license_title">Caracal 许可证</string>
+    <string name="settings_about_license_subtitle">Apache 许可证 2.0</string>
+    <string name="settings_about_oss_title">开源许可证</string>
+    <string name="settings_about_oss_subtitle">第三方库、运行时组件与 Linux 许可声明</string>
+    <string name="settings_dev_header">开发者工具</string>
+    <string name="settings_dev_body">运行运行时验证检查、查看图形与主机桥接状态，或打开客户机 Shell 会话。</string>
+    <string name="settings_dev_button">诊断与 Shell</string>
+    <string name="status_unknown">未知</string>
+    <string name="status_unavailable">不可用</string>
+
+    <!-- Licenses -->
+    <string name="licenses_title">开源许可证</string>
+    <string name="licenses_count">%1$d 个组件与声明</string>
+    <string name="licenses_back_cd">返回</string>
+    <string name="licenses_search_placeholder">搜索组件或许可证</string>
+    <string name="licenses_empty">未找到匹配的许可证条目。</string>
+    <string name="licenses_detail_empty">请选择组件以查看许可证正文和归属声明。</string>
+    <string name="licenses_copyright">版权：%1$s</string>
+    <string name="license_cat_all">全部</string>
+    <string name="license_cat_android">Android 与 Jetpack</string>
+    <string name="license_cat_rust">原生运行时</string>
+    <string name="license_cat_linux">Linux 与图形</string>
+
+    <!-- Diagnostics -->
+    <string name="diag_title">诊断</string>
+    <string name="diag_clear_cd">清除输出</string>
+    <string name="diag_checks_header">验证检查</string>
+    <string name="diag_btn_full">完整运行时验证</string>
+    <string name="diag_btn_selftest">客户机自检</string>
+    <string name="diag_btn_compositor">显示合成器</string>
+    <string name="diag_btn_gpu">GPU 隔离</string>
+    <string name="diag_btn_bridges">主机桥接</string>
+    <string name="diag_btn_backends">安全与后端</string>
+    <string name="diag_cmd_placeholder">输入 Linux 命令（例如 uname -a）</string>
+    <string name="diag_log_empty">验证日志和命令输出将显示在此处。</string>
+
+    <!-- Window Chrome -->
+    <string name="window_btn_keys">键盘</string>
+    <string name="window_btn_rclick">右键</string>
+    <string name="window_btn_close">关闭</string>
+
+    <!-- DEB Installer -->
+    <string name="deb_title">安装 Debian 软件包</string>
+    <string name="deb_message">将“%1$s”安装到您的 Caracal Linux 环境中吗？</string>
+    <string name="deb_installed">已安装 %1$s。</string>
+    <string name="deb_failed_code">安装失败（错误码 %1$d）。</string>
+    <string name="deb_failed_io">安装失败：%1$s</string>
+    <string name="deb_failed_denied">安装被拒绝：%1$s</string>
+    <string name="deb_interrupted">安装已中断</string>
+
+    <!-- Foreground Service Notification -->
+    <string name="notif_channel_name">Caracal 会话宿主</string>
+    <string name="notif_channel_desc">运行 Caracal Wayland 代理与音频桥接</string>
+    <string name="notif_title">Caracal Linux 环境</string>
+    <string name="notif_text">Linux 显示与音频服务正在运行</string>
+
+    <!-- Operations & Snackbars -->
+    <string name="op_working">处理中&#8230;</string>
+    <string name="op_installing_app">正在安装 %1$s&#8230;</string>
+    <string name="op_installing">安装中&#8230;</string>
+    <string name="op_uninstalling_app">正在卸载 %1$s&#8230;</string>
+    <string name="op_removing">卸载中&#8230;</string>
+    <string name="op_launching_app">正在启动 %1$s&#8230;</string>
+    <string name="op_opening">启动中&#8230;</string>
+    <string name="op_updating_sys">正在安装系统更新&#8230;</string>
+    <string name="op_updating">更新中&#8230;</string>
+    <string name="msg_all_up_to_date">所有系统软件包均为最新。</string>
+    <string name="msg_env_reset">Linux 环境已重置。</string>
+    <string name="msg_shortcut_added">已将 %1$s 添加到主屏幕。</string>
+    <string name="msg_shortcut_unsupported">当前桌面启动器不支持固定快捷方式。</string>
+
+    <!-- Legacy Store Activity -->
+    <string name="store_legacy_host_arch">宿主：%1$s</string>
+    <string name="store_legacy_search_hint">搜索兼容的 Linux 应用&#8230;</string>
+    <string name="store_legacy_summary">%1$d 个兼容 · 已隐藏 %2$d 个其他架构%3$s</string>
+    <string name="store_legacy_bootstrap_needed">&#160;· 需要初始化</string>
+    <string name="store_legacy_empty">未找到匹配的 %1$s 应用。</string>
+
+    <!-- Store Operation Messages -->
+    <string name="store_op_not_ready">Debian 13 环境尚未初始化。</string>
+    <string name="store_op_compositor_failed">合成器连接失败</string>
+    <string name="store_op_pkg_index_updated">软件包索引已更新</string>
+    <string name="store_op_apt_update_failed">apt-get update 失败（退出码=%1$d）</string>
+    <string name="store_op_update_check_failed">检查更新失败（退出码=%1$d）</string>
+    <string name="store_op_sys_up_to_date">系统已是最新</string>
+    <string name="store_op_pkg_update_one">有 1 个软件包可更新</string>
+    <string name="store_op_pkg_update_many">有 %1$d 个软件包可更新</string>
+    <string name="store_op_dpkg_recovery_failed">dpkg 恢复失败（退出码=%1$d）</string>
+    <string name="store_op_sys_upgraded">系统软件包已更新</string>
+    <string name="store_op_apt_upgrade_failed">apt-get upgrade 失败（退出码=%1$d）</string>
+    <string name="store_op_install_failed">安装失败：%1$s</string>
+    <string name="store_op_install_interrupted">安装已中断</string>
+    <string name="store_op_removed">已卸载 %1$s</string>
+    <string name="store_op_remove_failed">apt-get remove 失败（退出码=%1$d）</string>
+    <string name="store_op_installed">已安装 %1$s（%2$s）</string>
+    <string name="store_op_install_exit_failed">apt-get install 失败（退出码=%1$d）</string>
+    <string name="store_op_deb_install_failed">.deb 安装失败（退出码=%1$d）</string>
+    <string name="store_op_not_supported">%1$s 不支持 %2$s 架构</string>
+    <string name="store_op_launched">已启动 %1$s</string>
+</resources>

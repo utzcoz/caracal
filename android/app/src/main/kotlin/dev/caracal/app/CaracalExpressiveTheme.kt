@@ -212,7 +212,7 @@ internal fun CaracalBrandIcon(modifier: Modifier = Modifier) {
 internal data class SetupUiState(
     val isRunning: Boolean = false,
     val progress: Float = 0f,
-    val statusMessage: String = "Ready to set up your Linux environment.",
+    val statusMessage: String = "",
     val errorMessage: String? = null,
 )
 
@@ -229,5 +229,6 @@ internal data class SettingsUiState(
     val appVersionName: String,
     val dynamicColorEnabled: Boolean,
     val upscaleEnabled: Boolean = false,
+    val selectedLanguage: AppLanguage = AppLanguage.SYSTEM,
     val activeOperation: ActiveAppOperation? = null,
 )

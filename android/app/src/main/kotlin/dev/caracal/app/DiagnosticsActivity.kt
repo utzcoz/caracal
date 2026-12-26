@@ -52,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import dev.caracal.backend.tracebox.TraceboxBackend
@@ -279,7 +280,7 @@ private fun DiagnosticsScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "VERIFICATION CHECKS",
+                    text = stringResource(R.string.diag_checks_header),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                 )
@@ -294,26 +295,26 @@ private fun DiagnosticsScreen(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(text = "Full Runtime Verification")
+                    Text(text = stringResource(R.string.diag_btn_full))
                 }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     FilledTonalButton(onClick = onRunSelfTest, shape = CircleShape) {
-                        Text(text = "Guest Self-Test")
+                        Text(text = stringResource(R.string.diag_btn_selftest))
                     }
                     FilledTonalButton(onClick = onRunCompositor, shape = CircleShape) {
-                        Text(text = "Display Compositor")
+                        Text(text = stringResource(R.string.diag_btn_compositor))
                     }
                     FilledTonalButton(onClick = onRunGpu, shape = CircleShape) {
-                        Text(text = "GPU Isolation")
+                        Text(text = stringResource(R.string.diag_btn_gpu))
                     }
                     FilledTonalButton(onClick = onRunBridges, shape = CircleShape) {
-                        Text(text = "Host Bridges")
+                        Text(text = stringResource(R.string.diag_btn_bridges))
                     }
                     FilledTonalButton(onClick = onRunBackends, shape = CircleShape) {
-                        Text(text = "Security & Backends")
+                        Text(text = stringResource(R.string.diag_btn_backends))
                     }
                 }
             }
@@ -332,7 +333,7 @@ private fun DiagnosticsScreen(
                 modifier = Modifier.weight(1f),
                 singleLine = true,
                 shape = CircleShape,
-                placeholder = { Text(text = "Enter a Linux command (e.g. uname -a)") },
+                placeholder = { Text(text = stringResource(R.string.diag_cmd_placeholder)) },
                 leadingIcon = {
                     Icon(imageVector = Icons.Rounded.Terminal, contentDescription = null)
                 },
@@ -350,7 +351,7 @@ private fun DiagnosticsScreen(
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(text = "Run")
+                Text(text = stringResource(R.string.action_run))
             }
         }
     }
@@ -365,7 +366,7 @@ private fun DiagnosticsScreen(
                 Text(
                     text =
                         if (logLines.isEmpty()) {
-                            "Verification logs and command output appear here."
+                            stringResource(R.string.diag_log_empty)
                         } else {
                             logLines.joinToString("\n")
                         },
@@ -397,11 +398,11 @@ private fun DiagnosticsScreen(
                 IconButton(onClick = onBack) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Navigate back",
+                        contentDescription = stringResource(R.string.licenses_back_cd),
                     )
                 }
                 Text(
-                    text = "Diagnostics",
+                    text = stringResource(R.string.diag_title),
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onBackground,
                     modifier = Modifier.weight(1f),
@@ -409,7 +410,7 @@ private fun DiagnosticsScreen(
                 FilledTonalIconButton(onClick = onClearLog) {
                     Icon(
                         imageVector = Icons.Rounded.Delete,
-                        contentDescription = "Clear output",
+                        contentDescription = stringResource(R.string.diag_clear_cd),
                     )
                 }
             }

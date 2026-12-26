@@ -34,10 +34,10 @@ class DebInstallerActivity : Activity() {
 
     private fun showConfirmationDialog(uri: Uri, displayName: String) {
         AlertDialog.Builder(this)
-            .setTitle("Install Debian Package")
-            .setMessage("Install \"$displayName\" into your Caracal Linux environment?")
-            .setPositiveButton("Install") { _, _ -> startInstall(uri, displayName) }
-            .setNegativeButton("Cancel") { _, _ -> finish() }
+            .setTitle(R.string.deb_title)
+            .setMessage(getString(R.string.deb_message, displayName))
+            .setPositiveButton(R.string.action_install) { _, _ -> startInstall(uri, displayName) }
+            .setNegativeButton(R.string.action_cancel) { _, _ -> finish() }
             .setOnCancelListener { finish() }
             .show()
     }
@@ -50,19 +50,19 @@ class DebInstallerActivity : Activity() {
                     val exitCode = runDpkg(staged)
                     staged.delete()
                     if (exitCode == 0) {
-                        "Installed $displayName."
+                        getString(R.string.deb_installed, displayName)
                     } else {
-                        "Installation failed (error code $exitCode)."
+                        getString(R.string.deb_failed_code, exitCode)
                     }
                 } catch (e: IOException) {
                     Log.w(TAG, "DEB install IO failure: ${e.message}")
-                    "Install failed: ${e.message}"
+                    getString(R.string.deb_failed_io, e.message.orEmpty())
                 } catch (e: SecurityException) {
                     Log.w(TAG, "DEB install permission denied: ${e.message}")
-                    "Install denied: ${e.message}"
+                    getString(R.string.deb_failed_denied, e.message.orEmpty())
                 } catch (e: InterruptedException) {
                     Thread.currentThread().interrupt()
-                    "Install interrupted"
+                    getString(R.string.deb_interrupted)
                 }
             runOnUiThread {
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show()

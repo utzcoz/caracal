@@ -1,0 +1,281 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- App & Activity labels -->
+    <string name="app_name" translatable="false">Caracal</string>
+    <string name="activity_app_store">Caracal App Store</string>
+    <string name="activity_diagnostics">Caracal Diagnostics</string>
+    <string name="activity_licenses">Open-Source Licenses</string>
+    <string name="window_default_title">Caracal Window</string>
+    <string name="files_root_title">Caracal Files</string>
+    <string name="drawer_subtitle">Linux Workspace</string>
+    <string name="version_label" translatable="false">Caracal %1$s</string>
+
+    <!-- Navigation -->
+    <string name="nav_apps">Apps</string>
+    <string name="nav_store">Store</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Setup & Migration -->
+    <string name="setup_welcome">Welcome to Caracal</string>
+    <string name="setup_subtitle">Run hardware-accelerated Linux desktop applications in native Android windows.</string>
+    <string name="setup_cap_wayland_title">Native Wayland Windows</string>
+    <string name="setup_cap_wayland_detail">Multi-window desktop apps with keyboard, mouse, and clipboard support.</string>
+    <string name="setup_cap_gpu_title">Hardware-Accelerated Graphics</string>
+    <string name="setup_cap_gpu_detail">Isolated Vulkan rendering bridge for smooth desktop performance.</string>
+    <string name="setup_cap_isolated_title">Isolated Standard Workspace</string>
+    <string name="setup_cap_isolated_detail">No root required. Apps run as a standard user with restricted access.</string>
+    <string name="setup_req_header">SYSTEM REQUIREMENTS</string>
+    <string name="setup_isolated_runtime">Isolated Runtime</string>
+    <string name="setup_debian_size">Debian 13 · %1$s</string>
+    <string name="setup_req_desc">Downloads a SHA-256-verified Debian 13 system image, configures DNS and package management, and installs local display services.</string>
+    <string name="setup_ready_default">Ready to set up your Linux environment.</string>
+    <string name="setup_btn_running">Setting up&#8230;</string>
+    <string name="setup_btn_retry">Try Again</string>
+    <string name="setup_btn_start">Set Up Linux Environment</string>
+    <string name="setup_err_dev_unavailable">Developer Options are unavailable on this device.</string>
+    <string name="setup_err_dev_denied">Unable to open Developer Options directly.</string>
+    <string name="setup_progress_prepare">Preparing download&#8230;</string>
+    <string name="setup_progress_download">Downloading Debian 13&#8230; %1$s / %2$s</string>
+    <string name="setup_progress_extract">Verifying integrity and extracting system image&#8230;</string>
+    <string name="setup_progress_overlay">Configuring display and runtime services&#8230;</string>
+    <string name="setup_progress_migrate">Completing workspace setup&#8230;</string>
+    <string name="setup_progress_done">Setup complete.</string>
+    <string name="setup_err_failed">Setup could not finish: %1$s.</string>
+    <string name="setup_err_unexpected">unexpected error</string>
+    <string name="migrating_title">Updating Linux Environment</string>
+    <string name="migrating_subtitle">Your personal files and installed apps are preserved.</string>
+    <string name="migrating_verifying">Verifying Linux environment&#8230;</string>
+
+    <!-- Background Process Monitor -->
+    <string name="bg_proc_title">Background Process Limit</string>
+    <string name="bg_proc_body">%1$s Android may stop background Linux processes unexpectedly. Disable the child process limit in Developer Options for reliable multitasking.</string>
+    <string name="bg_proc_open_dev">Open Developer Options</string>
+    <string name="phantom_status_disabled">Background process monitoring is disabled.</string>
+    <string name="phantom_status_enabled">Background process monitoring is enabled.</string>
+    <string name="phantom_status_default">Background process monitoring is active by default on Android %1$s.</string>
+    <string name="phantom_status_unknown">Background process monitoring state is unknown.</string>
+    <string name="phantom_status_unavailable">Background process monitoring status is unavailable.</string>
+
+    <!-- Apps & Shared Actions -->
+    <string name="apps_title">Apps</string>
+    <string name="apps_refresh_cd">Refresh apps</string>
+    <string name="apps_debian_badge">Debian %1$s · %2$s</string>
+    <string name="apps_empty_title">Your workspace is ready</string>
+    <string name="apps_empty_body">Install a recommended app below or browse the Store to add Linux desktop software.</string>
+    <string name="apps_open_store">Open Store</string>
+    <string name="apps_section_recommended">Recommended Apps</string>
+    <string name="apps_section_installed">Installed Apps</string>
+    <string name="action_install">Install</string>
+    <string name="action_launch">Launch</string>
+    <string name="action_pin">Pin</string>
+    <string name="action_add_to_home">Add to Home</string>
+    <string name="action_uninstall">Uninstall</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_close">Close</string>
+    <string name="action_reset">Reset</string>
+    <string name="action_run">Run</string>
+    <string name="badge_installed">Installed</string>
+    <string name="badge_available">Available</string>
+    <string name="uninstall_dialog_title">Uninstall %1$s?</string>
+    <string name="uninstall_dialog_body">This removes the installed package from your Linux environment. Personal files in your home folder are preserved.</string>
+
+    <!-- Store & Categories -->
+    <string name="store_title">App Store</string>
+    <string name="store_subtitle">%1$s available for %2$s</string>
+    <string name="store_subtitle_hidden">%1$s available for %2$s · %3$d unavailable</string>
+    <string name="store_verified_catalog">Verified Catalog</string>
+    <string name="store_search_placeholder">Search apps</string>
+    <string name="store_search_clear_cd">Clear search</string>
+    <string name="store_log_activity">Activity Log</string>
+    <string name="store_log_hide">Hide Log</string>
+    <string name="store_log_short">Log</string>
+    <string name="store_empty">No matching apps found. Try a different search term or category.</string>
+    <string name="store_detail_empty">Select an app to inspect package details and compatibility.</string>
+    <string name="store_detail_arch">Architecture</string>
+    <string name="store_detail_source">Source</string>
+    <string name="store_detail_packages">Packages</string>
+    <string name="store_detail_profile">Display Profile</string>
+    <string name="store_log_empty">Package installation and update activity will appear here.</string>
+    <string name="source_direct_pkg">Direct Package</string>
+    <string name="source_debian_repo">Debian Repository</string>
+    <string name="app_count_one">1 app</string>
+    <string name="app_count_other">%1$d apps</string>
+    <string name="cat_all">All</string>
+    <string name="cat_installed">Installed</string>
+    <string name="cat_development">Development</string>
+    <string name="cat_network">Network</string>
+    <string name="cat_office">Office</string>
+    <string name="cat_graphics">Graphics</string>
+    <string name="cat_audio_video">Audio &amp; Video</string>
+    <string name="cat_science">Science</string>
+    <string name="cat_education">Education</string>
+    <string name="cat_game">Game</string>
+    <string name="cat_utility">Utility</string>
+    <string name="cat_system">System</string>
+    <string name="cat_text_editor">Text Editor</string>
+    <string name="cat_terminal">Terminal</string>
+    <string name="cat_web_browser">Web Browser</string>
+    <string name="cat_3d_graphics">3D Graphics</string>
+    <string name="cat_ide">IDE</string>
+    <string name="cat_player">Player</string>
+    <string name="cat_emulator">Emulator</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_cat_general_title">General &amp; Updates</string>
+    <string name="settings_cat_general_subtitle">Debian updates and environment</string>
+    <string name="settings_cat_input_title">Input &amp; Security</string>
+    <string name="settings_cat_input_subtitle">Keyboard, mouse, DNS, isolation</string>
+    <string name="settings_cat_storage_title">Storage &amp; Appearance</string>
+    <string name="settings_cat_storage_subtitle">Files, packages, and theme</string>
+    <string name="settings_cat_about_title">About &amp; Legal</string>
+    <string name="settings_cat_about_subtitle">Version, licenses, diagnostics</string>
+    <string name="settings_reset_title">Reset Linux Environment?</string>
+    <string name="settings_reset_body">This permanently deletes the local Debian 13 environment, installed apps, and personal files inside Caracal. You will return to initial setup.</string>
+    <string name="settings_updates_header">SOFTWARE UPDATES</string>
+    <string name="settings_updates_desc">Debian system packages update independently of Caracal app releases and do not interrupt your saved files.</string>
+    <string name="settings_updates_check">Check for Updates</string>
+    <string name="settings_updates_checking">Checking&#8230;</string>
+    <string name="settings_updates_install">Install Updates</string>
+    <string name="updates_up_to_date">Up to date</string>
+    <string name="updates_one">1 update available</string>
+    <string name="updates_many">%1$d updates available</string>
+    <string name="settings_env_header">LINUX ENVIRONMENT</string>
+    <string name="settings_env_os">Operating System</string>
+    <string name="settings_env_os_val">Debian %1$s</string>
+    <string name="settings_env_de">Desktop Environment</string>
+    <string name="settings_env_account">Account</string>
+    <string name="settings_env_account_val">%1$s (Standard User)</string>
+    <string name="settings_env_arch">Architecture</string>
+    <string name="settings_env_display">Display Service</string>
+    <string name="settings_env_ready">Ready</string>
+    <string name="settings_env_unavailable">Unavailable</string>
+    <string name="settings_env_schema">Environment Schema</string>
+    <string name="settings_env_schema_val">Version %1$d</string>
+    <string name="settings_env_reset">Reset Environment</string>
+    <string name="settings_appearance_header">APPEARANCE</string>
+    <string name="settings_lang_title">Language</string>
+    <string name="settings_lang_subtitle">Choose app display language or follow system settings.</string>
+    <string name="settings_lang_system">System</string>
+    <string name="settings_lang_en" translatable="false">English</string>
+    <string name="settings_lang_zh_cn" translatable="false">简体中文</string>
+    <string name="settings_lang_zh_hk" translatable="false">繁體中文（香港）</string>
+    <string name="settings_lang_zh_tw" translatable="false">繁體中文（台灣）</string>
+    <string name="settings_dynamic_color_title">Match wallpaper colors</string>
+    <string name="settings_dynamic_color_subtitle">Use Android dynamic color instead of Caracal\'s default theme.</string>
+    <string name="settings_upscale_title">On-device AI window upscaling</string>
+    <string name="settings_upscale_subtitle">Use LiteRT (QuickSRNet) to upscale Linux windows to native display sharpness.</string>
+    <string name="settings_input_header">INPUT &amp; SECURITY</string>
+    <string name="settings_keyboard_label">Keyboard</string>
+    <string name="settings_keyboard_val">Hardware keyboard &amp; IME</string>
+    <string name="settings_pointer_label">Pointer &amp; Scroll</string>
+    <string name="settings_pointer_val">Buttons, hover &amp; wheel</string>
+    <string name="settings_dns_label">Network DNS</string>
+    <string name="settings_isolation_label">Workspace Isolation</string>
+    <string name="settings_isolation_landlock">Kernel Landlock (ABI %1$d)</string>
+    <string name="settings_isolation_sandbox">Standard sandbox</string>
+    <string name="settings_files_header">FILES &amp; PACKAGES</string>
+    <string name="settings_files_body">Your Linux home directory is available in the Android Files app as \"Caracal Files\". Opening a .deb package from any file manager installs it directly into Caracal.</string>
+    <string name="settings_about_header">ABOUT &amp; LEGAL</string>
+    <string name="settings_about_version">Caracal Version</string>
+    <string name="settings_about_license_title">Caracal License</string>
+    <string name="settings_about_license_subtitle">Apache License 2.0</string>
+    <string name="settings_about_oss_title">Open-Source Licenses</string>
+    <string name="settings_about_oss_subtitle">Third-party libraries, runtime crates, and Linux notices</string>
+    <string name="settings_dev_header">DEVELOPER TOOLS</string>
+    <string name="settings_dev_body">Run runtime verification checks, inspect graphics and host bridges, or open a guest shell session.</string>
+    <string name="settings_dev_button">Diagnostics &amp; Shell</string>
+    <string name="status_unknown">Unknown</string>
+    <string name="status_unavailable">Unavailable</string>
+
+    <!-- Licenses -->
+    <string name="licenses_title">Open-Source Licenses</string>
+    <string name="licenses_count">%1$d components and notices</string>
+    <string name="licenses_back_cd">Navigate back</string>
+    <string name="licenses_search_placeholder">Search components or licenses</string>
+    <string name="licenses_empty">No matching license entries found.</string>
+    <string name="licenses_detail_empty">Select a component to inspect its license text and attribution notice.</string>
+    <string name="licenses_copyright">Copyright: %1$s</string>
+    <string name="license_cat_all">All</string>
+    <string name="license_cat_caracal" translatable="false">Caracal</string>
+    <string name="license_cat_android">Android &amp; Jetpack</string>
+    <string name="license_cat_rust">Native Runtime</string>
+    <string name="license_cat_linux">Linux &amp; Graphics</string>
+
+    <!-- Diagnostics -->
+    <string name="diag_title">Diagnostics</string>
+    <string name="diag_clear_cd">Clear output</string>
+    <string name="diag_checks_header">VERIFICATION CHECKS</string>
+    <string name="diag_btn_full">Full Runtime Verification</string>
+    <string name="diag_btn_selftest">Guest Self-Test</string>
+    <string name="diag_btn_compositor">Display Compositor</string>
+    <string name="diag_btn_gpu">GPU Isolation</string>
+    <string name="diag_btn_bridges">Host Bridges</string>
+    <string name="diag_btn_backends">Security &amp; Backends</string>
+    <string name="diag_cmd_placeholder">Enter a Linux command (e.g. uname -a)</string>
+    <string name="diag_log_empty">Verification logs and command output appear here.</string>
+
+    <!-- Window Chrome -->
+    <string name="window_btn_keys">Keys</string>
+    <string name="window_btn_rclick">R-Click</string>
+    <string name="window_btn_close">Close</string>
+
+    <!-- DEB Installer -->
+    <string name="deb_title">Install Debian Package</string>
+    <string name="deb_message">Install \"%1$s\" into your Caracal Linux environment?</string>
+    <string name="deb_installed">Installed %1$s.</string>
+    <string name="deb_failed_code">Installation failed (error code %1$d).</string>
+    <string name="deb_failed_io">Install failed: %1$s</string>
+    <string name="deb_failed_denied">Install denied: %1$s</string>
+    <string name="deb_interrupted">Install interrupted</string>
+
+    <!-- Foreground Service Notification -->
+    <string name="notif_channel_name">Caracal Session Host</string>
+    <string name="notif_channel_desc">Runs the Caracal Wayland broker and audio bridge</string>
+    <string name="notif_title">Caracal Linux Environment</string>
+    <string name="notif_text">Linux display and audio services are active</string>
+
+    <!-- Operations & Snackbars -->
+    <string name="op_working">Working&#8230;</string>
+    <string name="op_installing_app">Installing %1$s&#8230;</string>
+    <string name="op_installing">Installing&#8230;</string>
+    <string name="op_uninstalling_app">Uninstalling %1$s&#8230;</string>
+    <string name="op_removing">Removing&#8230;</string>
+    <string name="op_launching_app">Launching %1$s&#8230;</string>
+    <string name="op_opening">Opening&#8230;</string>
+    <string name="op_updating_sys">Installing system updates&#8230;</string>
+    <string name="op_updating">Updating&#8230;</string>
+    <string name="msg_all_up_to_date">All system packages are up to date.</string>
+    <string name="msg_env_reset">Linux environment reset.</string>
+    <string name="msg_shortcut_added">Added %1$s to your home screen.</string>
+    <string name="msg_shortcut_unsupported">Your launcher does not support pinning shortcuts.</string>
+
+    <!-- Legacy Store Activity -->
+    <string name="store_legacy_host_arch">Host: %1$s</string>
+    <string name="store_legacy_search_hint">Search compatible Linux apps&#8230;</string>
+    <string name="store_legacy_summary">%1$d compatible · %2$d other-arch hidden%3$s</string>
+    <string name="store_legacy_bootstrap_needed">&#160;· bootstrap needed</string>
+    <string name="store_legacy_empty">No matching %1$s apps found.</string>
+
+    <!-- Store Operation Messages -->
+    <string name="store_op_not_ready">Debian 13 environment is not initialized yet.</string>
+    <string name="store_op_compositor_failed">Compositor failed to connect</string>
+    <string name="store_op_pkg_index_updated">Package index updated</string>
+    <string name="store_op_apt_update_failed">apt-get update failed (exit=%1$d)</string>
+    <string name="store_op_update_check_failed">Update check failed (exit=%1$d)</string>
+    <string name="store_op_sys_up_to_date">System is up to date</string>
+    <string name="store_op_pkg_update_one">1 package update available</string>
+    <string name="store_op_pkg_update_many">%1$d package updates available</string>
+    <string name="store_op_dpkg_recovery_failed">dpkg recovery failed (exit=%1$d)</string>
+    <string name="store_op_sys_upgraded">System packages upgraded</string>
+    <string name="store_op_apt_upgrade_failed">apt-get upgrade failed (exit=%1$d)</string>
+    <string name="store_op_install_failed">Install failed: %1$s</string>
+    <string name="store_op_install_interrupted">Install interrupted</string>
+    <string name="store_op_removed">Removed %1$s</string>
+    <string name="store_op_remove_failed">apt-get remove failed (exit=%1$d)</string>
+    <string name="store_op_installed">Installed %1$s (%2$s)</string>
+    <string name="store_op_install_exit_failed">apt-get install failed (exit=%1$d)</string>
+    <string name="store_op_deb_install_failed">.deb install failed (exit=%1$d)</string>
+    <string name="store_op_not_supported">%1$s is not supported on %2$s</string>
+    <string name="store_op_launched">Launched %1$s</string>
+</resources>

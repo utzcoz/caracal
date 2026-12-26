@@ -76,12 +76,18 @@ internal object AppStoreViews {
             }
         val title =
             TextView(context).apply {
-                text = "Caracal App Store"
+                text = context.getString(R.string.activity_app_store)
                 textSize = TITLE_SP
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(Color.parseColor(COLOR_TEXT_PRIMARY))
             }
-        val archPill = chip(context, "Host: ${hostArch.displayLabel}", COLOR_SURFACE, COLOR_TEXT_PRIMARY)
+        val archPill =
+            chip(
+                context,
+                context.getString(R.string.store_legacy_host_arch, hostArch.displayLabel),
+                COLOR_SURFACE,
+                COLOR_TEXT_PRIMARY,
+            )
         summaryView.apply {
             textSize = SUBTITLE_SP
             setTextColor(Color.parseColor(COLOR_TEXT_SECONDARY))
@@ -104,7 +110,7 @@ internal object AppStoreViews {
 
     fun buildSearchInput(context: Context): EditText =
         EditText(context).apply {
-            hint = "Search compatible Linux apps..."
+            hint = context.getString(R.string.store_legacy_search_hint)
             setSingleLine(true)
             setTextColor(Color.parseColor(COLOR_TEXT_PRIMARY))
             setHintTextColor(Color.parseColor(COLOR_TEXT_MUTED))
@@ -123,7 +129,7 @@ internal object AppStoreViews {
             val active = cat == selected
             val btn =
                 Button(context).apply {
-                    text = cat
+                    text = localizedCategoryLabel(context, cat)
                     isAllCaps = false
                     textSize = SUBTITLE_SP
                     setTextColor(Color.parseColor(if (active) COLOR_TEXT_PRIMARY else COLOR_TEXT_SECONDARY))
@@ -168,7 +174,8 @@ internal object AppStoreViews {
             }
         val meta =
             TextView(context).apply {
-                text = "${app.categories.joinToString(" · ")}  •  $sourceLine"
+                val cats = app.categories.joinToString(" · ") { localizedCategoryLabel(context, it) }
+                text = "$cats  •  $sourceLine"
                 textSize = SUBTITLE_SP
                 setTextColor(Color.parseColor(COLOR_TEXT_MUTED))
             }
@@ -226,7 +233,7 @@ internal object AppStoreViews {
             addView(
                 chip(
                     context,
-                    if (installed) "Installed" else "Available",
+                    context.getString(if (installed) R.string.badge_installed else R.string.badge_available),
                     if (installed) COLOR_INSTALLED else COLOR_SURFACE,
                     COLOR_TEXT_PRIMARY,
                 ),
@@ -255,14 +262,29 @@ internal object AppStoreViews {
                         )
                         .apply { leftMargin = MARGIN_GAP }
                 }
-                addView(actionBtn(context, "Launch", COLOR_ACCENT, !busy) { callbacks.onLaunch(app) })
-                addView(actionBtn(context, "Pin", COLOR_SURFACE, !busy) { callbacks.onPin(app) }, gap())
                 addView(
-                    actionBtn(context, "Uninstall", COLOR_SURFACE, !busy) { callbacks.onUninstall(app) },
+                    actionBtn(context, context.getString(R.string.action_launch), COLOR_ACCENT, !busy) {
+                        callbacks.onLaunch(app)
+                    },
+                )
+                addView(
+                    actionBtn(context, context.getString(R.string.action_pin), COLOR_SURFACE, !busy) {
+                        callbacks.onPin(app)
+                    },
+                    gap(),
+                )
+                addView(
+                    actionBtn(context, context.getString(R.string.action_uninstall), COLOR_SURFACE, !busy) {
+                        callbacks.onUninstall(app)
+                    },
                     gap(),
                 )
             } else {
-                addView(actionBtn(context, "Install", COLOR_ACCENT, !busy) { callbacks.onInstall(app) })
+                addView(
+                    actionBtn(context, context.getString(R.string.action_install), COLOR_ACCENT, !busy) {
+                        callbacks.onInstall(app)
+                    },
+                )
             }
         }
 

@@ -165,19 +165,19 @@ class CaracalHostService : Service() {
         val ch =
             NotificationChannel(
                     CHANNEL_ID,
-                    "Caracal Session Host",
+                    getString(R.string.notif_channel_name),
                     NotificationManager.IMPORTANCE_LOW,
                 )
                 .apply {
-                    description = "Runs the Caracal Wayland broker and audio bridge"
+                    description = getString(R.string.notif_channel_desc)
                 }
         nm.createNotificationChannel(ch)
     }
 
     private fun buildNotification(): Notification =
         Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("Caracal Linux Environment")
-            .setContentText("Linux display and audio services are active")
+            .setContentTitle(getString(R.string.notif_title))
+            .setContentText(getString(R.string.notif_text))
             .setSmallIcon(android.R.drawable.stat_notify_more)
             .setOngoing(true)
             .build()

@@ -151,15 +151,17 @@ class AppStoreActivity : Activity() {
     }
 
     private fun renderApps() {
-        val rootfsState = if (storeManager.isRootfsReady()) "" else " · bootstrap needed"
-        summaryView.text = "${allCompatible.size} compatible · $hiddenCount other-arch hidden$rootfsState"
+        val rootfsState =
+            if (storeManager.isRootfsReady()) "" else getString(R.string.store_legacy_bootstrap_needed)
+        summaryView.text =
+            getString(R.string.store_legacy_summary, allCompatible.size, hiddenCount, rootfsState)
         listContainer.removeAllViews()
 
         val filtered = filterApps(allCompatible, installedPackages, hostArch, selectedCategory, searchQuery)
         if (filtered.isEmpty()) {
             listContainer.addView(
                 TextView(this).apply {
-                    text = "No matching ${hostArch.catalogArch} apps found."
+                    text = getString(R.string.store_legacy_empty, hostArch.catalogArch)
                     setTextColor(Color.parseColor(AppStoreViews.COLOR_TEXT_MUTED))
                     setPadding(EMPTY_PAD_H, EMPTY_PAD_V, EMPTY_PAD_H, EMPTY_PAD_V)
                 },
@@ -224,7 +226,12 @@ class AppStoreActivity : Activity() {
                 launchIntent = launchIntent,
                 icon = icon,
             )
-        val msg = if (pinned) "Pinned ${app.name}" else "Shortcut pinning unsupported by launcher"
+        val msg =
+            if (pinned) {
+                getString(R.string.msg_shortcut_added, app.name)
+            } else {
+                getString(R.string.msg_shortcut_unsupported)
+            }
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
         appendLog(msg)
     }

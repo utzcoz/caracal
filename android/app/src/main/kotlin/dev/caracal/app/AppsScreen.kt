@@ -50,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -126,7 +127,10 @@ internal fun AppsScreen(
                     }
                     if (starterApps.isNotEmpty()) {
                         item(key = "starters-title", span = { GridItemSpan(maxLineSpan) }) {
-                            SectionHeader(title = "Recommended Apps", count = starterApps.size)
+                            SectionHeader(
+                                title = stringResource(R.string.apps_section_recommended),
+                                count = starterApps.size,
+                            )
                         }
                         items(items = starterApps, key = { "starter-${it.id}" }) { app ->
                             CatalogAppCard(
@@ -144,7 +148,10 @@ internal fun AppsScreen(
                     }
                 } else {
                     item(key = "installed-title", span = { GridItemSpan(maxLineSpan) }) {
-                        SectionHeader(title = "Installed Apps", count = installedApps.size)
+                        SectionHeader(
+                            title = stringResource(R.string.apps_section_installed),
+                            count = installedApps.size,
+                        )
                     }
                     items(items = installedApps, key = { "installed-${it.id}" }) { app ->
                         CatalogAppCard(
@@ -187,12 +194,12 @@ private fun AppsHeader(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                text = "Apps",
+                text = stringResource(R.string.apps_title),
                 style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.onBackground,
             )
             StatusPill(
-                label = "Debian $debianVersion · $archBadge",
+                label = stringResource(R.string.apps_debian_badge, debianVersion, archBadge),
                 containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                 contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
             )
@@ -200,7 +207,7 @@ private fun AppsHeader(
         FilledTonalIconButton(onClick = onRefresh) {
             Icon(
                 imageVector = Icons.Rounded.Refresh,
-                contentDescription = "Refresh apps",
+                contentDescription = stringResource(R.string.apps_refresh_cd),
             )
         }
     }
@@ -278,12 +285,12 @@ private fun EmptyDesktopCard(onOpenStore: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "Your workspace is ready",
+                text = stringResource(R.string.apps_empty_title),
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
-                text = "Install a recommended app below or browse the Store to add Linux desktop software.",
+                text = stringResource(R.string.apps_empty_body),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -297,7 +304,7 @@ private fun EmptyDesktopCard(onOpenStore: () -> Unit) {
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(text = "Open Store")
+                Text(text = stringResource(R.string.apps_open_store))
             }
         }
     }
@@ -346,8 +353,8 @@ internal fun CatalogAppCard(
     onSelect: (() -> Unit)? = null,
 ) {
     val spec = app.resolveFor(hostArch)
-    val categoriesText = app.categories.joinToString(" · ") { formatCategoryLabel(it) }
-    val sourceText = formatPackageSourceLabel(spec)
+    val categoriesText = app.categories.map { localizedCategoryLabel(it) }.joinToString(" · ")
+    val sourceText = localizedPackageSourceLabel(spec)
     val activeAppOp = activeOperation?.takeIf { it.appId == app.id }
     val isThisAppBusy = activeAppOp != null
     val containerColor =
@@ -386,7 +393,7 @@ internal fun CatalogAppCard(
                 )
                 if (installed) {
                     StatusPill(
-                        label = "Installed",
+                        label = stringResource(R.string.badge_installed),
                         icon = Icons.Rounded.CheckCircle,
                         containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                         contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -440,7 +447,10 @@ internal fun CatalogAppCard(
                                 strokeWidth = 2.dp,
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(text = activeAppOp.buttonLabel)
+                            Text(
+                                text =
+                                    activeAppOp.buttonLabel.ifBlank { stringResource(R.string.op_working) },
+                            )
                         } else {
                             Icon(
                                 imageVector = Icons.Rounded.PlayArrow,
@@ -448,7 +458,7 @@ internal fun CatalogAppCard(
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(text = "Launch")
+                            Text(text = stringResource(R.string.action_launch))
                         }
                     }
                     FilledTonalButton(
@@ -462,7 +472,7 @@ internal fun CatalogAppCard(
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(text = "Pin")
+                        Text(text = stringResource(R.string.action_pin))
                     }
                     OutlinedButton(
                         onClick = { onUninstall(app) },
@@ -475,7 +485,7 @@ internal fun CatalogAppCard(
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(text = "Uninstall")
+                        Text(text = stringResource(R.string.action_uninstall))
                     }
                 } else {
                     Button(
@@ -489,7 +499,10 @@ internal fun CatalogAppCard(
                                 strokeWidth = 2.dp,
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(text = activeAppOp.buttonLabel)
+                            Text(
+                                text =
+                                    activeAppOp.buttonLabel.ifBlank { stringResource(R.string.op_working) },
+                            )
                         } else {
                             Icon(
                                 imageVector = Icons.Rounded.Download,
@@ -497,7 +510,7 @@ internal fun CatalogAppCard(
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(text = "Install")
+                            Text(text = stringResource(R.string.action_install))
                         }
                     }
                 }

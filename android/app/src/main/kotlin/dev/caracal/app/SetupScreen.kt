@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.caracal.backend.tracebox.RootfsProvisioner
@@ -70,9 +71,9 @@ internal fun SetupScreen(
         try {
             context.startActivity(PhantomProcessDetector.devOptionsIntent())
         } catch (_: ActivityNotFoundException) {
-            localError = "Developer Options are unavailable on this device."
+            localError = context.getString(R.string.setup_err_dev_unavailable)
         } catch (_: SecurityException) {
-            localError = "Unable to open Developer Options directly."
+            localError = context.getString(R.string.setup_err_dev_denied)
         }
     }
 
@@ -108,7 +109,7 @@ internal fun SetupScreen(
                         )
                         if (phantomStatus.monitoringEnabled) {
                             BackgroundProcessCard(
-                                summary = phantomStatus.summary,
+                                summary = localizedPhantomSummary(phantomStatus),
                                 onOpenDevOptions = openDevOptions,
                             )
                         }
@@ -135,7 +136,7 @@ internal fun SetupScreen(
                     )
                     if (phantomStatus.monitoringEnabled) {
                         BackgroundProcessCard(
-                            summary = phantomStatus.summary,
+                            summary = localizedPhantomSummary(phantomStatus),
                             onOpenDevOptions = openDevOptions,
                         )
                     }
@@ -179,13 +180,13 @@ private fun SetupBrandShowcase(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = "Welcome to Caracal",
+                text = stringResource(R.string.setup_welcome),
                 style = MaterialTheme.typography.headlineLarge,
                 color = MaterialTheme.colorScheme.onBackground,
                 textAlign = textAlign,
             )
             Text(
-                text = "Run hardware-accelerated Linux desktop applications in native Android windows.",
+                text = stringResource(R.string.setup_subtitle),
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = textAlign,
@@ -199,18 +200,18 @@ private fun SetupBrandShowcase(
             ) {
                 CapabilityRow(
                     icon = Icons.AutoMirrored.Rounded.ViewQuilt,
-                    title = "Native Wayland Windows",
-                    detail = "Multi-window desktop apps with keyboard, mouse, and clipboard support.",
+                    title = stringResource(R.string.setup_cap_wayland_title),
+                    detail = stringResource(R.string.setup_cap_wayland_detail),
                 )
                 CapabilityRow(
                     icon = Icons.Rounded.Speed,
-                    title = "Hardware-Accelerated Graphics",
-                    detail = "Isolated Vulkan rendering bridge for smooth desktop performance.",
+                    title = stringResource(R.string.setup_cap_gpu_title),
+                    detail = stringResource(R.string.setup_cap_gpu_detail),
                 )
                 CapabilityRow(
                     icon = Icons.Rounded.Security,
-                    title = "Isolated Standard Workspace",
-                    detail = "No root required. Apps run as a standard user with restricted access.",
+                    title = stringResource(R.string.setup_cap_isolated_title),
+                    detail = stringResource(R.string.setup_cap_isolated_detail),
                 )
             }
         }
@@ -280,7 +281,7 @@ internal fun MigratingScreen(
                     CaracalBrandIcon(modifier = Modifier.padding(12.dp).size(64.dp))
                 }
                 Text(
-                    text = "Updating Linux Environment",
+                    text = stringResource(R.string.migrating_title),
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onBackground,
                     textAlign = TextAlign.Center,
@@ -301,7 +302,7 @@ internal fun MigratingScreen(
                         textAlign = TextAlign.Center,
                     )
                     Text(
-                        text = "Your personal files and installed apps are preserved.",
+                        text = stringResource(R.string.migrating_subtitle),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -328,7 +329,7 @@ private fun SystemRequirementsCard(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "SYSTEM REQUIREMENTS",
+                text = stringResource(R.string.setup_req_header),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
             )
@@ -343,22 +344,20 @@ private fun SystemRequirementsCard(
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
                 StatusPill(
-                    label = "Isolated Runtime",
+                    label = stringResource(R.string.setup_isolated_runtime),
                     icon = Icons.Rounded.Security,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     contentColor = MaterialTheme.colorScheme.onSurface,
                 )
                 StatusPill(
-                    label = "Debian 13 · $sizeText",
+                    label = stringResource(R.string.setup_debian_size, sizeText),
                     icon = Icons.Rounded.Download,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Text(
-                text =
-                    "Downloads a SHA-256-verified Debian 13 system image, configures DNS and package " +
-                        "management, and installs local display services.",
+                text = stringResource(R.string.setup_req_desc),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -392,15 +391,13 @@ internal fun BackgroundProcessCard(
                     modifier = Modifier.size(20.dp),
                 )
                 Text(
-                    text = "Background Process Limit",
+                    text = stringResource(R.string.bg_proc_title),
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                 )
             }
             Text(
-                text =
-                    "$summary Android may stop background Linux processes unexpectedly. " +
-                        "Disable the child process limit in Developer Options for reliable multitasking.",
+                text = stringResource(R.string.bg_proc_body, summary),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
             )
@@ -414,7 +411,7 @@ internal fun BackgroundProcessCard(
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(text = "Open Developer Options")
+                Text(text = stringResource(R.string.bg_proc_open_dev))
             }
         }
     }
@@ -428,11 +425,14 @@ private fun SetupProgressCard(
     onInitialize: () -> Unit,
 ) {
     val buttonLabel =
-        when {
-            state.isRunning -> "Setting up\u2026"
-            errorMessage != null -> "Try Again"
-            else -> "Set Up Linux Environment"
-        }
+        stringResource(
+            when {
+                state.isRunning -> R.string.setup_btn_running
+                errorMessage != null -> R.string.setup_btn_retry
+                else -> R.string.setup_btn_start
+            },
+        )
+    val statusText = state.statusMessage.ifBlank { stringResource(R.string.setup_ready_default) }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -451,7 +451,7 @@ private fun SetupProgressCard(
                 trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             )
             Text(
-                text = state.statusMessage,
+                text = statusText,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

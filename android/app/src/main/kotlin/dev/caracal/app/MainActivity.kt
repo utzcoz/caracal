@@ -6,6 +6,7 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import dev.caracal.backend.tracebox.HostDnsResolver
@@ -72,10 +74,10 @@ import java.util.concurrent.Executors
 import org.json.JSONException
 
 class MainActivity : ComponentActivity() {
-    internal enum class Tab(val label: String, val icon: ImageVector) {
-        APPS("Apps", Icons.Rounded.Apps),
-        STORE("Store", Icons.Rounded.Storefront),
-        SETTINGS("Settings", Icons.Rounded.Settings),
+    internal enum class Tab(@StringRes val labelRes: Int, val icon: ImageVector) {
+        APPS(R.string.nav_apps, Icons.Rounded.Apps),
+        STORE(R.string.nav_store, Icons.Rounded.Storefront),
+        SETTINGS(R.string.nav_settings, Icons.Rounded.Settings),
     }
 
     private enum class ScreenMode {
@@ -93,20 +95,21 @@ class MainActivity : ComponentActivity() {
     private var screenMode by mutableStateOf(ScreenMode.SETUP)
     private var activeTab by mutableStateOf(Tab.APPS)
     private var setupState by mutableStateOf(SetupUiState())
-    private var migrationStep by mutableStateOf("Verifying Linux environment\u2026")
+    private var migrationStep by mutableStateOf("")
     private var compatibleApps by mutableStateOf<List<CatalogManager.CatalogApp>>(emptyList())
     private var hiddenCount by mutableIntStateOf(0)
     private var installedPackages by mutableStateOf<Set<String>>(emptySet())
     private var debianVersion by mutableStateOf("13")
     private var schemaVersion by mutableIntStateOf(SubsystemMigrator.CURRENT_SCHEMA_VERSION)
     private var compositorReady by mutableStateOf(false)
-    private var dnsSummary by mutableStateOf("Unknown")
+    private var dnsSummary by mutableStateOf("")
     private var landlockAbi by mutableIntStateOf(0)
     private var updateInfo by mutableStateOf<SystemUpdateInfo?>(null)
     private var isCheckingUpdates by mutableStateOf(false)
     private var activeOperation by mutableStateOf<ActiveAppOperation?>(null)
     private var dynamicColorEnabled by mutableStateOf(false)
     private var upscaleEnabled by mutableStateOf(false)
+    private var selectedLanguage by mutableStateOf(AppLanguage.SYSTEM)
     private var appVersionName by mutableStateOf(DEFAULT_APP_VERSION)
     private var pendingSnackbar by mutableStateOf<Pair<Long, String>?>(null)
     private var snackbarSeq = 0L
@@ -121,7 +124,10 @@ class MainActivity : ComponentActivity() {
         storeManager = AppStoreManager(applicationContext, backend)
         dynamicColorEnabled = CaracalPreferences.isDynamicColorEnabled(applicationContext)
         upscaleEnabled = CaracalPreferences.isUpscaleEnabled(applicationContext)
+        selectedLanguage = AppLanguageManager.currentLanguage(applicationContext)
         appVersionName = readAppVersionName(this)
+        migrationStep = getString(R.string.migrating_verifying)
+        dnsSummary = getString(R.string.status_unknown)
 
         if (hasAutostartIntent(intent)) {
             screenMode = ScreenMode.AUTOSTART
@@ -147,6 +153,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        selectedLanguage = AppLanguageManager.currentLanguage(applicationContext)
         if (screenMode == ScreenMode.SHELL) refreshState()
     }
 
@@ -170,18 +177,18 @@ class MainActivity : ComponentActivity() {
             AppActionCallbacks(
                 onInstall = { app ->
                     runStoreOp(
-                        label = "Installing ${app.name}\u2026",
+                        label = getString(R.string.op_installing_app, app.name),
                         appId = app.id,
-                        buttonLabel = "Installing\u2026",
+                        buttonLabel = getString(R.string.op_installing),
                     ) { log ->
                         storeManager.installApp(app, hostArch, log)
                     }
                 },
                 onUninstall = { app ->
                     runStoreOp(
-                        label = "Uninstalling ${app.name}\u2026",
+                        label = getString(R.string.op_uninstalling_app, app.name),
                         appId = app.id,
-                        buttonLabel = "Removing\u2026",
+                        buttonLabel = getString(R.string.op_removing),
                     ) { log ->
                         storeManager.uninstallApp(app, hostArch, log)
                     }
@@ -189,9 +196,9 @@ class MainActivity : ComponentActivity() {
                 onLaunch = { app ->
                     val starterDisplayId = safeDisplayId()
                     runStoreOp(
-                        label = "Launching ${app.name}\u2026",
+                        label = getString(R.string.op_launching_app, app.name),
                         appId = app.id,
-                        buttonLabel = "Opening\u2026",
+                        buttonLabel = getString(R.string.op_opening),
                     ) { log ->
                         storeManager.launchApp(
                             app = app,
@@ -274,6 +281,7 @@ class MainActivity : ComponentActivity() {
                                         appVersionName = appVersionName,
                                         dynamicColorEnabled = dynamicColorEnabled,
                                         upscaleEnabled = upscaleEnabled,
+                                        selectedLanguage = selectedLanguage,
                                         activeOperation = activeOperation,
                                     ),
                                 onCheckUpdates = ::checkSystemUpdates,
@@ -291,6 +299,10 @@ class MainActivity : ComponentActivity() {
                                         Unit
                                     }
                                 },
+                                onSelectLanguage = { language ->
+                                    selectedLanguage = language
+                                    AppLanguageManager.applyLanguage(this, language)
+                                },
                                 onOpenLicenses = { entryId -> openLicenses(this, entryId) },
                                 onResetConfirmed = ::resetEnvironment,
                                 onOpenDiagnostics = {
@@ -305,7 +317,7 @@ class MainActivity : ComponentActivity() {
 
     private fun startMigrationThenShell(rootfs: File) {
         screenMode = ScreenMode.MIGRATING
-        migrationStep = "Verifying Linux environment\u2026"
+        migrationStep = getString(R.string.migrating_verifying)
         executor.execute {
             val pkgInfo = runCatching { packageManager.getPackageInfo(packageName, 0) }.getOrNull()
             val versionCode = pkgInfo?.longVersionCode ?: 1L
@@ -325,7 +337,7 @@ class MainActivity : ComponentActivity() {
             val dns = runCatching {
                 HostDnsResolver.activeDnsSummary(applicationContext)
             }
-                .getOrDefault("Unavailable")
+                .getOrDefault(getString(R.string.status_unavailable))
             runOnUiThread {
                 landlockAbi = caps.landlockAbi
                 dnsSummary = dns
@@ -348,7 +360,7 @@ class MainActivity : ComponentActivity() {
             SetupUiState(
                 isRunning = true,
                 progress = PROGRESS_START,
-                statusMessage = "Preparing download\u2026",
+                statusMessage = getString(R.string.setup_progress_prepare),
                 errorMessage = null,
             )
         executor.execute {
@@ -371,11 +383,11 @@ class MainActivity : ComponentActivity() {
                         refreshState()
                     }
                     .onFailure { err ->
+                        val reason = err.message ?: getString(R.string.setup_err_unexpected)
                         setupState =
                             setupState.copy(
                                 isRunning = false,
-                                errorMessage =
-                                    "Setup could not finish: ${err.message ?: "unexpected error"}.",
+                                errorMessage = getString(R.string.setup_err_failed, reason),
                             )
                     }
             }
@@ -391,7 +403,7 @@ class MainActivity : ComponentActivity() {
             val dns = runCatching {
                 HostDnsResolver.activeDnsSummary(applicationContext)
             }
-                .getOrDefault("Unavailable")
+                .getOrDefault(getString(R.string.status_unavailable))
             val caps = backend.probeCapabilities()
             try {
                 val catalog = CatalogManager.loadVerifiedCatalog(applicationContext)
@@ -421,7 +433,7 @@ class MainActivity : ComponentActivity() {
     private fun runStoreOp(
         label: String,
         appId: String? = null,
-        buttonLabel: String = "Working\u2026",
+        buttonLabel: String = getString(R.string.op_working),
         onComplete: ((StoreOpResult) -> Unit)? = null,
         op: ((String) -> Unit) -> StoreOpResult,
     ) {
@@ -475,15 +487,15 @@ class MainActivity : ComponentActivity() {
     private fun upgradeSystemPackages() {
         if (activeOperation != null || isCheckingUpdates) return
         runStoreOp(
-            label = "Installing system updates\u2026",
-            buttonLabel = "Updating\u2026",
+            label = getString(R.string.op_updating_sys),
+            buttonLabel = getString(R.string.op_updating),
             onComplete = { result ->
                 if (result.success) {
                     updateInfo =
                         SystemUpdateInfo(
                             upgradableCount = 0,
                             packageNames = emptyList(),
-                            summary = "All system packages are up to date.",
+                            summary = getString(R.string.msg_all_up_to_date),
                         )
                 }
             },
@@ -504,7 +516,7 @@ class MainActivity : ComponentActivity() {
                 setupState = SetupUiState()
                 screenMode = ScreenMode.SETUP
                 snackbarSeq += 1L
-                pendingSnackbar = snackbarSeq to "Linux environment reset."
+                pendingSnackbar = snackbarSeq to getString(R.string.msg_env_reset)
             }
         }
     }
@@ -573,15 +585,19 @@ private fun executeSetupPipeline(
                 }
             onProgress(
                 frac.coerceIn(PROGRESS_START, PROGRESS_DOWNLOAD_END),
-                "Downloading Debian 13\u2026 ${formatBytesMb(done)} / ${formatBytesMb(total)}",
+                activity.getString(
+                    R.string.setup_progress_download,
+                    formatBytesMb(done),
+                    formatBytesMb(total),
+                ),
             )
         }
     }
-    onProgress(PROGRESS_EXTRACT, "Verifying integrity and extracting system image\u2026")
+    onProgress(PROGRESS_EXTRACT, activity.getString(R.string.setup_progress_extract))
     RootfsProvisioner.extractTarGz(tar, rootfs)
-    onProgress(PROGRESS_OVERLAY, "Configuring display and runtime services\u2026")
+    onProgress(PROGRESS_OVERLAY, activity.getString(R.string.setup_progress_overlay))
     RootfsProvisioner.applyGuestOverlay(activity.applicationContext, rootfs)
-    onProgress(PROGRESS_MIGRATE, "Completing workspace setup\u2026")
+    onProgress(PROGRESS_MIGRATE, activity.getString(R.string.setup_progress_migrate))
     val pkgInfo = runCatching { activity.packageManager.getPackageInfo(activity.packageName, 0) }.getOrNull()
     SubsystemMigrator.migrateIfNeeded(
         context = activity.applicationContext,
@@ -589,7 +605,7 @@ private fun executeSetupPipeline(
         apkVersionCode = pkgInfo?.longVersionCode ?: 1L,
         apkVersionName = pkgInfo?.versionName.orEmpty().ifEmpty { "0.5.0" },
     )
-    onProgress(1f, "Setup complete.")
+    onProgress(1f, activity.getString(R.string.setup_progress_done))
 }
 
 private fun pinAppShortcut(activity: ComponentActivity, app: CatalogManager.CatalogApp): String {
@@ -604,9 +620,9 @@ private fun pinAppShortcut(activity: ComponentActivity, app: CatalogManager.Cata
             icon = icon,
         )
     return if (pinned) {
-        "Added ${app.name} to your home screen."
+        activity.getString(R.string.msg_shortcut_added, app.name)
     } else {
-        "Your launcher does not support pinning shortcuts."
+        activity.getString(R.string.msg_shortcut_unsupported)
     }
 }
 
@@ -670,7 +686,7 @@ internal fun AdaptiveShell(
                                     hasUpdates = hasUpdates,
                                 )
                             },
-                            label = { Text(text = tab.label) },
+                            label = { Text(text = stringResource(tab.labelRes)) },
                         )
                     }
                 }
@@ -705,7 +721,7 @@ internal fun AdaptiveShell(
                                         hasUpdates = hasUpdates,
                                     )
                                 },
-                                label = { Text(text = tab.label) },
+                                label = { Text(text = stringResource(tab.labelRes)) },
                             )
                         }
                     }
@@ -749,12 +765,12 @@ private fun CaracalPermanentDrawer(
                 }
                 Column {
                     Text(
-                        text = "Caracal",
+                        text = stringResource(R.string.app_name),
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = "Linux Workspace",
+                        text = stringResource(R.string.drawer_subtitle),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -763,7 +779,7 @@ private fun CaracalPermanentDrawer(
 
             MainActivity.Tab.entries.forEach { tab ->
                 NavigationDrawerItem(
-                    label = { Text(text = tab.label) },
+                    label = { Text(text = stringResource(tab.labelRes)) },
                     selected = tab == activeTab,
                     onClick = { onSelectTab(tab) },
                     icon = { Icon(imageVector = tab.icon, contentDescription = null) },
@@ -787,7 +803,7 @@ private fun CaracalPermanentDrawer(
                 modifier = Modifier.padding(horizontal = 8.dp),
             )
             Text(
-                text = "Caracal $appVersionName",
+                text = stringResource(R.string.version_label, appVersionName),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
@@ -801,12 +817,13 @@ private fun TabIconWithBadge(
     tab: MainActivity.Tab,
     hasUpdates: Boolean,
 ) {
+    val label = stringResource(tab.labelRes)
     if (tab == MainActivity.Tab.SETTINGS && hasUpdates) {
         BadgedBox(badge = { Badge() }) {
-            Icon(imageVector = tab.icon, contentDescription = tab.label)
+            Icon(imageVector = tab.icon, contentDescription = label)
         }
     } else {
-        Icon(imageVector = tab.icon, contentDescription = tab.label)
+        Icon(imageVector = tab.icon, contentDescription = label)
     }
 }
 

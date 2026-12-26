@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
@@ -146,7 +147,7 @@ class CaracalScreensTest {
     }
 
     @Test
-    @Config(sdk = [35], qualifiers = "w412dp-h1800dp")
+    @Config(sdk = [35], qualifiers = "w412dp-h2200dp")
     fun settingsScreenHidesDisabledHintAndOpensLicenses() {
         Settings.Global.putString(context.contentResolver, PHANTOM_KEY, "false")
         val openedLicenseIds = mutableListOf<String?>()
@@ -182,8 +183,8 @@ class CaracalScreensTest {
         composeRule.onNodeWithText("Background Process Limit").assertDoesNotExist()
         composeRule.onNodeWithText("On-device AI window upscaling").assertExists()
 
-        composeRule.onNodeWithText("Open-Source Licenses").performClick()
-        composeRule.onNodeWithText("Caracal License").performClick()
+        composeRule.onNodeWithText("Open-Source Licenses").performScrollTo().performClick()
+        composeRule.onNodeWithText("Caracal License").performScrollTo().performClick()
         assertEquals(2, openedLicenseIds.size)
         assertNull(openedLicenseIds[0])
         assertEquals(LicenseRepository.CARACAL_ID, openedLicenseIds[1])

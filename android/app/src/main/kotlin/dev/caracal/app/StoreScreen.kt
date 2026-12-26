@@ -63,6 +63,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -176,7 +177,10 @@ internal fun StoreScreen(
                 ActiveOperationCard(
                     message = op.message,
                     detail = op.detail,
-                    actionLabel = if (showLog) "Hide Log" else "Log",
+                    actionLabel =
+                        stringResource(
+                            if (showLog) R.string.store_log_hide else R.string.store_log_short,
+                        ),
                     onAction = { showLog = !showLog },
                     modifier =
                         Modifier.widthIn(max = if (useTwoPane) 1280.dp else 1000.dp)
@@ -339,9 +343,14 @@ private fun StoreHeader(
     val archLabel = formatArchBadge(hostArch)
     val subtitle =
         if (hiddenCount > 0) {
-            "${formatAppCount(compatibleCount)} available for $archLabel · $hiddenCount unavailable"
+            stringResource(
+                R.string.store_subtitle_hidden,
+                localizedAppCount(compatibleCount),
+                archLabel,
+                hiddenCount,
+            )
         } else {
-            "${formatAppCount(compatibleCount)} available for $archLabel"
+            stringResource(R.string.store_subtitle, localizedAppCount(compatibleCount), archLabel)
         }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
@@ -356,7 +365,7 @@ private fun StoreHeader(
             }
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "App Store",
+                    text = stringResource(R.string.store_title),
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
@@ -377,7 +386,7 @@ private fun StoreHeader(
                 contentColor = MaterialTheme.colorScheme.onSurface,
             )
             StatusPill(
-                label = "Verified Catalog",
+                label = stringResource(R.string.store_verified_catalog),
                 icon = Icons.Rounded.VerifiedUser,
                 containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                 contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -397,12 +406,15 @@ private fun StoreSearchField(
         modifier = Modifier.fillMaxWidth(),
         singleLine = true,
         shape = CircleShape,
-        placeholder = { Text(text = "Search apps") },
+        placeholder = { Text(text = stringResource(R.string.store_search_placeholder)) },
         leadingIcon = { Icon(imageVector = Icons.Rounded.Search, contentDescription = null) },
         trailingIcon = {
             if (query.isNotEmpty()) {
                 IconButton(onClick = { onQueryChange("") }) {
-                    Icon(imageVector = Icons.Rounded.Close, contentDescription = "Clear search")
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.store_search_clear_cd),
+                    )
                 }
             }
         },
@@ -416,12 +428,7 @@ private fun StoreCategoryStrip(
 ) {
     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items(items = STORE_CATEGORIES, key = { it }) { rawCategory ->
-            val label =
-                if (rawCategory == CATEGORY_ALL || rawCategory == CATEGORY_INSTALLED) {
-                    rawCategory
-                } else {
-                    formatCategoryLabel(rawCategory)
-                }
+            val label = localizedCategoryLabel(rawCategory)
             FilterChip(
                 selected = rawCategory == selectedCategory,
                 onClick = { onSelectCategory(rawCategory) },
@@ -443,14 +450,21 @@ private fun StoreResultMetaRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = formatAppCount(count),
+            text = localizedAppCount(count),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.weight(1f),
         )
         AssistChip(
             onClick = onToggleLog,
-            label = { Text(text = if (showLog) "Hide Log" else "Activity Log") },
+            label = {
+                Text(
+                    text =
+                        stringResource(
+                            if (showLog) R.string.store_log_hide else R.string.store_log_activity,
+                        ),
+                )
+            },
             trailingIcon = {
                 Icon(
                     imageVector = if (showLog) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
@@ -471,7 +485,7 @@ private fun StoreEmptyCard() {
         color = MaterialTheme.colorScheme.surfaceContainer,
     ) {
         Text(
-            text = "No matching apps found. Try a different search term or category.",
+            text = stringResource(R.string.store_empty),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(24.dp),
@@ -504,7 +518,7 @@ private fun StoreAppDetailPane(
                 verticalArrangement = Arrangement.Center,
             ) {
                 Text(
-                    text = "Select an app to inspect package details and compatibility.",
+                    text = stringResource(R.string.store_detail_empty),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -538,7 +552,7 @@ private fun StoreAppDetailPane(
                 )
                 if (installed) {
                     StatusPill(
-                        label = "Installed",
+                        label = stringResource(R.string.badge_installed),
                         icon = Icons.Rounded.CheckCircle,
                         containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                         contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -552,7 +566,7 @@ private fun StoreAppDetailPane(
             ) {
                 app.categories.forEach { rawCat ->
                     StatusPill(
-                        label = formatCategoryLabel(rawCat),
+                        label = localizedCategoryLabel(rawCat),
                         containerColor = MaterialTheme.colorScheme.secondaryContainer,
                         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     )
@@ -591,14 +605,23 @@ private fun StoreAppDetailPane(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    DetailRow(label = "Architecture", value = hostArch.displayLabel)
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    DetailRow(label = "Source", value = formatPackageSourceLabel(spec))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    DetailRow(label = "Packages", value = spec.packages.joinToString(", "))
+                    DetailRow(
+                        label = stringResource(R.string.store_detail_arch),
+                        value = hostArch.displayLabel,
+                    )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     DetailRow(
-                        label = "Display Profile",
+                        label = stringResource(R.string.store_detail_source),
+                        value = localizedPackageSourceLabel(spec),
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    DetailRow(
+                        label = stringResource(R.string.store_detail_packages),
+                        value = spec.packages.joinToString(", "),
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    DetailRow(
+                        label = stringResource(R.string.store_detail_profile),
                         value = app.quirkProfile.ifEmpty { "wayland-native" },
                     )
                 }
@@ -620,7 +643,10 @@ private fun StoreAppDetailPane(
                                 strokeWidth = 2.dp,
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(text = activeAppOp.buttonLabel)
+                            Text(
+                                text =
+                                    activeAppOp.buttonLabel.ifBlank { stringResource(R.string.op_working) },
+                            )
                         } else {
                             Icon(
                                 imageVector = Icons.Rounded.PlayArrow,
@@ -628,7 +654,7 @@ private fun StoreAppDetailPane(
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(text = "Launch")
+                            Text(text = stringResource(R.string.action_launch))
                         }
                     }
                     FilledTonalButton(
@@ -642,7 +668,7 @@ private fun StoreAppDetailPane(
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(text = "Add to Home")
+                        Text(text = stringResource(R.string.action_add_to_home))
                     }
                     OutlinedButton(
                         onClick = { onUninstall(app) },
@@ -655,7 +681,7 @@ private fun StoreAppDetailPane(
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(text = "Uninstall")
+                        Text(text = stringResource(R.string.action_uninstall))
                     }
                 } else {
                     Button(
@@ -669,7 +695,10 @@ private fun StoreAppDetailPane(
                                 strokeWidth = 2.dp,
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(text = activeAppOp.buttonLabel)
+                            Text(
+                                text =
+                                    activeAppOp.buttonLabel.ifBlank { stringResource(R.string.op_working) },
+                            )
                         } else {
                             Icon(
                                 imageVector = Icons.Rounded.Download,
@@ -677,7 +706,7 @@ private fun StoreAppDetailPane(
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(text = "Install")
+                            Text(text = stringResource(R.string.action_install))
                         }
                     }
                 }
@@ -709,10 +738,22 @@ private fun StoreAppDetailDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                DetailRow(label = "Architecture", value = hostArch.displayLabel)
-                DetailRow(label = "Source", value = formatPackageSourceLabel(spec))
-                DetailRow(label = "Packages", value = spec.packages.joinToString(", "))
-                DetailRow(label = "Display Profile", value = app.quirkProfile.ifEmpty { "wayland-native" })
+                DetailRow(
+                    label = stringResource(R.string.store_detail_arch),
+                    value = hostArch.displayLabel,
+                )
+                DetailRow(
+                    label = stringResource(R.string.store_detail_source),
+                    value = localizedPackageSourceLabel(spec),
+                )
+                DetailRow(
+                    label = stringResource(R.string.store_detail_packages),
+                    value = spec.packages.joinToString(", "),
+                )
+                DetailRow(
+                    label = stringResource(R.string.store_detail_profile),
+                    value = app.quirkProfile.ifEmpty { "wayland-native" },
+                )
             }
         },
         dismissButton = {
@@ -721,10 +762,10 @@ private fun StoreAppDetailDialog(
                     onClick = { onRequestUninstall(app) },
                     enabled = !busy,
                 ) {
-                    Text(text = "Uninstall")
+                    Text(text = stringResource(R.string.action_uninstall))
                 }
             } else {
-                TextButton(onClick = onDismiss) { Text(text = "Close") }
+                TextButton(onClick = onDismiss) { Text(text = stringResource(R.string.action_close)) }
             }
         },
         confirmButton = {
@@ -736,7 +777,9 @@ private fun StoreAppDetailDialog(
                 enabled = !busy,
                 shape = CircleShape,
             ) {
-                Text(text = if (installed) "Launch" else "Install")
+                Text(
+                    text = stringResource(if (installed) R.string.action_launch else R.string.action_install),
+                )
             }
         },
     )
@@ -778,7 +821,7 @@ private fun StoreLogPanel(logLines: List<String>) {
             Text(
                 text =
                     if (logLines.isEmpty()) {
-                        "Package installation and update activity will appear here."
+                        stringResource(R.string.store_log_empty)
                     } else {
                         logLines.joinToString("\n")
                     },

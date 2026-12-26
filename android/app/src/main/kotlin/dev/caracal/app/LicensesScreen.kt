@@ -47,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -96,13 +97,13 @@ internal fun LicensesScreen(
                     if (!useTwoPane && compactDetailOpen && activeEntry != null) {
                         activeEntry.name
                     } else {
-                        "Open-Source Licenses"
+                        stringResource(R.string.licenses_title)
                     },
                 subtitle =
                     if (!useTwoPane && compactDetailOpen && activeEntry != null) {
                         activeEntry.spdxId
                     } else {
-                        "${allEntries.size} components and notices"
+                        stringResource(R.string.licenses_count, allEntries.size)
                     },
                 onBack = {
                     if (!useTwoPane && compactDetailOpen) {
@@ -174,7 +175,7 @@ private fun LicensesTopBar(
         IconButton(onClick = onBack) {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = "Navigate back",
+                contentDescription = stringResource(R.string.licenses_back_cd),
             )
         }
         Column(modifier = Modifier.weight(1f)) {
@@ -216,12 +217,15 @@ private fun LicenseListPane(
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             shape = CircleShape,
-            placeholder = { Text(text = "Search components or licenses") },
+            placeholder = { Text(text = stringResource(R.string.licenses_search_placeholder)) },
             leadingIcon = { Icon(imageVector = Icons.Rounded.Search, contentDescription = null) },
             trailingIcon = {
                 if (searchQuery.isNotEmpty()) {
                     IconButton(onClick = { onSearchChange("") }) {
-                        Icon(imageVector = Icons.Rounded.Close, contentDescription = "Clear search")
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.store_search_clear_cd),
+                        )
                     }
                 }
             },
@@ -232,7 +236,7 @@ private fun LicenseListPane(
                 FilterChip(
                     selected = category == selectedCategory,
                     onClick = { onCategoryChange(category) },
-                    label = { Text(text = category.label) },
+                    label = { Text(text = localizedLicenseCategoryLabel(category)) },
                     shape = CircleShape,
                 )
             }
@@ -245,7 +249,7 @@ private fun LicenseListPane(
                 color = MaterialTheme.colorScheme.surfaceContainer,
             ) {
                 Text(
-                    text = "No matching license entries found.",
+                    text = stringResource(R.string.licenses_empty),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(20.dp),
@@ -340,7 +344,7 @@ private fun LicenseEntryRow(
                         contentColor = MaterialTheme.colorScheme.onSurface,
                     )
                     StatusPill(
-                        label = entry.category.label,
+                        label = localizedLicenseCategoryLabel(entry.category),
                         containerColor = MaterialTheme.colorScheme.secondaryContainer,
                         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     )
@@ -374,7 +378,7 @@ private fun LicenseDetailPane(
                 verticalArrangement = Arrangement.Center,
             ) {
                 Text(
-                    text = "Select a component to inspect its license text and attribution notice.",
+                    text = stringResource(R.string.licenses_detail_empty),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -417,13 +421,13 @@ private fun LicenseDetailPane(
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
                 StatusPill(
-                    label = entry.category.label,
+                    label = localizedLicenseCategoryLabel(entry.category),
                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                 )
             }
             Text(
-                text = "Copyright: ${entry.copyright}",
+                text = stringResource(R.string.licenses_copyright, entry.copyright),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

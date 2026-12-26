@@ -37,7 +37,9 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
         windowToken = intent.getLongExtra(EXTRA_WINDOW_TOKEN, 0L)
         val width = intent.getIntExtra(EXTRA_WINDOW_WIDTH, DEFAULT_WIDTH)
         val height = intent.getIntExtra(EXTRA_WINDOW_HEIGHT, DEFAULT_HEIGHT)
-        val title = intent.getStringExtra(EXTRA_WINDOW_TITLE)?.takeIf { it.isNotBlank() } ?: "Caracal Window"
+        val title =
+            intent.getStringExtra(EXTRA_WINDOW_TITLE)?.takeIf { it.isNotBlank() }
+                ?: getString(R.string.window_default_title)
         windowTitle = title
         if (windowToken != 0L) {
             trackedTitles[windowToken] = title
@@ -283,17 +285,20 @@ internal object PhoneWindowChrome {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
         val keysButton =
-            buildActionButton(activity, "Keys", density) {
+            buildActionButton(activity, activity.getString(R.string.window_btn_keys), density) {
                 toggleSoftKeyboard(activity, surfaceView)
             }
         val rightClickButton =
-            buildActionButton(activity, "R-Click", density) {
+            buildActionButton(activity, activity.getString(R.string.window_btn_rclick), density) {
                 inputDispatcher.toggleRightClickArmed()
             }
         inputDispatcher.onRightClickStateChanged = { armed ->
             styleActionButton(rightClickButton, density, armed)
         }
-        val closeButton = buildActionButton(activity, "Close", density) { activity.finish() }
+        val closeButton =
+            buildActionButton(activity, activity.getString(R.string.window_btn_close), density) {
+                activity.finish()
+            }
         val padH = dpToPx(BAR_PAD_H_DP, density)
         return LinearLayout(activity).apply {
             tag = PHONE_BAR_TAG

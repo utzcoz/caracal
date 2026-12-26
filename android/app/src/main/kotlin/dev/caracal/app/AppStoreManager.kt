@@ -53,21 +53,21 @@ class AppStoreManager(
 
     fun updatePackages(onOutput: (String) -> Unit = {}): StoreOpResult =
         if (!isRootfsReady()) {
-            StoreRuntime.notReadyResult()
+            StoreRuntime.notReadyResult(env)
         } else {
             StorePackages.updateIndex(env, onOutput)
         }
 
     fun checkSystemUpdates(onOutput: (String) -> Unit = {}): SystemUpdateInfo =
         if (!isRootfsReady()) {
-            SystemUpdateInfo(0, emptyList(), "Debian 13 environment is not initialized yet.")
+            SystemUpdateInfo(0, emptyList(), appContext.getString(R.string.store_op_not_ready))
         } else {
             StorePackages.checkSystemUpdates(env, onOutput)
         }
 
     fun upgradeSystemPackages(onOutput: (String) -> Unit = {}): StoreOpResult =
         if (!isRootfsReady()) {
-            StoreRuntime.notReadyResult()
+            StoreRuntime.notReadyResult(env)
         } else {
             StorePackages.upgradeSystemPackages(env, onOutput)
         }
@@ -80,7 +80,7 @@ class AppStoreManager(
         hostArch: HostArchitecture = HostArchitecture.detect(),
         onOutput: (String) -> Unit = {},
     ): StoreOpResult =
-        StoreRuntime.preflightFailure(isRootfsReady(), app, hostArch)
+        StoreRuntime.preflightFailure(env, isRootfsReady(), app, hostArch)
             ?: StorePackages.runInstall(env, app.resolveFor(hostArch), onOutput)
 
     fun uninstallApp(
@@ -88,7 +88,7 @@ class AppStoreManager(
         hostArch: HostArchitecture = HostArchitecture.detect(),
         onOutput: (String) -> Unit = {},
     ): StoreOpResult =
-        StoreRuntime.preflightFailure(isRootfsReady(), app, hostArch)
+        StoreRuntime.preflightFailure(env, isRootfsReady(), app, hostArch)
             ?: StorePackages.runUninstall(env, app.resolveFor(hostArch), onOutput)
 
     fun launchApp(
@@ -97,7 +97,7 @@ class AppStoreManager(
         onOutput: (String) -> Unit = {},
         launchDisplayId: Int? = null,
     ): StoreOpResult {
-        val guard = StoreRuntime.preflightFailure(isRootfsReady(), app, hostArch)
+        val guard = StoreRuntime.preflightFailure(env, isRootfsReady(), app, hostArch)
         val sessionDir = CaracalHostService.sessionDir(appContext).apply { mkdirs() }
         val xdgDir = CaracalHostService.xdgDir(appContext).apply { mkdirs() }
         if (launchDisplayId != null) {
@@ -106,7 +106,11 @@ class AppStoreManager(
         return when {
             guard != null -> guard
             !StoreRuntime.ensureBrokerAndCompositor(env, sessionDir, xdgDir, onOutput) ->
-                StoreOpResult(success = false, exitCode = -1, message = "Compositor failed to connect")
+                StoreOpResult(
+                    success = false,
+                    exitCode = -1,
+                    message = appContext.getString(R.string.store_op_compositor_failed),
+                )
             else -> {
                 syncHostDisplayMetrics(resolveLaunchDisplayId(launchDisplayId))
                 StoreRuntime.launchDesktopApp(env, xdgDir, app, hostArch, onOutput)
@@ -310,14 +314,15 @@ private object StoreRuntime {
     private const val GUEST_PULSE_SERVER = "unix:/run/user/1000/pulse/native"
     private const val GUEST_SHIM_SO = "/usr/local/lib/libcaracal_shim.so"
 
-    fun notReadyResult(): StoreOpResult =
+    fun notReadyResult(env: StoreEnvironment): StoreOpResult =
         StoreOpResult(
             success = false,
             exitCode = -1,
-            message = "Debian 13 environment is not initialized yet.",
+            message = env.appContext.getString(R.string.store_op_not_ready),
         )
 
     fun preflightFailure(
+        env: StoreEnvironment,
         rootfsReady: Boolean,
         app: CatalogManager.CatalogApp,
         hostArch: HostArchitecture,
@@ -327,14 +332,14 @@ private object StoreRuntime {
                 StoreOpResult(
                     success = false,
                     exitCode = -1,
-                    message = "${app.name} does not support ${hostArch.displayLabel}",
+                    message =
+                        env.appContext.getString(
+                            R.string.store_op_not_supported,
+                            app.name,
+                            hostArch.displayLabel,
+                        ),
                 )
-            !rootfsReady ->
-                StoreOpResult(
-                    success = false,
-                    exitCode = -1,
-                    message = "Debian 13 rootfs not ready. Return to Home and tap Bootstrap first.",
-                )
+            !rootfsReady -> notReadyResult(env)
             else -> null
         }
 
@@ -424,7 +429,11 @@ private object StoreRuntime {
             )
         onOutput("Launching ${app.name} (${hostArch.catalogArch}): ${resolved.exec}")
         startDetachedShell(env, spec, onOutput, "app_${app.id}")
-        return StoreOpResult(success = true, exitCode = 0, message = "Launched ${app.name}")
+        return StoreOpResult(
+            success = true,
+            exitCode = 0,
+            message = env.appContext.getString(R.string.store_op_launched, app.name),
+        )
     }
 
     fun runRootfsShell(env: StoreEnvironment, spec: ShellLaunchSpec, onOutput: (String) -> Unit): Int {
@@ -609,7 +618,12 @@ private object StorePackages {
         onOutput("Updating APT package index...")
         val cmd = "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get update"
         val exitCode = StoreRuntime.runRootfsShell(env, ShellLaunchSpec(cmd), onOutput)
-        val msg = if (exitCode == 0) "Package index updated" else "apt-get update failed (exit=$exitCode)"
+        val msg =
+            if (exitCode == 0) {
+                env.appContext.getString(R.string.store_op_pkg_index_updated)
+            } else {
+                env.appContext.getString(R.string.store_op_apt_update_failed, exitCode)
+            }
         return StoreOpResult(success = exitCode == 0, exitCode = exitCode, message = msg)
     }
 
@@ -623,20 +637,28 @@ private object StorePackages {
             )
         val info =
             if (updateExit != 0) {
-                SystemUpdateInfo(0, emptyList(), "apt-get update failed (exit=$updateExit)")
+                SystemUpdateInfo(
+                    0,
+                    emptyList(),
+                    env.appContext.getString(R.string.store_op_apt_update_failed, updateExit),
+                )
             } else {
                 val lines = ArrayList<String>()
                 val simCmd = "/usr/bin/apt-get -s -o Debug::NoLocking=true upgrade"
                 val simExit = StoreRuntime.runRootfsShell(env, ShellLaunchSpec(simCmd)) { lines.add(it) }
                 if (simExit != 0) {
-                    SystemUpdateInfo(0, emptyList(), "Update check failed (exit=$simExit)")
+                    SystemUpdateInfo(
+                        0,
+                        emptyList(),
+                        env.appContext.getString(R.string.store_op_update_check_failed, simExit),
+                    )
                 } else {
                     val packages = AppStoreManager.parseUpgradablePackages(lines.joinToString("\n"))
                     val summary =
                         when (packages.size) {
-                            0 -> "System is up to date"
-                            1 -> "1 package update available"
-                            else -> "${packages.size} package updates available"
+                            0 -> env.appContext.getString(R.string.store_op_sys_up_to_date)
+                            1 -> env.appContext.getString(R.string.store_op_pkg_update_one)
+                            else -> env.appContext.getString(R.string.store_op_pkg_update_many, packages.size)
                         }
                     onOutput(summary)
                     SystemUpdateInfo(packages.size, packages, summary)
@@ -675,7 +697,7 @@ private object StorePackages {
             StoreOpResult(
                 success = false,
                 exitCode = recoverExit,
-                message = "dpkg recovery failed (exit=$recoverExit)",
+                message = env.appContext.getString(R.string.store_op_dpkg_recovery_failed, recoverExit),
             )
         } else {
             null
@@ -689,7 +711,12 @@ private object StorePackages {
         onOutput("Upgrading system packages...")
         val cmd = "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get upgrade -y"
         val exitCode = StoreRuntime.runRootfsShell(env, ShellLaunchSpec(cmd), onOutput)
-        val msg = if (exitCode == 0) "System packages upgraded" else "apt-get upgrade failed (exit=$exitCode)"
+        val msg =
+            if (exitCode == 0) {
+                env.appContext.getString(R.string.store_op_sys_upgraded)
+            } else {
+                env.appContext.getString(R.string.store_op_apt_upgrade_failed, exitCode)
+            }
         return StoreOpResult(success = exitCode == 0, exitCode = exitCode, message = msg)
     }
 
@@ -706,10 +733,18 @@ private object StorePackages {
             }
         } catch (e: IOException) {
             onOutput("Install error: ${e.message}")
-            StoreOpResult(success = false, exitCode = -1, message = "Install failed: ${e.message}")
+            StoreOpResult(
+                success = false,
+                exitCode = -1,
+                message = env.appContext.getString(R.string.store_op_install_failed, e.message.orEmpty()),
+            )
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
-            StoreOpResult(success = false, exitCode = -1, message = "Install interrupted")
+            StoreOpResult(
+                success = false,
+                exitCode = -1,
+                message = env.appContext.getString(R.string.store_op_install_interrupted),
+            )
         }
 
     fun runUninstall(
@@ -724,7 +759,12 @@ private object StorePackages {
         val cmd = "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get remove -y -- $pkgArgs"
         onOutput("Removing ${spec.app.name} (${spec.hostArch.catalogArch})...")
         val exitCode = StoreRuntime.runRootfsShell(env, ShellLaunchSpec(cmd), onOutput)
-        val msg = if (exitCode == 0) "Removed ${spec.app.name}" else "apt-get remove failed (exit=$exitCode)"
+        val msg =
+            if (exitCode == 0) {
+                env.appContext.getString(R.string.store_op_removed, spec.app.name)
+            } else {
+                env.appContext.getString(R.string.store_op_remove_failed, exitCode)
+            }
         return StoreOpResult(success = exitCode == 0, exitCode = exitCode, message = msg)
     }
 
@@ -747,9 +787,13 @@ private object StorePackages {
         val exitCode = StoreRuntime.runRootfsShell(env, ShellLaunchSpec(cmd), onOutput)
         val msg =
             if (exitCode == 0) {
-                "Installed ${spec.app.name} (${spec.hostArch.catalogArch})"
+                env.appContext.getString(
+                    R.string.store_op_installed,
+                    spec.app.name,
+                    spec.hostArch.catalogArch,
+                )
             } else {
-                "apt-get install failed (exit=$exitCode)"
+                env.appContext.getString(R.string.store_op_install_exit_failed, exitCode)
             }
         return StoreOpResult(success = exitCode == 0, exitCode = exitCode, message = msg)
     }
@@ -779,9 +823,13 @@ private object StorePackages {
             val exitCode = StoreRuntime.runRootfsShell(env, ShellLaunchSpec(cmd, binds), onOutput)
             val msg =
                 if (exitCode == 0) {
-                    "Installed ${spec.app.name} (${spec.hostArch.catalogArch})"
+                    env.appContext.getString(
+                        R.string.store_op_installed,
+                        spec.app.name,
+                        spec.hostArch.catalogArch,
+                    )
                 } else {
-                    ".deb install failed (exit=$exitCode)"
+                    env.appContext.getString(R.string.store_op_deb_install_failed, exitCode)
                 }
             StoreOpResult(success = exitCode == 0, exitCode = exitCode, message = msg)
         } finally {

@@ -1,6 +1,7 @@
 package dev.caracal.app
 
 import android.content.ActivityNotFoundException
+import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +44,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -60,33 +62,34 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.caracal.backend.tracebox.SubsystemMigrator
 
 private enum class SettingsSection(
-    val title: String,
-    val subtitle: String,
+    @StringRes val titleRes: Int,
+    @StringRes val subtitleRes: Int,
     val icon: ImageVector,
 ) {
     GENERAL(
-        title = "General & Updates",
-        subtitle = "Debian updates and environment",
+        titleRes = R.string.settings_cat_general_title,
+        subtitleRes = R.string.settings_cat_general_subtitle,
         icon = Icons.Rounded.Tune,
     ),
     INPUT_SECURITY(
-        title = "Input & Security",
-        subtitle = "Keyboard, mouse, DNS, isolation",
+        titleRes = R.string.settings_cat_input_title,
+        subtitleRes = R.string.settings_cat_input_subtitle,
         icon = Icons.Rounded.Security,
     ),
     STORAGE_APPEARANCE(
-        title = "Storage & Appearance",
-        subtitle = "Files, packages, and theme",
+        titleRes = R.string.settings_cat_storage_title,
+        subtitleRes = R.string.settings_cat_storage_subtitle,
         icon = Icons.Rounded.Palette,
     ),
     ABOUT_LEGAL(
-        title = "About & Legal",
-        subtitle = "Version, licenses, diagnostics",
+        titleRes = R.string.settings_cat_about_title,
+        subtitleRes = R.string.settings_cat_about_subtitle,
         icon = Icons.Rounded.Info,
     ),
 }
@@ -103,6 +106,7 @@ internal fun SettingsScreen(
     onOpenDiagnostics: () -> Unit,
     modifier: Modifier = Modifier,
     onToggleUpscale: (Boolean) -> Unit = {},
+    onSelectLanguage: (AppLanguage) -> Unit = {},
 ) {
     val context = LocalContext.current
     val phantom = rememberPhantomProcessStatus()
@@ -130,16 +134,12 @@ internal fun SettingsScreen(
                     tint = MaterialTheme.colorScheme.error,
                 )
             },
-            title = { Text(text = "Reset Linux Environment?") },
-            text = {
-                Text(
-                    text =
-                        "This permanently deletes the local Debian 13 environment, installed apps, " +
-                            "and personal files inside Caracal. You will return to initial setup.",
-                )
-            },
+            title = { Text(text = stringResource(R.string.settings_reset_title)) },
+            text = { Text(text = stringResource(R.string.settings_reset_body)) },
             dismissButton = {
-                TextButton(onClick = { showResetDialog = false }) { Text(text = "Cancel") }
+                TextButton(onClick = { showResetDialog = false }) {
+                    Text(text = stringResource(R.string.action_cancel))
+                }
             },
             confirmButton = {
                 Button(
@@ -154,7 +154,7 @@ internal fun SettingsScreen(
                         ),
                     shape = CircleShape,
                 ) {
-                    Text(text = "Reset")
+                    Text(text = stringResource(R.string.action_reset))
                 }
             },
         )
@@ -187,7 +187,7 @@ internal fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
-                            text = "Settings",
+                            text = stringResource(R.string.settings_title),
                             style = MaterialTheme.typography.headlineSmall,
                             color = MaterialTheme.colorScheme.onBackground,
                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
@@ -217,15 +217,17 @@ internal fun SettingsScreen(
                                 InputAndSecurityCard(state.dnsSummary, state.landlockAbi)
                                 if (phantom.monitoringEnabled) {
                                     BackgroundProcessCard(
-                                        summary = phantom.summary,
+                                        summary = localizedPhantomSummary(phantom),
                                         onOpenDevOptions = openDevOptions,
                                     )
                                 }
                             }
                             SettingsSection.STORAGE_APPEARANCE -> {
                                 AppearanceCard(
+                                    selectedLanguage = state.selectedLanguage,
                                     dynamicColorEnabled = state.dynamicColorEnabled,
                                     upscaleEnabled = state.upscaleEnabled,
+                                    onSelectLanguage = onSelectLanguage,
                                     onToggleDynamicColor = onToggleDynamicColor,
                                     onToggleUpscale = onToggleUpscale,
                                 )
@@ -249,7 +251,7 @@ internal fun SettingsScreen(
                 ) {
                     item(key = "title") {
                         Text(
-                            text = "Settings",
+                            text = stringResource(R.string.settings_title),
                             style = MaterialTheme.typography.headlineSmall,
                             color = MaterialTheme.colorScheme.onBackground,
                         )
@@ -262,8 +264,10 @@ internal fun SettingsScreen(
                     }
                     item(key = "appearance") {
                         AppearanceCard(
+                            selectedLanguage = state.selectedLanguage,
                             dynamicColorEnabled = state.dynamicColorEnabled,
                             upscaleEnabled = state.upscaleEnabled,
+                            onSelectLanguage = onSelectLanguage,
                             onToggleDynamicColor = onToggleDynamicColor,
                             onToggleUpscale = onToggleUpscale,
                         )
@@ -274,7 +278,7 @@ internal fun SettingsScreen(
                     if (phantom.monitoringEnabled) {
                         item(key = "phantom") {
                             BackgroundProcessCard(
-                                summary = phantom.summary,
+                                summary = localizedPhantomSummary(phantom),
                                 onOpenDevOptions = openDevOptions,
                             )
                         }
@@ -342,12 +346,12 @@ private fun SettingsCategoryItem(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = section.title,
+                    text = stringResource(section.titleRes),
                     style = MaterialTheme.typography.titleSmall,
                     color = titleColor,
                 )
                 Text(
-                    text = section.subtitle,
+                    text = stringResource(section.subtitleRes),
                     style = MaterialTheme.typography.bodySmall,
                     color = subtitleColor,
                 )
@@ -387,14 +391,14 @@ private fun SoftwareUpdatesCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "SOFTWARE UPDATES",
+                    text = stringResource(R.string.settings_updates_header),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                 )
                 state.updateInfo?.let { info ->
                     val hasUpdates = info.upgradableCount > 0
                     StatusPill(
-                        label = formatUpdateCount(info.upgradableCount),
+                        label = localizedUpdateCount(info.upgradableCount),
                         containerColor =
                             if (hasUpdates) {
                                 MaterialTheme.colorScheme.primaryContainer
@@ -411,9 +415,7 @@ private fun SoftwareUpdatesCard(
                 }
             }
             Text(
-                text =
-                    "Debian system packages update independently of Caracal app releases " +
-                        "and do not interrupt your saved files.",
+                text = stringResource(R.string.settings_updates_desc),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -439,7 +441,16 @@ private fun SoftwareUpdatesCard(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(text = if (state.isCheckingUpdates) "Checking\u2026" else "Check for Updates")
+                    Text(
+                        text =
+                            stringResource(
+                                if (state.isCheckingUpdates) {
+                                    R.string.settings_updates_checking
+                                } else {
+                                    R.string.settings_updates_check
+                                },
+                            ),
+                    )
                 }
                 Button(
                     onClick = onUpgradePackages,
@@ -452,7 +463,7 @@ private fun SoftwareUpdatesCard(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(text = "Install Updates")
+                    Text(text = stringResource(R.string.settings_updates_install))
                 }
             }
         }
@@ -475,27 +486,43 @@ private fun LinuxEnvironmentCard(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "LINUX ENVIRONMENT",
+                text = stringResource(R.string.settings_env_header),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
             )
-            KeyValueRow(label = "Operating System", value = "Debian ${state.debianVersion}")
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            KeyValueRow(label = "Desktop Environment", value = "KDE Plasma 6")
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             KeyValueRow(
-                label = "Account",
-                value = "${SubsystemMigrator.DEFAULT_USER} (Standard User)",
+                label = stringResource(R.string.settings_env_os),
+                value = stringResource(R.string.settings_env_os_val, state.debianVersion),
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            KeyValueRow(label = "Architecture", value = state.hostArch.displayLabel)
+            KeyValueRow(label = stringResource(R.string.settings_env_de), value = "KDE Plasma 6")
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             KeyValueRow(
-                label = "Display Service",
-                value = if (state.compositorReady) "Ready" else "Unavailable",
+                label = stringResource(R.string.settings_env_account),
+                value = stringResource(R.string.settings_env_account_val, SubsystemMigrator.DEFAULT_USER),
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            KeyValueRow(label = "Environment Schema", value = "Version ${state.schemaVersion}")
+            KeyValueRow(
+                label = stringResource(R.string.settings_env_arch),
+                value = state.hostArch.displayLabel,
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            KeyValueRow(
+                label = stringResource(R.string.settings_env_display),
+                value =
+                    stringResource(
+                        if (state.compositorReady) {
+                            R.string.settings_env_ready
+                        } else {
+                            R.string.settings_env_unavailable
+                        },
+                    ),
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            KeyValueRow(
+                label = stringResource(R.string.settings_env_schema),
+                value = stringResource(R.string.settings_env_schema_val, state.schemaVersion),
+            )
 
             OutlinedButton(
                 onClick = onRequestReset,
@@ -513,7 +540,7 @@ private fun LinuxEnvironmentCard(
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(text = "Reset Environment")
+                Text(text = stringResource(R.string.settings_env_reset))
             }
         }
     }
@@ -521,8 +548,10 @@ private fun LinuxEnvironmentCard(
 
 @Composable
 private fun AppearanceCard(
+    selectedLanguage: AppLanguage,
     dynamicColorEnabled: Boolean,
     upscaleEnabled: Boolean,
+    onSelectLanguage: (AppLanguage) -> Unit,
     onToggleDynamicColor: (Boolean) -> Unit,
     onToggleUpscale: (Boolean) -> Unit,
 ) {
@@ -537,10 +566,44 @@ private fun AppearanceCard(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = "APPEARANCE",
+                text = stringResource(R.string.settings_appearance_header),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
             )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.settings_lang_title),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = stringResource(R.string.settings_lang_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    val options =
+                        listOf(
+                            AppLanguage.SYSTEM to R.string.settings_lang_system,
+                            AppLanguage.ENGLISH to R.string.settings_lang_en,
+                            AppLanguage.CHINESE_SIMPLIFIED to R.string.settings_lang_zh_cn,
+                            AppLanguage.CHINESE_HK to R.string.settings_lang_zh_hk,
+                            AppLanguage.CHINESE_TW to R.string.settings_lang_zh_tw,
+                        )
+                    options.forEach { (lang, labelRes) ->
+                        FilterChip(
+                            selected = selectedLanguage == lang,
+                            onClick = { onSelectLanguage(lang) },
+                            label = { Text(text = stringResource(labelRes)) },
+                            shape = CircleShape,
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -548,12 +611,12 @@ private fun AppearanceCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Match wallpaper colors",
+                        text = stringResource(R.string.settings_dynamic_color_title),
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = "Use Android dynamic color instead of Caracal's default theme.",
+                        text = stringResource(R.string.settings_dynamic_color_subtitle),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -571,13 +634,12 @@ private fun AppearanceCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "On-device AI window upscaling",
+                        text = stringResource(R.string.settings_upscale_title),
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text =
-                            "Use LiteRT (QuickSRNet) to upscale Linux windows to native display sharpness.",
+                        text = stringResource(R.string.settings_upscale_subtitle),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -596,7 +658,12 @@ private fun InputAndSecurityCard(
     dnsSummary: String,
     landlockAbi: Int,
 ) {
-    val isolationText = if (landlockAbi > 0) "Kernel Landlock (ABI $landlockAbi)" else "Standard sandbox"
+    val isolationText =
+        if (landlockAbi > 0) {
+            stringResource(R.string.settings_isolation_landlock, landlockAbi)
+        } else {
+            stringResource(R.string.settings_isolation_sandbox)
+        }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -609,30 +676,30 @@ private fun InputAndSecurityCard(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "INPUT & SECURITY",
+                text = stringResource(R.string.settings_input_header),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
             )
             KeyValueRow(
-                label = "Keyboard",
-                value = "Hardware keyboard & IME",
+                label = stringResource(R.string.settings_keyboard_label),
+                value = stringResource(R.string.settings_keyboard_val),
                 icon = Icons.Rounded.Keyboard,
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             KeyValueRow(
-                label = "Pointer & Scroll",
-                value = "Buttons, hover & wheel",
+                label = stringResource(R.string.settings_pointer_label),
+                value = stringResource(R.string.settings_pointer_val),
                 icon = Icons.Rounded.Mouse,
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             KeyValueRow(
-                label = "Network DNS",
+                label = stringResource(R.string.settings_dns_label),
                 value = dnsSummary,
                 icon = Icons.Rounded.Dns,
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             KeyValueRow(
-                label = "Workspace Isolation",
+                label = stringResource(R.string.settings_isolation_label),
                 value = isolationText,
                 icon = Icons.Rounded.Security,
             )
@@ -663,16 +730,13 @@ private fun FilesAndPackagesCard() {
                     modifier = Modifier.size(20.dp),
                 )
                 Text(
-                    text = "FILES & PACKAGES",
+                    text = stringResource(R.string.settings_files_header),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
             Text(
-                text =
-                    "Your Linux home directory is available in the Android Files app as " +
-                        "\"Caracal Files\". Opening a .deb package from any file manager installs " +
-                        "it directly into Caracal.",
+                text = stringResource(R.string.settings_files_body),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -696,22 +760,22 @@ private fun AboutAndLegalCard(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = "ABOUT & LEGAL",
+                text = stringResource(R.string.settings_about_header),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
             )
-            KeyValueRow(label = "Caracal Version", value = appVersionName)
+            KeyValueRow(label = stringResource(R.string.settings_about_version), value = appVersionName)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             ActionLinkRow(
-                title = "Caracal License",
-                subtitle = "Apache License 2.0",
+                title = stringResource(R.string.settings_about_license_title),
+                subtitle = stringResource(R.string.settings_about_license_subtitle),
                 icon = Icons.Rounded.Gavel,
                 onClick = { onOpenLicenses(LicenseRepository.CARACAL_ID) },
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             ActionLinkRow(
-                title = "Open-Source Licenses",
-                subtitle = "Third-party libraries, runtime crates, and Linux notices",
+                title = stringResource(R.string.settings_about_oss_title),
+                subtitle = stringResource(R.string.settings_about_oss_subtitle),
                 icon = Icons.Rounded.Description,
                 onClick = { onOpenLicenses(null) },
             )
@@ -787,15 +851,13 @@ private fun DeveloperToolsCard(onOpenDiagnostics: () -> Unit) {
                     modifier = Modifier.size(20.dp),
                 )
                 Text(
-                    text = "DEVELOPER TOOLS",
+                    text = stringResource(R.string.settings_dev_header),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
             Text(
-                text =
-                    "Run runtime verification checks, inspect graphics and host bridges, " +
-                        "or open a guest shell session.",
+                text = stringResource(R.string.settings_dev_body),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -809,7 +871,7 @@ private fun DeveloperToolsCard(onOpenDiagnostics: () -> Unit) {
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(text = "Diagnostics & Shell")
+                Text(text = stringResource(R.string.settings_dev_button))
             }
         }
     }

@@ -19,7 +19,12 @@ class CaracalDocumentsProvider : DocumentsProvider() {
     override fun queryRoots(projection: Array<out String>?): Cursor {
         val ctx = context ?: throw FileNotFoundException("Provider context unavailable")
         val cursor = MatrixCursor(projection ?: DEFAULT_ROOT_PROJECTION)
-        addRootRow(cursor, ROOT_HOME, ROOT_HOME_TITLE, resolveRootDir(ctx, ROOT_HOME))
+        addRootRow(
+            cursor,
+            ROOT_HOME,
+            ctx.getString(R.string.files_root_title),
+            resolveRootDir(ctx, ROOT_HOME),
+        )
         return cursor
     }
 
