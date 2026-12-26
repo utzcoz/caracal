@@ -221,5 +221,5 @@ caracal/
 ├── prebuilts/                  # Reproducible scripts for Mesa Zink/Venus, compositor/shim, Debian 13 rootfs + patches/
 ├── guest-overlay/              # Debian 13 scripts (apt/dpkg/sudo/notify/open-url/print/secret), PulseAudio, policy-rc.d
 ├── scripts/                    # build-native.sh, build-guest-arm64.sh, test-local.sh, test-device.sh, run-showcase.sh, check-commit-msg.sh
-└── docs/                       # APP_UI_DESIGN.md, LINUX_SUBSYSTEM_UPDATE_AND_USERS.md, ARCHITECTURE.md, PROTOCOL.md, SECURITY.md
+└── docs/                       # app-ui-prototype.html, LINUX_SUBSYSTEM_UPDATE_AND_USERS.md, ARCHITECTURE.md, PROTOCOL.md, SECURITY.md
 ```

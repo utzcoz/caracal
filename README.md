@@ -197,7 +197,7 @@ gradle spotlessCheck detekt \
 
 | Document | Description |
 | :--- | :--- |
-| [App Structure & UI Design](docs/APP_UI_DESIGN.md) | Material 3 adaptive screens, navigation, and user flows |
+| [Interactive UI Prototype](docs/app-ui-prototype.html) | Standalone HTML visual prototype of Material 3 adaptive screens and themes |
 | [Linux Subsystem Update & User Architecture](docs/LINUX_SUBSYSTEM_UPDATE_AND_USERS.md) | Rootfs packaging, safe migrations, `apt` updates, and `caracal` user design |
 | [Architecture Design](docs/ARCHITECTURE.md) | Runtime architecture, compositor, GPU isolation, and backend tiers |
 | [Wire Protocol Specification (`v1`)](docs/PROTOCOL.md) | Shared binary protocol, `SCM_RIGHTS`, and late-bind (`CRLB`) framing |
