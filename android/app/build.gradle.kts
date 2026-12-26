@@ -3,6 +3,32 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+fun deriveVersionCode(versionName: String): Int {
+    val parts = Regex("""^(\d+)\.(\d+)\.(\d+)""").find(versionName)?.groupValues ?: return 1
+    val major = parts[1].toIntOrNull() ?: return 1
+    val minor = parts[2].toIntOrNull() ?: return 1
+    val patch = parts[3].toIntOrNull() ?: return 1
+    return (major * 10000 + minor * 100 + patch).coerceAtLeast(1)
+}
+
+val envVersionName =
+    System.getenv("CARACAL_VERSION_NAME")?.trim()?.removePrefix("v")?.takeIf { it.isNotEmpty() }
+val releaseVersionName = envVersionName ?: "0.5.0"
+val releaseVersionCode =
+    System.getenv("CARACAL_VERSION_CODE")?.trim()?.toIntOrNull()
+        ?: if (envVersionName != null) deriveVersionCode(releaseVersionName) else 1
+
+val releaseKeystorePath = System.getenv("CARACAL_KEYSTORE_PATH")?.trim().orEmpty()
+val releaseKeystorePassword = System.getenv("CARACAL_KEYSTORE_PASSWORD").orEmpty()
+val releaseKeyAlias = System.getenv("CARACAL_KEY_ALIAS")?.trim().orEmpty()
+val releaseKeyPassword = System.getenv("CARACAL_KEY_PASSWORD").orEmpty()
+val hasReleaseSigning =
+    releaseKeystorePath.isNotEmpty() &&
+        file(releaseKeystorePath).isFile &&
+        releaseKeystorePassword.isNotEmpty() &&
+        releaseKeyAlias.isNotEmpty() &&
+        releaseKeyPassword.isNotEmpty()
+
 android {
     namespace = "dev.caracal.app"
     compileSdk = 37
@@ -11,11 +37,34 @@ android {
         applicationId = "dev.caracal.app"
         minSdk = 34
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.5.0"
+        versionCode = releaseVersionCode
+        versionName = releaseVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += listOf("x86_64", "arm64-v8a")
+        }
+    }
+
+    if (hasReleaseSigning) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(releaseKeystorePath)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = false
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("release") {
+            isMinifyEnabled = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
@@ -134,7 +183,12 @@ android.sourceSets.named("main") {
 }
 
 tasks
-    .matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }
+    .matching {
+        (it.name.startsWith("merge") && it.name.endsWith("Assets")) ||
+            (it.name.startsWith("generate") && it.name.contains("Lint") && it.name.endsWith("ReportModel")) ||
+            it.name.startsWith("lintVitalAnalyze") ||
+            it.name.startsWith("lintAnalyze")
+    }
     .configureEach {
         dependsOn(copyGuestOverlay)
         dependsOn(copyCatalogAssets)

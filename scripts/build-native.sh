@@ -112,9 +112,58 @@ build_android() {
   done
 }
 
+build_guest_arm64() {
+  local triple="aarch64-unknown-linux-gnu"
+  if ! command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
+    echo "error: aarch64-linux-gnu-gcc not found (install gcc-aarch64-linux-gnu)" >&2
+    exit 1
+  fi
+
+  local out="${ROOT}/target/${triple}/release"
+  echo "[guest:arm64] cross-compiling caracal-shim, caracal-compositor, and caracal-gpu..."
+  (
+    cd "${ROOT}"
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+      cargo build --release --target "${triple}" -p caracal-shim -p caracal-compositor -p caracal-gpu
+  )
+
+  local bins=(
+    test_shim
+    test_compat
+    test_v4l2_bridge
+    caracal-compositor
+    caracal-audio-fwd
+    test_wl_client
+    caracal-gpu-probe
+  )
+
+  if command -v aarch64-linux-gnu-readelf >/dev/null 2>&1; then
+    for b in caracal-compositor test_wl_client caracal-audio-fwd; do
+      if aarch64-linux-gnu-readelf -d "${out}/${b}" | grep -qE 'libwayland|libpixman|libffi'; then
+        echo "error: ${b} unexpectedly links C Wayland/pixman/ffi library!" >&2
+        exit 1
+      fi
+    done
+  fi
+
+  local stage="${ROOT}/build/guest/arm64"
+  rm -rf "${stage}"
+  mkdir -p "${stage}/usr/local/lib" "${stage}/usr/local/bin"
+  cp "${out}/libcaracal_shim.so" "${stage}/usr/local/lib/libcaracal_shim.so"
+  chmod 755 "${stage}/usr/local/lib/libcaracal_shim.so"
+  for b in "${bins[@]}"; do
+    cp "${out}/${b}" "${stage}/usr/local/bin/${b}"
+    chmod 755 "${stage}/usr/local/bin/${b}"
+  done
+
+  echo "[guest:arm64] OK -> ${stage}"
+  ls -lh "${stage}/usr/local/lib/libcaracal_shim.so" "${stage}/usr/local/bin/"
+}
+
 case "${MODE}" in
   --host) build_host ;;
+  --guest-arm64) build_guest_arm64 ;;
   --android) build_android ;;
   --all) build_host; build_android ;;
-  *) echo "usage: $0 [--host|--android|--all]" >&2; exit 2 ;;
+  *) echo "usage: $0 [--host|--guest-arm64|--android|--all]" >&2; exit 2 ;;
 esac
