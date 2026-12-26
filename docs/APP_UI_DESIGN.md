@@ -6,12 +6,12 @@ Interactive HTML prototype: [app-ui-prototype.html](app-ui-prototype.html) (stan
 
 ## Design Foundation: Material 3 Expressive & Adaptive
 
-Caracal's Android UI is built with Jetpack Compose (`compose-bom`, `androidx.compose.material3:material3`, `androidx.activity:activity-compose`, and `androidx.compose.material3.adaptive:adaptive`):
+Caracal's Android UI is built with Jetpack Compose, Material 3 Expressive, and adaptive layouts:
 
 - **`MaterialExpressiveTheme`:** Uses Caracal's curated obsidian-terracotta dark and light color schemes by default (`dynamicColor = false`), with an opt-in **Match wallpaper colors** toggle in **Settings → Appearance** (`dynamicDarkColorScheme` / `dynamicLightColorScheme`, persisted via `CaracalPreferences`).
 - **`MotionScheme.expressive()`:** Spring-tuned spatial transitions for nav indicator pills, filter chips, dialog presentation, and card state changes, paired with fast, non-bouncy effects transitions for color, alpha, and wavy progress amplitude.
 - **Typography Scale:** Clean bold display/headline/title scale in `CaracalExpressiveTheme.kt` for scannable card headers and unmistakable primary actions, reserving `FontFamily.Monospace` for command inputs, package logs, and license text.
-- **Adaptive Layout (`androidx.compose.material3.adaptive:adaptive`):**
+- **Adaptive Layout:**
   - Compact width (`< 600.dp`, phones): Bottom **`NavigationBar`** with 3 destinations (**Apps**, **Store**, **Settings**), single-column card layouts, Store detail dialogs, and stacked list → pushed detail Open-Source Licenses view.
   - Medium width (`600–839.dp`, foldables & small tablets): Leading **`NavigationRail`** with Caracal emblem header, two-pane Setup hero, responsive `2+` column Apps/Store grids, and canonical List-Detail Open-Source Licenses.
   - Expanded width (`>= 840.dp`, large tablets & Android Desktop Mode): Leading **`PermanentDrawerSheet`** (`248.dp`) with installed-app count and update badges, two-pane Setup hero, adaptive Apps grid, **List-Detail** Store (`weight(0.56f)` list + `weight(0.44f)` persistent detail pane), **Master-Detail** Settings (`272.dp` category rail + right detail pane), two-pane **Open-Source Licenses**, and two-pane **Diagnostics**.
