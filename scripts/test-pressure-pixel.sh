@@ -85,11 +85,12 @@ def run_guest(guest_cmd, uid_mode="admin", timeout=300):
         f'{persona} --anon-exec '
         f'-b "$FILES/run/resolv.conf:/etc/resolv.conf" '
         f'-b "$FILES/run/proc-version:/proc/version" '
-        f'-- /bin/sh -c {shlex.quote(guest_cmd)}'
+        f'-- /bin/sh -s'
     )
     t0 = time.monotonic()
     proc = subprocess.run(
-        ["adb", "-s", serial, "shell", f"run-as {app_pkg} sh -c {shlex.quote(inner_cmd)}"],
+        ["adb", "-s", serial, "shell", "-T", f"run-as {app_pkg} sh -c {shlex.quote(inner_cmd)}"],
+        input=guest_cmd,
         capture_output=True,
         text=True,
         timeout=timeout,
