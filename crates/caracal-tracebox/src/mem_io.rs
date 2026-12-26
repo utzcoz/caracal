@@ -164,12 +164,12 @@ pub fn mem_read_cstr(pid: libc::pid_t, addr: u64, max_len: usize) -> Result<Vec<
         return Err(-libc::EFAULT);
     }
     let mut out = Vec::with_capacity(max_len.min(256));
-    let mut scratch = [0u8; 64];
+    let mut scratch = [0u8; 256];
     let limit = max_len - 1;
     while out.len() < limit {
         let cur = addr + out.len() as u64;
         let page_rem = 4096usize - (cur as usize & 4095usize);
-        let chunk = (limit - out.len()).min(64).min(page_rem);
+        let chunk = (limit - out.len()).min(256).min(page_rem);
         match mem_read(pid, cur, &mut scratch[..chunk]) {
             Ok(()) => {
                 if let Some(pos) = scratch[..chunk].iter().position(|&b| b == 0) {
@@ -197,6 +197,12 @@ pub fn mem_read_cstr(pid: libc::pid_t, addr: u64, max_len: usize) -> Result<Vec<
 }
 
 pub fn mem_write_cstr(pid: libc::pid_t, addr: u64, s: &[u8]) -> Result<(), i32> {
+    if s.len() < 4096 {
+        let mut stack = [0u8; 4096];
+        stack[..s.len()].copy_from_slice(s);
+        stack[s.len()] = 0;
+        return mem_write(pid, addr, &stack[..s.len() + 1]);
+    }
     let mut buf = Vec::with_capacity(s.len() + 1);
     buf.extend_from_slice(s);
     buf.push(0);

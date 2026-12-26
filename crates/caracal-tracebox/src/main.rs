@@ -633,19 +633,29 @@ fn rewrite_path_arg(
     let Ok(guest_path) = mem_read_cstr(pid, orig_ptr, PATH_MAX) else {
         return Ok(None);
     };
+    if guest_path.is_empty() {
+        return Ok(None);
+    }
+    let check_protected = deny_readonly && cfg.cred.is_virt_user();
     let (host_path, is_ro, resolved_guest) = {
         let paths = cfg.lock_paths();
         let Ok((hp, ro)) = paths.guest_to_host_ex(pid, dirfd, &guest_path, follow_last) else {
             return Ok(None);
         };
-        let rg = paths.host_to_guest(&hp);
+        let rg = if check_protected {
+            Some(paths.host_to_guest(&hp))
+        } else {
+            None
+        };
         (hp, ro, rg)
     };
     if deny_readonly && is_ro {
         return Err(-libc::EROFS);
     }
-    if deny_readonly && cfg.cred.is_virt_user() && is_protected_system_path(&resolved_guest) {
-        return Err(-libc::EACCES);
+    if let Some(rg) = resolved_guest {
+        if is_protected_system_path(&rg) {
+            return Err(-libc::EACCES);
+        }
     }
     if guest_path == host_path {
         return Ok(None);
@@ -2496,6 +2506,20 @@ fn profile_syscall_name(nr: libc::c_long) -> String {
         libc::SYS_fchown => "fchown",
         libc::SYS_capget => "capget",
         libc::SYS_capset => "capset",
+        SYS_STATX => "statx",
+        SYS_OPENAT2 => "openat2",
+        SYS_FACCESSAT2 => "faccessat2",
+        SYS_RENAMEAT2 => "renameat2",
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_open => "open",
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_access => "access",
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_readlink => "readlink",
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_stat => "stat",
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_lstat => "lstat",
         _ => return format!("sys_{nr}"),
     };
     s.to_string()

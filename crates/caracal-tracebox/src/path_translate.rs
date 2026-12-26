@@ -81,10 +81,21 @@ fn read_proc_link(pid: libc::pid_t, sub: &str) -> Result<Vec<u8>, i32> {
     Ok(buf[..n as usize].to_vec())
 }
 
-fn readlink_host(path: &[u8]) -> Option<Vec<u8>> {
-    let cpath = CString::new(path).ok()?;
+fn readlink_host_cstr(path_nul: &[u8]) -> Option<Vec<u8>> {
+    if path_nul.len() <= 1 || path_nul.last() != Some(&0) {
+        return None;
+    }
+    if path_nul[..path_nul.len() - 1].contains(&0) {
+        return None;
+    }
     let mut buf = [0u8; PATH_MAX];
-    let n = unsafe { libc::readlink(cpath.as_ptr(), buf.as_mut_ptr().cast(), buf.len() - 1) };
+    let n = unsafe {
+        libc::readlink(
+            path_nul.as_ptr().cast(),
+            buf.as_mut_ptr().cast(),
+            buf.len() - 1,
+        )
+    };
     if n > 0 {
         Some(buf[..n as usize].to_vec())
     } else {
@@ -201,7 +212,12 @@ impl PathCtx {
         host_path.to_vec()
     }
 
-    fn map_abs_guest_to_host(&self, norm_guest: &[u8]) -> Result<(Vec<u8>, bool, bool), i32> {
+    fn map_abs_guest_to_host_into(
+        &self,
+        norm_guest: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Result<(bool, bool), i32> {
+        out.clear();
         let mut best: Option<usize> = None;
         let mut best_len = 0usize;
         for (i, b) in self.binds.iter().enumerate() {
@@ -213,31 +229,29 @@ impl PathCtx {
         if let Some(idx) = best {
             let b = &self.binds[idx];
             let rest = &norm_guest[b.guest.len()..];
-            let out = if b.host == b"/" {
+            if b.host == b"/" {
                 if rest.is_empty() {
-                    b"/".to_vec()
+                    out.push(b'/');
                 } else {
-                    rest.to_vec()
+                    out.extend_from_slice(rest);
                 }
             } else {
-                let mut v = Vec::with_capacity(b.host.len() + rest.len());
-                v.extend_from_slice(&b.host);
-                v.extend_from_slice(rest);
-                v
-            };
-            return Ok((out, true, b.readonly));
+                out.extend_from_slice(&b.host);
+                out.extend_from_slice(rest);
+            }
+            return Ok((true, b.readonly));
         }
 
         if norm_guest == b"/" {
-            return Ok((self.rootfs.clone(), false, false));
+            out.extend_from_slice(&self.rootfs);
+            return Ok((false, false));
         }
         if self.rootfs.len() + norm_guest.len() >= PATH_MAX {
             return Err(-libc::ENAMETOOLONG);
         }
-        let mut out = Vec::with_capacity(self.rootfs.len() + norm_guest.len());
         out.extend_from_slice(&self.rootfs);
         out.extend_from_slice(norm_guest);
-        Ok((out, false, false))
+        Ok((false, false))
     }
 
     /// Translates a guest path (relative to dirfd or AT_FDCWD) to a host path.
@@ -283,8 +297,10 @@ impl PathCtx {
             joined
         };
 
-        // Walk components resolving guest symlinks inside rootfs.
-        let mut resolved_guest: Vec<u8> = b"/".to_vec();
+        // Walk components resolving guest symlinks inside rootfs, reusing buffers.
+        let mut resolved_guest: Vec<u8> = Vec::with_capacity(pending.len().max(64) + 16);
+        resolved_guest.push(b'/');
+        let mut candidate_host: Vec<u8> = Vec::with_capacity(self.rootfs.len() + pending.len() + 2);
         let mut sym_depth = 0usize;
         let mut pos = 0usize;
 
@@ -327,32 +343,34 @@ impl PathCtx {
                 return Err(-libc::ENAMETOOLONG);
             }
 
-            let mut next_guest = Vec::with_capacity(resolved_guest.len() + 1 + comp.len());
-            if resolved_guest == b"/" {
-                next_guest.push(b'/');
-                next_guest.extend_from_slice(comp);
+            let prev_len = resolved_guest.len();
+            if prev_len == 1 {
+                resolved_guest.extend_from_slice(comp);
             } else {
-                if resolved_guest.len() + 1 + comp.len() >= PATH_MAX {
+                if prev_len + 1 + comp.len() >= PATH_MAX {
                     return Err(-libc::ENAMETOOLONG);
                 }
-                next_guest.extend_from_slice(&resolved_guest);
-                next_guest.push(b'/');
-                next_guest.extend_from_slice(comp);
+                resolved_guest.push(b'/');
+                resolved_guest.extend_from_slice(comp);
             }
 
-            let (candidate_host, is_bind, readonly) = self.map_abs_guest_to_host(&next_guest)?;
+            let (is_bind, readonly) =
+                self.map_abs_guest_to_host_into(&resolved_guest, &mut candidate_host)?;
 
             // Do not rewrite symlinks inside bind mounts (/proc, /dev, /sys).
             if is_bind {
                 if is_last {
                     return Ok((candidate_host, readonly));
                 }
-                resolved_guest = next_guest;
                 continue;
             }
 
             if !is_last || follow_last_symlink {
-                if let Some(link_target) = readlink_host(&candidate_host) {
+                candidate_host.push(0);
+                let link_opt = readlink_host_cstr(&candidate_host);
+                candidate_host.pop();
+                if let Some(link_target) = link_opt {
+                    resolved_guest.truncate(prev_len);
                     sym_depth += 1;
                     if sym_depth > MAX_SYMLINK_DEPTH {
                         return Err(-libc::ELOOP);
@@ -373,12 +391,11 @@ impl PathCtx {
                     continue;
                 }
             }
-
-            resolved_guest = next_guest;
         }
 
-        let (out_host, _, readonly) = self.map_abs_guest_to_host(&resolved_guest)?;
-        Ok((out_host, readonly))
+        let (_, readonly) =
+            self.map_abs_guest_to_host_into(&resolved_guest, &mut candidate_host)?;
+        Ok((candidate_host, readonly))
     }
 }
 
