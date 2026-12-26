@@ -323,8 +323,8 @@ class CaracalLogicTest {
                 .writeText(
                     "[Desktop Entry]\nName=KCalc\nIcon=accessories-calculator\n",
                 )
-            val icon48 = File(rootfs, "usr/share/icons/oxygen/48x48/apps/accessories-calculator.png")
-            val icon256 = File(rootfs, "usr/share/icons/oxygen/256x256/apps/accessories-calculator.png")
+            val icon48 = File(rootfs, "usr/share/icons/oxygen/base/48x48/apps/accessories-calculator.png")
+            val icon256 = File(rootfs, "usr/share/icons/oxygen/base/256x256/apps/accessories-calculator.png")
             icon48.parentFile?.mkdirs()
             icon256.parentFile?.mkdirs()
             icon48.writeBytes(byteArrayOf(1, 2, 3))

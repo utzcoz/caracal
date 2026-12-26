@@ -166,11 +166,17 @@ private object IconFileLocator {
         return ordered.values.toList()
     }
 
+    private val ICON_SUBDIRS = listOf("", "base")
+
     private fun findInThemeDir(themeDir: File, iconName: String): File? =
-        ICON_SIZES.firstNotNullOfOrNull { size ->
-            ICON_CATEGORIES.firstNotNullOfOrNull { category ->
-                val base = File(themeDir, "$size/$category")
-                RASTER_EXTENSIONS.map { ext -> File(base, "$iconName$ext") }.firstOrNull(::isReadableRaster)
+        ICON_SUBDIRS.firstNotNullOfOrNull { sub ->
+            val root = if (sub.isEmpty()) themeDir else File(themeDir, sub)
+            ICON_SIZES.firstNotNullOfOrNull { size ->
+                ICON_CATEGORIES.firstNotNullOfOrNull { category ->
+                    val base = File(root, "$size/$category")
+                    RASTER_EXTENSIONS.map { ext -> File(base, "$iconName$ext") }
+                        .firstOrNull(::isReadableRaster)
+                }
             }
         }
 
