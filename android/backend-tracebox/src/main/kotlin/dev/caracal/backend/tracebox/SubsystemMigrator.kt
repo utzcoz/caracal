@@ -14,7 +14,7 @@ import java.nio.file.Paths
  * and Debian APT state intact.
  */
 object SubsystemMigrator {
-    const val CURRENT_SCHEMA_VERSION = 3
+    const val CURRENT_SCHEMA_VERSION = 4
     const val DEFAULT_USER = "caracal"
     const val DEFAULT_UID = 1000
     const val DEFAULT_HOME = "/home/caracal"

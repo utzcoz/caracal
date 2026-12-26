@@ -140,7 +140,7 @@ class SubsystemMigratorTest {
                 schemaVersion = SubsystemMigrator.CURRENT_SCHEMA_VERSION,
             )
         assertEquals(42L, RuntimeManifestIo.parseApkVersionCode(json))
-        assertTrue(json.contains("\"schemaVersion\": 3"))
+        assertTrue(json.contains("\"schemaVersion\": 4"))
         assertTrue(json.contains("\"0.6.0-rc\\\"1\""))
     }
 

@@ -84,5 +84,7 @@ object CaracalHostNative {
 
     @JvmStatic external fun nativeSetWindowOutputSize(token: Long, width: Int, height: Int)
 
+    @JvmStatic external fun nativeGetWindowContentSize(token: Long): Long
+
     @JvmStatic external fun nativeSetFrameUpscaler(upscaler: FrameUpscaler?)
 }

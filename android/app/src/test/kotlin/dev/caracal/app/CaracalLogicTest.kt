@@ -269,4 +269,36 @@ class CaracalLogicTest {
         assertTrue(entries.contains("/usr/local/games"))
         assertTrue(entries.contains("/usr/games"))
     }
+
+    @Test
+    fun scaleToContainSurfaceMapsFullBleedAndLetterboxedCoords() {
+        // Full-bleed exact aspect match (1000x500 in 2000x1000).
+        assertEquals(
+            500 to 250,
+            InputEventMapper.scaleToContainSurface(1000f, 500f, 2000, 1000, 1000, 500, 1000, 500),
+        )
+        // Wide content (1000x500) in square view (1000x1000): top/bottom letterbox of 250px.
+        assertEquals(
+            0 to 0,
+            InputEventMapper.scaleToContainSurface(0f, 100f, 1000, 1000, 1000, 500, 1000, 500),
+        )
+        assertEquals(
+            500 to 250,
+            InputEventMapper.scaleToContainSurface(500f, 500f, 1000, 1000, 1000, 500, 1000, 500),
+        )
+        // Tall content (500x1000) in square view (1000x1000): left/right pillarbox of 250px.
+        assertEquals(
+            0 to 0,
+            InputEventMapper.scaleToContainSurface(100f, 0f, 1000, 1000, 500, 1000, 500, 1000),
+        )
+        assertEquals(
+            250 to 500,
+            InputEventMapper.scaleToContainSurface(500f, 500f, 1000, 1000, 500, 1000, 500, 1000),
+        )
+        // HiDPI 2x content (2000x1000) maps back to logical coords (1000x500).
+        assertEquals(
+            500 to 250,
+            InputEventMapper.scaleToContainSurface(500f, 500f, 1000, 1000, 2000, 1000, 1000, 500),
+        )
+    }
 }

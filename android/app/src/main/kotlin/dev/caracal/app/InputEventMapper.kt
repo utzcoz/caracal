@@ -241,6 +241,42 @@ internal object InputEventMapper {
         return sx to sy
     }
 
+    @Suppress("LongParameterList")
+    fun scaleToContainSurface(
+        x: Float,
+        y: Float,
+        viewW: Int,
+        viewH: Int,
+        contentW: Int,
+        contentH: Int,
+        logicalW: Int,
+        logicalH: Int,
+    ): Pair<Int, Int> {
+        if (minOf(viewW, viewH, contentW, contentH) <= 0) {
+            return scaleToSurface(x, y, viewW, viewH, logicalW, logicalH)
+        }
+        val lhs = contentW.toLong() * viewH.toLong()
+        val rhs = viewW.toLong() * contentH.toLong()
+        val fitW: Int
+        val fitH: Int
+        if (lhs >= rhs) {
+            fitW = viewW
+            fitH = ((viewW.toLong() * contentH.toLong()) / contentW.toLong()).toInt().coerceIn(1, viewH)
+        } else {
+            fitW = ((viewH.toLong() * contentW.toLong()) / contentH.toLong()).toInt().coerceIn(1, viewW)
+            fitH = viewH
+        }
+        val offX = (viewW - fitW) / 2
+        val offY = (viewH - fitH) / 2
+        val relX = (x - offX.toFloat()).coerceIn(0f, fitW.toFloat())
+        val relY = (y - offY.toFloat()).coerceIn(0f, fitH.toFloat())
+        val targetW = if (logicalW > 0) logicalW else contentW
+        val targetH = if (logicalH > 0) logicalH else contentH
+        val sx = (relX * targetW.toFloat() / fitW.toFloat()).roundToInt().coerceIn(0, targetW - 1)
+        val sy = (relY * targetH.toFloat() / fitH.toFloat()).roundToInt().coerceIn(0, targetH - 1)
+        return sx to sy
+    }
+
     fun dispatchKeyEvent(event: KeyEvent, pressed: Boolean): Boolean {
         val evdev = androidKeyToEvdev(event.keyCode)
         if (evdev == 0) return false
@@ -281,6 +317,7 @@ internal class CaracalInputDispatcher(
 ) : CaracalSurfaceView.InputListener {
     private var surfaceWidth: Int = 0
     private var surfaceHeight: Int = 0
+    private var contentScale: Int = 1
     private val mouseButtons = MouseButtonTracker()
     @Volatile
     var rightClickArmed: Boolean = false
@@ -289,9 +326,10 @@ internal class CaracalInputDispatcher(
     private var activeTouchButton: Int = MouseButtonTracker.BTN_LEFT
     var onRightClickStateChanged: ((Boolean) -> Unit)? = null
 
-    fun setSurfaceSize(width: Int, height: Int) {
+    fun setSurfaceSize(width: Int, height: Int, contentScale: Int = 1) {
         surfaceWidth = width
         surfaceHeight = height
+        this.contentScale = contentScale.coerceAtLeast(1)
     }
 
     fun toggleRightClickArmed(): Boolean {
@@ -342,7 +380,12 @@ internal class CaracalInputDispatcher(
         if (InputEventMapper.isMouseEvent(event)) handleMouseEvent(event) else handleTouchEvent(event)
 
     override fun onSurfaceGenericMotionEvent(event: MotionEvent): Boolean {
-        val (sx, sy) = mapPointerCoords(event, viewSizeProvider(), surfaceWidth, surfaceHeight)
+        val (sx, sy) =
+            mapPointerCoords(
+                event,
+                PointerViewport.of(viewSizeProvider(), surfaceWidth, surfaceHeight, contentScale),
+                windowToken,
+            )
         return when (event.actionMasked) {
             MotionEvent.ACTION_HOVER_ENTER,
             MotionEvent.ACTION_HOVER_MOVE,
@@ -382,7 +425,12 @@ internal class CaracalInputDispatcher(
     }
 
     private fun handleMouseEvent(event: MotionEvent): Boolean {
-        val (sx, sy) = mapPointerCoords(event, viewSizeProvider(), surfaceWidth, surfaceHeight)
+        val (sx, sy) =
+            mapPointerCoords(
+                event,
+                PointerViewport.of(viewSizeProvider(), surfaceWidth, surfaceHeight, contentScale),
+                windowToken,
+            )
         return when (event.actionMasked) {
             MotionEvent.ACTION_DOWN,
             MotionEvent.ACTION_BUTTON_PRESS -> {
@@ -407,7 +455,12 @@ internal class CaracalInputDispatcher(
     }
 
     private fun handleTouchEvent(event: MotionEvent): Boolean {
-        val (sx, sy) = mapPointerCoords(event, viewSizeProvider(), surfaceWidth, surfaceHeight)
+        val (sx, sy) =
+            mapPointerCoords(
+                event,
+                PointerViewport.of(viewSizeProvider(), surfaceWidth, surfaceHeight, contentScale),
+                windowToken,
+            )
         val isTouch = (event.source and InputDevice.SOURCE_TOUCHSCREEN) != 0
         val tapFlag = if (isTouch) CaracalProto.INPUT_BTN_TAP else 0
         return when (event.actionMasked) {
@@ -471,17 +524,61 @@ internal class CaracalInputDispatcher(
     }
 }
 
+private data class PointerViewport(
+    val viewW: Int,
+    val viewH: Int,
+    val surfW: Int,
+    val surfH: Int,
+    val contentScale: Int,
+) {
+    companion object {
+        fun of(viewSize: Pair<Int, Int>, surfW: Int, surfH: Int, contentScale: Int): PointerViewport =
+            PointerViewport(viewSize.first, viewSize.second, surfW, surfH, contentScale)
+    }
+}
+
 private fun mapPointerCoords(
     event: MotionEvent,
-    viewSize: Pair<Int, Int>,
-    surfaceWidth: Int,
-    surfaceHeight: Int,
-): Pair<Int, Int> =
-    InputEventMapper.scaleToSurface(
-        event.x,
-        event.y,
-        viewSize.first,
-        viewSize.second,
-        surfaceWidth,
-        surfaceHeight,
-    )
+    viewport: PointerViewport,
+    windowToken: Long,
+): Pair<Int, Int> {
+    val packed =
+        if (windowToken != 0L) {
+            try {
+                CaracalHostNative.nativeGetWindowContentSize(windowToken)
+            } catch (_: UnsatisfiedLinkError) {
+                0L
+            }
+        } else {
+            0L
+        }
+    val contentW = (packed ushr CONTENT_SIZE_SHIFT).toInt()
+    val contentH = (packed and CONTENT_SIZE_MASK).toInt()
+    return if (contentW > 0 && contentH > 0) {
+        val scale = viewport.contentScale.coerceAtLeast(1)
+        val targetLogicalW = (contentW / scale).coerceAtLeast(1)
+        val targetLogicalH = (contentH / scale).coerceAtLeast(1)
+        InputEventMapper.scaleToContainSurface(
+            event.x,
+            event.y,
+            viewport.viewW,
+            viewport.viewH,
+            contentW,
+            contentH,
+            targetLogicalW,
+            targetLogicalH,
+        )
+    } else {
+        InputEventMapper.scaleToSurface(
+            event.x,
+            event.y,
+            viewport.viewW,
+            viewport.viewH,
+            viewport.surfW,
+            viewport.surfH,
+        )
+    }
+}
+
+private const val CONTENT_SIZE_SHIFT = 32
+private const val CONTENT_SIZE_MASK = 0xFFFF_FFFFL
