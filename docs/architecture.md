@@ -13,7 +13,7 @@ Caracal runs unmodified Debian 13 (`trixie/slim`) desktop applications inside a 
 | No `proc_mem.force_override=ptrace` kernel cmdline | Use `process_vm_readv`/`process_vm_writev` first; fall back automatically to `PTRACE_PEEKDATA`/`PTRACE_POKEDATA` when denied by vendor kernels. |
 | Varying kernel Landlock ABI across OEM 5.15/6.1/6.18 kernels | Probe Landlock ABI at runtime (`landlock_abi()`) and report/apply the strongest supported rule set (graceful downgrade when ABI is unavailable). |
 | Play Store `REQUEST_INSTALL_PACKAGES` and `MANAGE_EXTERNAL_STORAGE` policy | Default to **Zero-Install Mode** (`documentLaunchMode="always"`, `setLaunchBounds()`, dynamic `TaskDescription`, `ShortcutManager`) + SAF. Keep `REQUEST_INSTALL_PACKAGES`, `MANAGE_EXTERNAL_STORAGE`, and Bridge APKs strictly in `android/app/src/foss/AndroidManifest.xml`. |
-| Slow on-device compilation of compositor and Mesa | Ship prebuilt, SHA-256-pinned pure-Rust compositor, `libcaracal_shim.so`, and patched Mesa tarballs (`prebuilts/`). |
+| Slow on-device compilation of compositor and Mesa | Ship prebuilt, SHA-256-pinned pure-Rust compositor, `libcaracal_shim.so`, and Mesa tarballs (`prebuilts/`). |
 
 ## 2. System architecture
 
@@ -165,7 +165,7 @@ flowchart TB
 
 | Path | Selection | Sync & Readback |
 | --- | --- | --- |
-| Primary GPU (`:gpu`) | Default on Adreno, Mali, Xclipse, Intel, AMD | Prebuilt patched Mesa (`prebuilts/build-mesa.sh`, `0001-zink-ubo-workaround.patch`) communicates with `CaracalGpuService` over `run/caps/gpu.sock` (`CRGS`) with `SCM_RIGHTS` dma-buf/memfd and `sync_file` fences. |
+| Primary GPU (`:gpu`) | Default on Adreno, Mali, Xclipse, Intel, AMD | Prebuilt Mesa (`prebuilts/build-mesa.sh`) communicates with `CaracalGpuService` over `run/caps/gpu.sock` (`CRGS`) with `SCM_RIGHTS` dma-buf/memfd and `sync_file` fences. |
 | Experimental Turnip/KGSL | Opt-in toggle (default-off) on Adreno where `/dev/kgsl-3d0` is accessible | Lowers RPC overhead on compatible Snapdragon tablets without weakening SELinux. |
 | Software fallback | Vulkan init failure, `:gpu` crash recovery, or forced software mode | Runs software rendering cleanly without crashing `MainActivity`. |
 
@@ -251,7 +251,7 @@ caracal/
 │   ├── bridge-template/        # Optional foss Bridge APK builder, EC v2 signer, constant-time verifier
 │   └── app/                    # Compose/Android UI, play & foss flavors, :slot_0..15, bridges, catalog
 ├── catalog/                    # Ed25519-signed catalog.json, catalog.sig, pubkey.ed25519, schema.json, verify-catalog.sh
-├── prebuilts/                  # Reproducible scripts for Mesa Zink/Venus, compositor/shim, Debian 13 rootfs + patches/
+├── prebuilts/                  # Reproducible scripts for Mesa Zink/Venus, compositor/shim, Debian 13 rootfs
 ├── guest-overlay/              # Debian 13 scripts (apt/dpkg/sudo/notify/open-url/print/secret), PulseAudio, policy-rc.d
 ├── scripts/                    # build-native.sh, build-guest-arm64.sh, test-local.sh, test-device.sh, run-showcase.sh, check-commit-msg.sh
 └── docs/                       # app-ui-prototype.html, linux-subsystem-update-and-users.md, architecture.md, protocol.md, security.md

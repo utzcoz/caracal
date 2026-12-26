@@ -440,7 +440,7 @@ flowchart LR
 1. **Filesystem Isolation Under `/usr/local/`:**
    - All Caracal binaries, scripts, shims, and Mesa overlays live strictly under `/usr/local/{bin,lib,libexec}` and `/etc/caracal/`. Debian Policy forbids `.deb` packages from installing files into `/usr/local/`, guaranteeing `apt upgrade` will never overwrite Caracal components.
 2. **Non-Destructive Mesa / Vulkan ICD Selection (No `/usr/lib` Clobbering):**
-   - Instead of installing Caracal's patched Mesa Zink/Venus build (`prebuilts/build-mesa.sh`) with `--prefix=/usr` (where `apt upgrade` of Debian's `libegl-mesa0`, `libglx-mesa0`, or `mesa-vulkan-drivers` would overwrite Caracal's `.so` files), package Caracal's Mesa into `/usr/local/lib/caracal/mesa/`.
+   - Instead of installing Caracal's Mesa Zink/Venus build (`prebuilts/build-mesa.sh`) with `--prefix=/usr` (where `apt upgrade` of Debian's `libegl-mesa0`, `libglx-mesa0`, or `mesa-vulkan-drivers` would overwrite Caracal's `.so` files), package Caracal's Mesa into `/usr/local/lib/caracal/mesa/`.
    - When the `:gpu` backend is active, `TraceboxBackend` / `/etc/profile.d/caracal-env.sh` sets:
      - `VK_ICD_FILENAMES=/usr/local/lib/caracal/mesa/share/vulkan/icd.d/virtio_icd.json` (or `freedreno_icd.json` when Turnip opt-in is enabled),
      - `LIBGL_DRIVERS_PATH=/usr/local/lib/caracal/mesa/lib/dri`,

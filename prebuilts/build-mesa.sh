@@ -13,7 +13,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ARCH="${1:-arm64}"
 MESA_VERSION="${MESA_VERSION:-25.0.0}"
 MESA_SHA256="${MESA_SHA256:-REPLACE_WITH_PINNED_MESA_TARBALL_SHA256}"
-PATCH_FILE="${SCRIPT_DIR}/patches/0001-zink-ubo-workaround.patch"
 OUT_DIR="${OUT_DIR:-${SCRIPT_DIR}/out/mesa-${ARCH}}"
 WORK_DIR="${WORK_DIR:-${SCRIPT_DIR}/work/mesa-${ARCH}}"
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1735689600}"
@@ -26,11 +25,6 @@ case "${ARCH}" in
         exit 1
         ;;
 esac
-
-if [[ ! -f "${PATCH_FILE}" ]]; then
-    echo "error: missing patch file: ${PATCH_FILE}" >&2
-    exit 1
-fi
 
 mkdir -p "${OUT_DIR}" "${WORK_DIR}"
 
@@ -50,15 +44,6 @@ else
     echo "${MESA_SHA256}  ${TARBALL_PATH}" | sha256sum -c -
     tar -xf "${TARBALL_PATH}" -C "${WORK_DIR}"
     SRC_DIR="${WORK_DIR}/mesa-${MESA_VERSION}"
-fi
-
-echo "Applying patch: ${PATCH_FILE}"
-if [[ -d "${SRC_DIR}" ]]; then
-    if patch --dry-run -d "${SRC_DIR}" -p1 < "${PATCH_FILE}" >/dev/null 2>&1; then
-        patch -d "${SRC_DIR}" -p1 < "${PATCH_FILE}"
-    else
-        echo "note: patch already applied or skeleton placeholder (review ${PATCH_FILE})"
-    fi
 fi
 
 BUILD_DIR="${WORK_DIR}/build"
