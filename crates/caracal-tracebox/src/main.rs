@@ -633,14 +633,42 @@ fn rewrite_path_arg(
     let Ok(guest_path) = mem_read_cstr(pid, orig_ptr, PATH_MAX) else {
         return Ok(None);
     };
+    rewrite_guest_path_arg(
+        cfg,
+        pid,
+        cr,
+        arg_idx,
+        orig_ptr,
+        &guest_path,
+        dirfd,
+        follow_last,
+        scratch_addr,
+        deny_readonly,
+    )
+    .map(|(opt, _)| opt)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rewrite_guest_path_arg(
+    cfg: &RunnerCfg,
+    pid: libc::pid_t,
+    cr: &mut CaracalRegs,
+    arg_idx: usize,
+    orig_ptr: u64,
+    guest_path: &[u8],
+    dirfd: libc::c_int,
+    follow_last: bool,
+    scratch_addr: u64,
+    deny_readonly: bool,
+) -> Result<(Option<u64>, Option<Vec<u8>>), i32> {
     if guest_path.is_empty() {
-        return Ok(None);
+        return Ok((None, None));
     }
     let check_protected = deny_readonly && cfg.cred.is_virt_user();
     let (host_path, is_ro, resolved_guest) = {
         let paths = cfg.lock_paths();
-        let Ok((hp, ro)) = paths.guest_to_host_ex(pid, dirfd, &guest_path, follow_last) else {
-            return Ok(None);
+        let Ok((hp, ro)) = paths.guest_to_host_ex(pid, dirfd, guest_path, follow_last) else {
+            return Ok((None, None));
         };
         let rg = if check_protected {
             Some(paths.host_to_guest(&hp))
@@ -657,14 +685,14 @@ fn rewrite_path_arg(
             return Err(-libc::EACCES);
         }
     }
-    if guest_path == host_path {
-        return Ok(None);
+    if guest_path == host_path.as_slice() {
+        return Ok((None, Some(host_path)));
     }
     if mem_write_cstr(pid, scratch_addr, &host_path).is_err() {
-        return Ok(None);
+        return Ok((None, Some(host_path)));
     }
     regs_set_arg(cr, arg_idx, scratch_addr);
-    Ok(Some(orig_ptr))
+    Ok((Some(orig_ptr), Some(host_path)))
 }
 
 fn handle_emulate_ret(ps: &mut ProcState, cr: &mut CaracalRegs, ret: i64) {
@@ -1377,19 +1405,24 @@ fn handle_seccomp_stop_inner(
             libc::SYS_fchownat => (arg4 & (libc::AT_EMPTY_PATH as u64)) != 0,
             _ => false,
         };
-        let stat_nlink = if matches!(nr, libc::SYS_newfstatat | SYS_STATX) && !cfg.vlinks_is_empty()
-        {
-            resolve_host_path_for_arg(cfg, ps.pid, &cr, 1, dirfd, follow, allow_empty_path)
-                .as_deref()
-                .and_then(|h| cfg.vlinks_live_nlink(h))
+        let orig_ptr = regs_get_arg(&cr, 1);
+        let guest_path = if orig_ptr == 0 {
+            Vec::new()
+        } else if let Ok(p) = mem_read_cstr(ps.pid, orig_ptr, PATH_MAX) {
+            p
         } else {
-            None
+            return;
         };
-        let skip_rewrite = allow_empty_path
-            && mem_read_cstr(ps.pid, regs_get_arg(&cr, 1), PATH_MAX)
-                .map(|p| p.is_empty())
-                .unwrap_or(false);
+        let need_nlink = matches!(nr, libc::SYS_newfstatat | SYS_STATX) && !cfg.vlinks_is_empty();
+        let skip_rewrite = orig_ptr == 0 || (allow_empty_path && guest_path.is_empty());
         if skip_rewrite {
+            let stat_nlink = if need_nlink && allow_empty_path && guest_path.is_empty() {
+                readlink_raw(&format!("/proc/{}/fd/{dirfd}", ps.pid))
+                    .as_deref()
+                    .and_then(|h| cfg.vlinks_live_nlink(h))
+            } else {
+                None
+            };
             if chown_fallback {
                 ps.restore_arg0_idx = None;
                 ps.restore_arg0_val = 0;
@@ -1404,24 +1437,39 @@ fn handle_seccomp_stop_inner(
             }
             return;
         }
-        match rewrite_path_arg(cfg, ps.pid, &mut cr, 1, dirfd, follow, scratch, deny_ro) {
-            Ok(Some(orig0)) => {
-                let _ = regs_set(ps.pid, &cr);
-                ps.restore_arg0_idx = Some(1);
-                ps.restore_arg0_val = orig0;
-                ps.pend = if chown_fallback {
-                    Pend::ChownFallback
-                } else if let Some(nlink) = stat_nlink {
-                    ps.stat_buf_addr = if nr == SYS_STATX { arg4 } else { arg2 };
-                    ps.stat_is_statx = nr == SYS_STATX;
-                    ps.stat_nlink = nlink;
-                    Pend::StatNlink
+        match rewrite_guest_path_arg(
+            cfg,
+            ps.pid,
+            &mut cr,
+            1,
+            orig_ptr,
+            &guest_path,
+            dirfd,
+            follow,
+            scratch,
+            deny_ro,
+        ) {
+            Ok((orig_opt, host_opt)) => {
+                let stat_nlink = if need_nlink {
+                    host_opt.as_deref().and_then(|h| cfg.vlinks_live_nlink(h))
                 } else {
-                    Pend::RestoreOne
+                    None
                 };
-            }
-            Ok(None) => {
-                if chown_fallback {
+                if let Some(orig0) = orig_opt {
+                    let _ = regs_set(ps.pid, &cr);
+                    ps.restore_arg0_idx = Some(1);
+                    ps.restore_arg0_val = orig0;
+                    ps.pend = if chown_fallback {
+                        Pend::ChownFallback
+                    } else if let Some(nlink) = stat_nlink {
+                        ps.stat_buf_addr = if nr == SYS_STATX { arg4 } else { arg2 };
+                        ps.stat_is_statx = nr == SYS_STATX;
+                        ps.stat_nlink = nlink;
+                        Pend::StatNlink
+                    } else {
+                        Pend::RestoreOne
+                    };
+                } else if chown_fallback {
                     ps.restore_arg0_idx = None;
                     ps.restore_arg0_val = 0;
                     ps.pend = Pend::ChownFallback;
