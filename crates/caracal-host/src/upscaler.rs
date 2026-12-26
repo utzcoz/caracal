@@ -9,6 +9,115 @@ const MAX_UPSCALE_H: u32 = 2160;
 const FP_SHIFT: u32 = 16;
 const FP_MASK: u32 = (1 << FP_SHIFT) - 1;
 
+/// Returns `(off_x, off_y, fit_w, fit_h)` preserving `src_w / src_h` centered in `out_w x out_h`.
+pub fn compute_contain_rect(
+    src_w: u32,
+    src_h: u32,
+    out_w: u32,
+    out_h: u32,
+) -> (u32, u32, u32, u32) {
+    if src_w == 0 || src_h == 0 || out_w == 0 || out_h == 0 {
+        return (0, 0, out_w, out_h);
+    }
+    let lhs = (src_w as u64).saturating_mul(out_h as u64);
+    let rhs = (out_w as u64).saturating_mul(src_h as u64);
+    let (fit_w, fit_h) = if lhs >= rhs {
+        let fh = ((out_w as u64).saturating_mul(src_h as u64) / (src_w as u64))
+            .clamp(1, out_h as u64) as u32;
+        (out_w, fh)
+    } else {
+        let fw = ((out_h as u64).saturating_mul(src_w as u64) / (src_h as u64))
+            .clamp(1, out_w as u64) as u32;
+        (fw, out_h)
+    };
+    let off_x = (out_w.saturating_sub(fit_w)) / 2;
+    let off_y = (out_h.saturating_sub(fit_h)) / 2;
+    (off_x, off_y, fit_w, fit_h)
+}
+
+/// Scales an RGBA8888 image from `src` to `dst` using area-box downsampling or bilinear upscaling.
+#[allow(clippy::too_many_arguments)]
+pub fn scale_rgba_fit(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    src_stride_bytes: usize,
+    dst: &mut [u8],
+    dst_w: u32,
+    dst_h: u32,
+    dst_stride_bytes: usize,
+) {
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+        return;
+    }
+    let sw = src_w as usize;
+    let sh = src_h as usize;
+    let dw = dst_w as usize;
+    let dh = dst_h as usize;
+    let Some(min_src) = sh
+        .checked_sub(1)
+        .and_then(|r| r.checked_mul(src_stride_bytes))
+        .and_then(|o| o.checked_add(sw.saturating_mul(4)))
+    else {
+        return;
+    };
+    let Some(min_dst) = dh
+        .checked_sub(1)
+        .and_then(|r| r.checked_mul(dst_stride_bytes))
+        .and_then(|o| o.checked_add(dw.saturating_mul(4)))
+    else {
+        return;
+    };
+    if src.len() < min_src || dst.len() < min_dst {
+        return;
+    }
+
+    if dw < sw || dh < sh {
+        area_downsample_pass(src, sw, sh, src_stride_bytes, dst, dw, dh, dst_stride_bytes);
+    } else {
+        bilinear_pass(src, sw, sh, src_stride_bytes, dst, dw, dh, dst_stride_bytes);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn area_downsample_pass(
+    src: &[u8],
+    sw: usize,
+    sh: usize,
+    src_stride: usize,
+    out: &mut [u8],
+    dw: usize,
+    dh: usize,
+    out_stride: usize,
+) {
+    for dy in 0..dh {
+        let y0 = (dy * sh) / dh;
+        let y1 = (((dy + 1) * sh).div_ceil(dh)).min(sh).max(y0 + 1);
+        let out_row = dy * out_stride;
+        for dx in 0..dw {
+            let x0 = (dx * sw) / dw;
+            let x1 = (((dx + 1) * sw).div_ceil(dw)).min(sw).max(x0 + 1);
+            let mut sum = [0u32; 4];
+            let mut count = 0u32;
+            for sy in y0..y1 {
+                let row = sy * src_stride;
+                for sx in x0..x1 {
+                    let i = row + sx * 4;
+                    for c in 0..4 {
+                        sum[c] += u32::from(src[i + c]);
+                    }
+                    count += 1;
+                }
+            }
+            let o = out_row + dx * 4;
+            let half = count / 2;
+            for c in 0..4 {
+                out[o + c] = ((sum[c] + half) / count).min(255) as u8;
+            }
+        }
+    }
+}
+
 /// Returns clamped upscale dimensions when `out_w > src_w || out_h > src_h`, else `None`.
 pub fn compute_upscale_dims(src_w: u32, src_h: u32, out_w: u32, out_h: u32) -> Option<(u32, u32)> {
     if src_w == 0 || src_h == 0 || out_w == 0 || out_h == 0 {
@@ -300,5 +409,51 @@ mod tests {
             assert!(dst[y * d_stride] <= 25);
             assert!(dst[y * d_stride + (dw as usize - 1) * 4] >= 215);
         }
+    }
+
+    #[test]
+    fn contain_rect_preserves_aspect_ratio() {
+        assert_eq!(compute_contain_rect(100, 100, 200, 200), (0, 0, 200, 200));
+        // Wide source in tall output -> top/bottom letterbox.
+        assert_eq!(
+            compute_contain_rect(1000, 500, 1000, 1000),
+            (0, 250, 1000, 500)
+        );
+        // Tall source in wide output -> left/right pillarbox.
+        assert_eq!(
+            compute_contain_rect(500, 1000, 1000, 1000),
+            (250, 0, 500, 1000)
+        );
+        assert_eq!(compute_contain_rect(0, 100, 200, 200), (0, 0, 200, 200));
+    }
+
+    #[test]
+    fn scale_rgba_fit_downscales_and_upscales_with_padded_strides() {
+        let sw = 8u32;
+        let sh = 4u32;
+        let s_stride = 40usize;
+        let mut src = vec![0u8; s_stride * sh as usize];
+        for y in 0..sh as usize {
+            for x in 0..sw as usize {
+                let o = y * s_stride + x * 4;
+                let v = if x < 4 { 40u8 } else { 200u8 };
+                src[o] = v;
+                src[o + 1] = 100;
+                src[o + 2] = 150;
+                src[o + 3] = 255;
+            }
+        }
+        // Downscale 8x4 -> 4x2 (padded dst stride 24)
+        let mut down = vec![0u8; 24 * 2];
+        scale_rgba_fit(&src, sw, sh, s_stride, &mut down, 4, 2, 24);
+        assert_eq!(&down[0..4], &[40, 100, 150, 255]);
+        assert_eq!(&down[12..16], &[200, 100, 150, 255]);
+        assert_eq!(&down[24..28], &[40, 100, 150, 255]);
+
+        // Upscale 8x4 -> 16x8 (padded dst stride 80)
+        let mut up = vec![0u8; 80 * 8];
+        scale_rgba_fit(&src, sw, sh, s_stride, &mut up, 16, 8, 80);
+        assert_eq!(&up[0..4], &[40, 100, 150, 255]);
+        assert_eq!(&up[15 * 4..16 * 4], &[200, 100, 150, 255]);
     }
 }

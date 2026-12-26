@@ -160,7 +160,9 @@ impl BrokerCallbacks {
     }
 }
 
-use crate::upscaler::{compute_upscale_dims, upscale_rgba_cas};
+use crate::upscaler::{
+    compute_contain_rect, compute_upscale_dims, scale_rgba_fit, upscale_rgba_cas,
+};
 
 #[derive(Copy, Clone)]
 struct BrokerWindow {
@@ -1287,12 +1289,12 @@ unsafe fn blit_rgba_to_native_window(
     scratch: &mut Vec<u8>,
     geom: &mut BlitGeomCache,
 ) -> bool {
-    let upscale_dims = if UPSCALE_ENABLED.load(Ordering::Relaxed) {
-        compute_upscale_dims(src_w, src_h, out_w, out_h)
+    let use_native_out = out_w > 0 && out_h > 0;
+    let (target_w, target_h) = if use_native_out {
+        (out_w, out_h)
     } else {
-        None
+        (src_w, src_h)
     };
-    let (target_w, target_h) = upscale_dims.unwrap_or((src_w, src_h));
 
     if win != geom.win || target_w != geom.width || target_h != geom.height {
         let _ = ANativeWindow_setBuffersGeometry(
@@ -1313,51 +1315,128 @@ unsafe fn blit_rgba_to_native_window(
     let buf = buf.assume_init();
     if !buf.bits.is_null() && buf.width > 0 && buf.height > 0 && buf.stride > 0 {
         let dst_stride_bytes = (buf.stride as usize) * 4;
-        if let Some((dw, dh)) = upscale_dims {
-            let eff_w = dw.min(buf.width as u32);
-            let eff_h = dh.min(buf.height as u32);
-            let src_len = src_stride_bytes.saturating_mul(src_h as usize);
-            let dst_len = dst_stride_bytes.saturating_mul(buf.height as usize);
-            let cb = *lock_unpoison(&FRAME_UPSCALER);
-            let neural_ok = cb.is_some_and(|f| {
-                f(
-                    src_map,
-                    src_w,
-                    src_h,
-                    src_stride_bytes,
-                    buf.bits.cast::<u8>(),
-                    eff_w,
-                    eff_h,
-                    dst_stride_bytes,
-                )
-            });
-            if !neural_ok {
-                let src_slice = std::slice::from_raw_parts(src_map, src_len);
-                let dst_slice = std::slice::from_raw_parts_mut(buf.bits.cast::<u8>(), dst_len);
-                upscale_rgba_cas(
-                    src_slice,
-                    src_w,
-                    src_h,
-                    src_stride_bytes,
-                    scratch,
-                    dst_slice,
-                    eff_w,
-                    eff_h,
-                    dst_stride_bytes,
-                );
-            }
+        let dst_base = buf.bits.cast::<u8>();
+        let buf_w = (buf.width as u32).min(target_w);
+        let buf_h = (buf.height as u32).min(target_h);
+        let (off_x, off_y, fit_w, fit_h) = if use_native_out {
+            compute_contain_rect(src_w, src_h, buf_w, buf_h)
         } else {
-            let copy_w = src_w.min(buf.width as u32);
-            let copy_h = src_h.min(buf.height as u32);
-            let row_bytes = (copy_w as usize) * 4;
-            let dst = buf.bits.cast::<u8>();
-            for y in 0..(copy_h as usize) {
+            (0, 0, src_w.min(buf_w), src_h.min(buf_h))
+        };
+
+        if off_x > 0 || off_y > 0 || fit_w < buf_w || fit_h < buf_h {
+            const BG: [u8; 4] = [0x14, 0x1A, 0x24, 0xFF];
+            let bg_u32 = u32::from_ne_bytes(BG);
+            let total_rows = buf.height as usize;
+            let row_px = buf.width as usize;
+            for y in 0..total_rows {
+                let row = dst_base.add(y * dst_stride_bytes).cast::<u32>();
+                for x in 0..row_px {
+                    *row.add(x) = bg_u32;
+                }
+            }
+        }
+
+        let src_len = src_stride_bytes.saturating_mul(src_h as usize);
+        let dst_off_bytes = (off_y as usize) * dst_stride_bytes + (off_x as usize) * 4;
+        if fit_w == src_w && fit_h == src_h {
+            let row_bytes = (fit_w as usize) * 4;
+            for y in 0..(fit_h as usize) {
                 ptr::copy_nonoverlapping(
                     src_map.add(y * src_stride_bytes),
-                    dst.add(y * dst_stride_bytes),
+                    dst_base.add(dst_off_bytes + y * dst_stride_bytes),
                     row_bytes,
                 );
             }
+        } else if UPSCALE_ENABLED.load(Ordering::Relaxed)
+            && fit_w > src_w
+            && fit_h > src_h
+            && compute_upscale_dims(src_w, src_h, fit_w, fit_h) == Some((fit_w, fit_h))
+        {
+            let cb = *lock_unpoison(&FRAME_UPSCALER);
+            if off_x == 0 {
+                let rem_rows = (buf.height as usize).saturating_sub(off_y as usize);
+                let dst_ptr = dst_base.add((off_y as usize) * dst_stride_bytes);
+                let dst_len = dst_stride_bytes.saturating_mul(rem_rows);
+                let neural_ok = cb.is_some_and(|f| {
+                    f(
+                        src_map,
+                        src_w,
+                        src_h,
+                        src_stride_bytes,
+                        dst_ptr,
+                        fit_w,
+                        fit_h,
+                        dst_stride_bytes,
+                    )
+                });
+                if !neural_ok {
+                    let src_slice = std::slice::from_raw_parts(src_map, src_len);
+                    let dst_slice = std::slice::from_raw_parts_mut(dst_ptr, dst_len);
+                    upscale_rgba_cas(
+                        src_slice,
+                        src_w,
+                        src_h,
+                        src_stride_bytes,
+                        scratch,
+                        dst_slice,
+                        fit_w,
+                        fit_h,
+                        dst_stride_bytes,
+                    );
+                }
+            } else {
+                let packed_stride = (fit_w as usize) * 4;
+                let packed_len = packed_stride.saturating_mul(fit_h as usize);
+                let mut packed = vec![0u8; packed_len];
+                let neural_ok = cb.is_some_and(|f| {
+                    f(
+                        src_map,
+                        src_w,
+                        src_h,
+                        src_stride_bytes,
+                        packed.as_mut_ptr(),
+                        fit_w,
+                        fit_h,
+                        packed_stride,
+                    )
+                });
+                if !neural_ok {
+                    let src_slice = std::slice::from_raw_parts(src_map, src_len);
+                    upscale_rgba_cas(
+                        src_slice,
+                        src_w,
+                        src_h,
+                        src_stride_bytes,
+                        scratch,
+                        &mut packed,
+                        fit_w,
+                        fit_h,
+                        packed_stride,
+                    );
+                }
+                for y in 0..(fit_h as usize) {
+                    ptr::copy_nonoverlapping(
+                        packed.as_ptr().add(y * packed_stride),
+                        dst_base.add(dst_off_bytes + y * dst_stride_bytes),
+                        packed_stride,
+                    );
+                }
+            }
+        } else {
+            let src_slice = std::slice::from_raw_parts(src_map, src_len);
+            let dst_len = dst_stride_bytes.saturating_mul(buf.height as usize);
+            let dst_full = std::slice::from_raw_parts_mut(dst_base, dst_len);
+            scale_rgba_fit(
+                src_slice,
+                src_w,
+                src_h,
+                src_stride_bytes,
+                &mut dst_full[dst_off_bytes..],
+                fit_w,
+                fit_h,
+                dst_stride_bytes,
+            );
         }
     }
     ANativeWindow_unlockAndPost(win) == 0
@@ -2200,6 +2279,13 @@ pub fn broker_set_window_output_size(token: u64, width: u32, height: u32) {
         slot.output_width = width;
         slot.output_height = height;
     }
+}
+
+pub fn broker_get_window_content_size(token: u64) -> (u32, u32) {
+    let wins = lock_unpoison(&WINDOWS);
+    wins.iter()
+        .find(|w| w.in_use && w.token == token)
+        .map_or((0, 0), |w| (w.width, w.height))
 }
 
 pub fn broker_get_present_mode(token: u64) -> i32 {

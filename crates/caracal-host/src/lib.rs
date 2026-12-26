@@ -11,12 +11,13 @@ use std::ptr;
 use std::sync::Mutex;
 
 use broker::{
-    broker_get_present_mode, broker_get_window_count, broker_get_window_stats,
-    broker_is_ctrl_connected, broker_is_upscale_enabled, broker_send_activate,
-    broker_send_clipboard, broker_send_display_metrics, broker_send_ime_commit, broker_send_input,
-    broker_send_resize, broker_set_frame_upscaler, broker_set_upscale_enabled,
-    broker_set_window_output_size, broker_set_window_surface, broker_start, broker_stop,
-    ANativeWindow_fromSurface, ANativeWindow_release, BrokerCallbacks, CTRL_MAX_MIME_BYTES,
+    broker_get_present_mode, broker_get_window_content_size, broker_get_window_count,
+    broker_get_window_stats, broker_is_ctrl_connected, broker_is_upscale_enabled,
+    broker_send_activate, broker_send_clipboard, broker_send_display_metrics,
+    broker_send_ime_commit, broker_send_input, broker_send_resize, broker_set_frame_upscaler,
+    broker_set_upscale_enabled, broker_set_window_output_size, broker_set_window_surface,
+    broker_start, broker_stop, ANativeWindow_fromSurface, ANativeWindow_release, BrokerCallbacks,
+    CTRL_MAX_MIME_BYTES,
 };
 use caracal_proto::{CtrlDisplayMetrics, CTRL_MAX_CLIP_BYTES};
 
@@ -1227,6 +1228,16 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeSetWi
     if width >= 0 && height >= 0 {
         broker_set_window_output_size(token as u64, width as u32, height as u32);
     }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeGetWindowContentSize(
+    _env: *mut JNIEnv,
+    _clazz: JClass,
+    token: JLong,
+) -> JLong {
+    let (w, h) = broker_get_window_content_size(token as u64);
+    (((w as u64) << 32) | (h as u64)) as JLong
 }
 
 struct UpscalerJniState {
