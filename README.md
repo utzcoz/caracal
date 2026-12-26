@@ -56,15 +56,15 @@ Caracal is a clean-room, open-source Linux desktop runtime for Android phones, t
 
 ## Screenshots
 
-| Foot Terminal (`1.21.0`) | Mousepad (`0.6.3`) |
+| Foot Terminal (Native Wayland) | LibreOffice (Native Wayland) |
 | :---: | :---: |
-| <img src="docs/assets/media/linux-terminal.webp" alt="Foot Terminal screenshot" width="420" /> | <img src="docs/assets/media/linux-gui-app.webp" alt="Mousepad GTK3 screenshot" width="420" /> |
-| Native Wayland + `wl_subcompositor` | Real GTK3 fonts, menus, and CSD |
+| <img src="docs/assets/media/linux-terminal.webp" alt="Foot Terminal screenshot" width="420" /> | <img src="docs/assets/media/linux-gui-app.webp" alt="LibreOffice Wayland screenshot" width="420" /> |
+| Native Wayland + `wl_subcompositor` | Real GTK/Wayland desktop suite on Pixel 8 `arm64` |
 
-| App Store — Adaptive Two-Pane | Settings — Adaptive Two-Pane |
+| Apps Workspace — Adaptive Desktop | App Store — 102 Signed Apps |
 | :---: | :---: |
-| <img src="docs/assets/media/caracal-app-store.webp" alt="Caracal App Store adaptive screenshot" width="420" /> | <img src="docs/assets/media/caracal-settings-adaptive.webp" alt="Caracal Settings adaptive screenshot" width="420" /> |
-| Detects `arm64` / `x86_64`, verifies Ed25519 | Debian updates, `caracal` user, AI upscaler |
+| <img src="docs/assets/media/caracal-apps-desktop.webp" alt="Caracal Apps adaptive desktop screenshot" width="420" /> | <img src="docs/assets/media/caracal-app-store.webp" alt="Caracal App Store adaptive screenshot" width="420" /> |
+| Installed apps with Launch, Pin &amp; native launcher icons | ABI-aware catalog with KDE Plasma 6 &amp; Ed25519 verification |
 
 <div align="center">
 
