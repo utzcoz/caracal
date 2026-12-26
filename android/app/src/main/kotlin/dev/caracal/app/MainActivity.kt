@@ -511,7 +511,8 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val TAG = "Caracal"
-        const val GUEST_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        const val GUEST_PATH =
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/games:/usr/games"
         private const val MAX_LOG_LINES = 80
         private const val DEFAULT_APP_VERSION = "0.5.0"
     }

@@ -261,4 +261,12 @@ class CaracalLogicTest {
         assertFalse(wlSock.exists())
         assertFalse(wlLock.exists())
     }
+
+    @Test
+    fun guestPathIncludesDebianGamesDirectories() {
+        val entries = MainActivity.GUEST_PATH.split(":")
+        assertTrue(entries.contains("/usr/bin"))
+        assertTrue(entries.contains("/usr/local/games"))
+        assertTrue(entries.contains("/usr/games"))
+    }
 }
