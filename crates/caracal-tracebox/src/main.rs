@@ -949,27 +949,61 @@ fn populate_and_protect_mmap(ps: &mut ProcState, cr: &mut CaracalRegs) -> bool {
 
     let pg = host_page_size();
     let aligned_len = align_up_u64(ps.mmap_len, pg);
-    let mut chunk = [0u8; 32768];
-    let mut done = 0u64;
 
     if fd >= 0 {
-        while done < ps.mmap_len {
-            let want = (ps.mmap_len - done).min(chunk.len() as u64) as usize;
-            let n = unsafe {
-                libc::pread(
-                    fd,
-                    chunk.as_mut_ptr().cast(),
-                    want,
-                    (ps.mmap_off + done) as libc::off_t,
-                )
-            };
-            if n <= 0 {
-                break;
+        let mut copied_via_mmap = false;
+        let mut st = unsafe { std::mem::zeroed::<libc::stat>() };
+        if unsafe { libc::fstat(fd, &mut st) } == 0
+            && (st.st_mode & libc::S_IFMT) == libc::S_IFREG
+            && st.st_size >= 0
+            && ps.mmap_off.is_multiple_of(pg)
+        {
+            let file_rem = (st.st_size as u64).saturating_sub(ps.mmap_off);
+            let copy_len = ps.mmap_len.min(file_rem) as usize;
+            if copy_len > 0 {
+                let src = unsafe {
+                    libc::mmap(
+                        std::ptr::null_mut(),
+                        copy_len,
+                        libc::PROT_READ,
+                        libc::MAP_PRIVATE,
+                        fd,
+                        ps.mmap_off as libc::off_t,
+                    )
+                };
+                if src != libc::MAP_FAILED {
+                    let slice = unsafe { std::slice::from_raw_parts(src.cast::<u8>(), copy_len) };
+                    let _ = mem_write(ps.pid, mapped as u64, slice);
+                    unsafe {
+                        libc::munmap(src, copy_len);
+                    }
+                    copied_via_mmap = true;
+                }
+            } else {
+                copied_via_mmap = true;
             }
-            if mem_write(ps.pid, (mapped as u64) + done, &chunk[..n as usize]).is_err() {
-                break;
+        }
+        if !copied_via_mmap {
+            let mut chunk = [0u8; 32768];
+            let mut done = 0u64;
+            while done < ps.mmap_len {
+                let want = (ps.mmap_len - done).min(chunk.len() as u64) as usize;
+                let n = unsafe {
+                    libc::pread(
+                        fd,
+                        chunk.as_mut_ptr().cast(),
+                        want,
+                        (ps.mmap_off + done) as libc::off_t,
+                    )
+                };
+                if n <= 0 {
+                    break;
+                }
+                if mem_write(ps.pid, (mapped as u64) + done, &chunk[..n as usize]).is_err() {
+                    break;
+                }
+                done += n as u64;
             }
-            done += n as u64;
         }
         unsafe {
             libc::close(fd);
