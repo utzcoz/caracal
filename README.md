@@ -6,13 +6,13 @@
 
 <p align="center">
   <strong>Full Linux desktop apps. Native Android windows. Zero root.</strong><br />
-  Run GPU-accelerated Debian 13 (<code>trixie</code>) &amp; KDE Plasma 6 desktop apps as native multi-window tasks on unmodified Android 14–17.
+  Run GPU-accelerated Debian 13 (<code>trixie</code>) &amp; KDE Plasma 6 desktop apps as native multi-window tasks from Android 14.
 </p>
 
 <p align="center">
   <a href="https://github.com/utzcoz/caracal/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/utzcoz/caracal/actions/workflows/ci.yml/badge.svg" /></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg?style=flat" /></a>
-  <img alt="Android 14–17" src="https://img.shields.io/badge/Android-14--17%20(API%2034--37)-3DDC84.svg?style=flat" />
+  <img alt="Android 14+" src="https://img.shields.io/badge/Android-14%2B%20(API%2034%2B)-3DDC84.svg?style=flat" />
   <img alt="Architectures" src="https://img.shields.io/badge/arch-arm64--v8a%20%7C%20x86__64-orange.svg?style=flat" />
   <img alt="Pure Rust + Kotlin" src="https://img.shields.io/badge/core-100%25%20Pure%20Rust%20%2B%20Kotlin-E87435.svg?style=flat" />
   <a href="#102-curated-linux-apps"><img alt="Signed Catalog: 102 Verified Apps" src="https://img.shields.io/badge/catalog-102%20Verified%20Apps-6C5CE7.svg?style=flat" /></a>
@@ -50,7 +50,7 @@ Caracal is a clean-room, open-source Linux desktop runtime for Android phones, t
 | :--- | :--- |
 | **True Multi-Window Linux Desktop**<br />Launch multiple Wayland/XWayland apps side by side with dynamic resize, freeform/fullscreen switching, aspect-preserving `ANativeWindow` blits, hardware keyboard/mouse & IME input, and native Linux launcher icons resolved from freedesktop icon themes. | **Zero Root, Pure `untrusted_app`**<br />Runs unprivileged on stock Android via a 100% pure-Rust `ptrace` + `seccomp-BPF` + Landlock + `--anon-exec` supervisor (`caracal-tracebox`) and a zero-`DT_NEEDED` `#![no_std]` static-PIE ELF loader (`caracal-loader`). |
 | **Isolated GPU & On-Device AI Upscaling**<br />Dedicated `:gpu` process (`caracal-gpu`) runs Vulkan `gfxstream`/Venus and `AHardwareBuffer` with automatic crash recovery, paired with optional LiteRT (`QuickSRNetSmall`) on-device neural window upscaling in Settings. | **102 Signed Debian 13 & KDE Plasma 6 Apps**<br />Ed25519-verified, ABI-aware App Store (`101` apps on `arm64`, `101` on `x86_64`) with real `dpkg` status, `.deb` intent support, KDE Plasma 6 integration, and independent Debian **Software Updates** without APK upgrades. |
-| **Material 3 Adaptive & Expressive UI**<br />Built in Jetpack Compose (`compose-bom:2026.12.00`, `material3:1.5.0`, `material3.adaptive:1.3.0`) with automatic `NavigationBar` (`< 600dp`), `NavigationRail` (`600–839dp`), and `PermanentDrawerSheet` (`>= 840dp`), two-pane flows, and a built-in Open-Source Licenses viewer. | **Defense-in-Depth Security & Host Bridges**<br />Standard `caracal` user (`uid 1000`), kernel Landlock profiles, `0700`/`0600` `SO_PEERCRED`-verified UNIX sockets, scoped `DocumentsProvider` (**Caracal Files**), live `CRLB` late-bind mounts, V4L2 camera, AAudio (`caracal-audio-fwd`), clipboard sync, and Android KeyStore AES-GCM secrets. |
+| **Material 3 Adaptive & Expressive UI**<br />Built with Jetpack Compose, Material 3 Expressive, and Material 3 Adaptive with automatic `NavigationBar` (`< 600dp`), `NavigationRail` (`600–839dp`), and `PermanentDrawerSheet` (`>= 840dp`), two-pane flows, and a built-in Open-Source Licenses viewer. | **Defense-in-Depth Security & Host Bridges**<br />Standard `caracal` user (`uid 1000`), kernel Landlock profiles, `0700`/`0600` `SO_PEERCRED`-verified UNIX sockets, scoped `DocumentsProvider` (**Caracal Files**), live `CRLB` late-bind mounts, V4L2 camera, AAudio (`caracal-audio-fwd`), clipboard sync, and Android KeyStore AES-GCM secrets. |
 
 ---
 
@@ -144,7 +144,7 @@ flowchart LR
 | Target | Environment | Checks & Results |
 | :--- | :--- | :--- |
 | **Linux Host (`x86_64`)** | Pure-Rust workspace + prebuilt scripts | `cargo fmt`, `clippy -D warnings` (all targets & `#![no_std]` release), Rust unit tests, 15s proto fuzzer, SysV IPC, compositor/audio, GPU 14-opcode, V4L2, Ed25519 catalog verification |
-| **Android Static & Unit** | Gradle `9.4.1`, AGP `9.1.1`, `compileSdk 37`, Compose BOM `2026.12.00` / Material 3 `1.5.0`, NDK `28.2.13676358` | Spotless (`ktfmt` 110-col), zero-baseline Detekt, `checkNoFullyQualifiedNames`, all 7 module unit test suites + Robolectric `4.18.1` UI & logic tests, `play` & `foss` APKs |
+| **Android Static & Unit** | Gradle, Android Gradle Plugin, Jetpack Compose, Material 3, Android NDK | Spotless (`ktfmt` 110-col), zero-baseline Detekt, `checkNoFullyQualifiedNames`, all 7 module unit test suites + Robolectric UI & logic tests, `play` & `foss` APKs |
 | **Real Android Hardware** | **Pixel 8** (`arm64-v8a`), Android 17 (`DP21.261204.009`), kernel `6.1.176`, `Mali-G715 MC7` (Vulkan `1.4.349`, `AHardwareBuffer=true`), SELinux `Enforcing` | **6/6** final-APK showcase stages, multi-app concurrent launch & aspect-ratio render verification, LiteRT upscaler test, pressure & performance suites (`test-pressure-pixel.sh`, `bench-perf-pixel.sh`), `foss` smoke test |
 
 ---

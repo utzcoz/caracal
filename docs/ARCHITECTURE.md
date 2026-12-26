@@ -1,10 +1,10 @@
 # Caracal Architecture
 
-Caracal runs unmodified Debian 13 (`trixie/slim`) desktop applications inside a normal Android `untrusted_app` sandbox on stock Android 14-17 (API 34-37) tablets and desktop modes. No root, custom ROM, or proprietary OS hooks are required in the default configuration.
+Caracal runs unmodified Debian 13 (`trixie/slim`) desktop applications inside a normal Android `untrusted_app` sandbox from Android 14 (API 34+) tablets and desktop modes. No root, custom ROM, or proprietary OS hooks are required in the default configuration.
 
 ## 1. Design constraints and stock Android gaps
 
-| Constraint on stock Android 14-17 | Caracal design |
+| Constraint on stock Android 14+ | Caracal design |
 | --- | --- |
 | No privileged updater (`INSTALL_PACKAGES`) | Distribute directly via F-Droid, GitHub Releases, or Play Store. |
 | No OEM `vendor_sepolicy.cil` access to `/dev/dri/renderD128` | Run host Vulkan `gfxstream`/Venus in an isolated `:gpu` process over `AF_UNIX` + `AHardwareBuffer` as the primary GPU backend on all SoCs. |
@@ -19,7 +19,7 @@ Caracal runs unmodified Debian 13 (`trixie/slim`) desktop applications inside a 
 
 ```mermaid
 flowchart TB
-    subgraph Host["Android 14-17 Host (untrusted_app, Kotlin src/main/kotlin)"]
+    subgraph Host["Android 14+ Host (untrusted_app, Kotlin src/main/kotlin)"]
         Hub["MainActivity (Compose Material 3 Adaptive UI, Store, Settings, Licenses)"]
         Diag["DiagnosticsActivity & LicensesActivity (non-exported)"]
         Win["CaracalWindowActivity (documentLaunchMode=always, freeform / DeX)"]

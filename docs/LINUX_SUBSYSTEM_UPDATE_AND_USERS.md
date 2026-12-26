@@ -1,6 +1,6 @@
 # Caracal Linux Subsystem Update & User Architecture
 
-This document defines how Caracal packages, updates, maintains, and isolates its Debian Linux userspace across Android APK updates, independent `apt` upgrades, major Debian base releases, and non-root desktop user execution under `caracal-tracebox` on stock Android 14–17 (`untrusted_app`).
+This document defines how Caracal packages, updates, maintains, and isolates its Debian Linux userspace across Android APK updates, independent `apt` upgrades, major Debian base releases, and non-root desktop user execution under `caracal-tracebox` from Android 14 (`untrusted_app`).
 
 It builds directly on [ARCHITECTURE.md](ARCHITECTURE.md), [SECURITY.md](SECURITY.md), and [APP_UI_DESIGN.md](APP_UI_DESIGN.md).
 

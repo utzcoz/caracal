@@ -4,7 +4,7 @@ Guide for contributors and AI agents working on **Caracal**.
 
 ## Overview & License
 
-Caracal is a clean-room, open-source Linux desktop runtime that runs GPU-accelerated Debian 13 (`trixie/slim`) apps as native multi-window tasks on unmodified Android 14–17 (`untrusted_app`). No root, custom ROM, bootloader unlock, or OEM SELinux modifications are required.
+Caracal is a clean-room, open-source Linux desktop runtime that runs GPU-accelerated Debian 13 (`trixie/slim`) apps as native multi-window tasks from Android 14 (`untrusted_app`). No root, custom ROM, bootloader unlock, or OEM SELinux modifications are required.
 
 - License: `Apache-2.0` (`LICENSE`)
 - Key docs: `README.md`, `docs/APP_UI_DESIGN.md`, `docs/LINUX_SUBSYSTEM_UPDATE_AND_USERS.md`, `docs/ARCHITECTURE.md`, `docs/PROTOCOL.md`, `docs/SECURITY.md`
@@ -19,7 +19,7 @@ Caracal is a clean-room, open-source Linux desktop runtime that runs GPU-acceler
   - `caracal-host`: Android JNI `cdylib` (broker, swapchain, `ANativeWindow`, AAudio, bridges)
   - `caracal-gpu`: isolated `:gpu` `CRGS` Vulkan/`AHardwareBuffer` RPC server and probe
   - `caracal-compositor`: pure-Rust Wayland compositor, quirks, XWayland/IME, clipboard, `caracal-audio-fwd`
-- `android/` — Kotlin Android project (Gradle `9.4.1`, AGP `9.1.1`, `compileSdk 37`, Compose BOM `2026.12.00`, Material 3 `1.5.0`, Robolectric `4.18.1`, Java `21`, NDK `28.2.13676358`, `play` & `foss` flavors):
+- `android/` — Kotlin Android project (Gradle, AGP, Jetpack Compose, Material 3, Robolectric, Android NDK, `play` & `foss` flavors):
   - `:core-protocol`, `:backend-api`, `:backend-tracebox`, `:backend-shizuku`, `:backend-avf`, `:backend-root`, `:gpu-host`, `:bridge-template`, `:app`
 - `catalog/` — Ed25519-signed v2 app store catalog (`catalog.json`, `schema.json`, `catalog.sig`, `pubkey.ed25519`, `verify-catalog.sh`)
 - `guest-overlay/` — Debian 13 runtime scripts, PulseAudio config, `apt`/`dpkg`/`sudo`/portal wrappers
@@ -36,7 +36,7 @@ Caracal is a clean-room, open-source Linux desktop runtime that runs GPU-acceler
 
 ### Android Code (Kotlin)
 - Place Kotlin sources under `src/main/kotlin`, `src/test/kotlin`, and `src/androidTest/kotlin` (never `src/main/java`).
-- Maximum line length: **110 characters** (enforced by Spotless `ktfmt("0.65").kotlinlangStyle().configure { it.setMaxWidth(110) }` and Detekt `MaxLineLength: 110`).
+- Maximum line length: **110 characters** (enforced by Spotless `ktfmt` (Kotlinlang style, max width 110) and Detekt `MaxLineLength: 110`).
 - **Zero Detekt baseline** (`android/detekt.yml`) — fix findings directly rather than creating baselines or broad suppressions.
 - **Explicit package imports only** — no wildcard imports, no unused imports, and no inline fully-qualified Kotlin references (`UnnecessaryFullyQualifiedName` + custom `checkNoFullyQualifiedNames` task wired into `spotlessCheck` and `detekt`).
 
@@ -112,7 +112,7 @@ Device rules:
 - **`caracal-loader` (`#![no_std]` static-PIE):** Build and Clippy-check it with `--release`. Keep `extern "C"` `memcpy`, `memmove`, `memset`, and `memcmp` signatures using `*mut core::ffi::c_void` / `*const core::ffi::c_void` to satisfy `suspicious_runtime_symbol_definitions`.
 - **`aarch64` `caracal-tracebox`:** Do not restore syscall `arg0` (`x0`) on syscall exit because `x0` carries the syscall return value.
 - **JVM unit tests and `org.json`:** Android JVM tests run with `isReturnDefaultValues = true` where `org.json` is stubbed; keep catalog parsing in pure-Kotlin `CatalogJson.kt`.
-- **Robolectric Android tests (`:app`):** `:app` enables `unitTests.isIncludeAndroidResources = true` and uses Robolectric `4.18.1` with `@Config(sdk = [35])` for Compose UI (`CaracalScreensTest`) and Android logic tests (`CaracalLogicTest`).
+- **Robolectric Android tests (`:app`):** `:app` enables `unitTests.isIncludeAndroidResources = true` and uses Robolectric with `@Config(sdk = [35])` for Compose UI (`CaracalScreensTest`) and Android logic tests (`CaracalLogicTest`).
 - **Wireless ADB instrumentation:** `connectedAndroidTest` can drop split installs over Wi-Fi ADB; `scripts/test-device.sh` installs APKs with `adb install --no-streaming` and runs `am instrument`.
 - **Android 17 `linker64` SELinux noise:** Benign `avc: denied { search }` logs occur for `tcontext=u:object_r:shell_test_data_file:s0` under `/data/local/tests/*`; device scripts filter only that exact context.
 - **Local vs. CI Rust versions:** CI uses `dtolnay/rust-toolchain@stable`, which may be newer than the default local `rustc` (e.g., `1.90.0` vs `1.99.1`). Always check `rustup toolchain list` and run `cargo +<latest>` against the newest installed stable toolchain (e.g., `+1.99.1`) before committing any Rust change.

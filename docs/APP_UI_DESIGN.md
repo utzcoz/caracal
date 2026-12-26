@@ -6,7 +6,7 @@ Interactive HTML prototype: [app-ui-prototype.html](app-ui-prototype.html) (stan
 
 ## Design Foundation: Material 3 Expressive & Adaptive
 
-Caracal's Android UI is built with Jetpack Compose (`compose-bom:2026.12.00`, `androidx.compose.material3:material3:1.5.0`, `androidx.activity:activity-compose:1.13.1`, and `androidx.compose.material3.adaptive:adaptive:1.3.0`):
+Caracal's Android UI is built with Jetpack Compose (`compose-bom`, `androidx.compose.material3:material3`, `androidx.activity:activity-compose`, and `androidx.compose.material3.adaptive:adaptive`):
 
 - **`MaterialExpressiveTheme`:** Uses Caracal's curated obsidian-terracotta dark and light color schemes by default (`dynamicColor = false`), with an opt-in **Match wallpaper colors** toggle in **Settings → Appearance** (`dynamicDarkColorScheme` / `dynamicLightColorScheme`, persisted via `CaracalPreferences`).
 - **`MotionScheme.expressive()`:** Spring-tuned spatial transitions for nav indicator pills, filter chips, dialog presentation, and card state changes, paired with fast, non-bouncy effects transitions for color, alpha, and wavy progress amplitude.
@@ -215,7 +215,7 @@ APK assets/
 
 ## UI & Logic Testing (Robolectric)
 
-`:app` enables `unitTests.isIncludeAndroidResources = true` and runs Robolectric `4.18.1` (`@Config(sdk = [35])`) JVM tests with zero emulator overhead:
+`:app` enables `unitTests.isIncludeAndroidResources = true` and runs Robolectric (`@Config(sdk = [35])`) JVM tests with zero emulator overhead:
 - `CaracalLogicTest` — verifies `PhantomProcessDetector` against real `Settings.Global` values, `CaracalPreferences` persistence, bundled Ed25519 catalog loading, bundled `Apache-2.0` license asset loading, and `DebInstallerActivity` confirmation dialog creation.
 - `CaracalScreensTest` — renders `SetupScreen` (including conditional Background Process Limit visibility and expanded two-pane layout), `AppsScreen` (uninstall confirmation dialog), `StoreScreen` (expanded List-Detail + category filtering), `SettingsScreen` (license navigation & hidden disabled hint), and `LicensesScreen` (compact push-detail & medium two-pane search).
 - `AdaptiveLayoutAndLicenseTest` — unit-tests width breakpoints, label formatters, and license catalog completeness/filtering.
