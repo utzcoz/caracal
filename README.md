@@ -95,7 +95,7 @@ Caracal ships an Ed25519-signed v2 catalog ([catalog/catalog.json](catalog/catal
 ## Architecture
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph Host["Android Host (untrusted_app)"]
         UI[":app (Material 3 Adaptive UI)"]
         Slots[":slot_0..15 (Wayland Windows)"]
@@ -103,14 +103,14 @@ flowchart LR
         Bridges["Host Bridges (Files, Audio, V4L2, KeyStore)"]
     end
 
-    subgraph GPU["Isolated :gpu Process"]
-        GpuSrv["caracal-gpu (Vulkan / Venus / AHardwareBuffer)"]
-    end
-
     subgraph Runtime["Pure-Rust Runtime Core"]
         Comp["caracal-compositor (Wayland, Audio, Input)"]
         Trace["caracal-tracebox (ptrace, seccomp, Landlock)"]
         Loader["caracal-loader (no_std static-PIE)"]
+    end
+
+    subgraph GPU["Isolated :gpu Process"]
+        GpuSrv["caracal-gpu (Vulkan / Venus / AHardwareBuffer)"]
     end
 
     subgraph Guest["Debian 13 Guest (trixie/slim)"]
@@ -121,11 +121,11 @@ flowchart LR
     Slots --> Upscale
     Slots --> Comp
     Slots --> GpuSrv
-    Comp --> Bridges
+    Bridges <--> Comp
     Comp --> Trace
     Trace --> Loader
     Loader --> Apps
-    Apps --> GpuSrv
+    GpuSrv <--> Apps
 ```
 
 ### Pluggable Backends
