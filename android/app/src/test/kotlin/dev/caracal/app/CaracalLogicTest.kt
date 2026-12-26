@@ -301,4 +301,41 @@ class CaracalLogicTest {
             InputEventMapper.scaleToContainSurface(500f, 500f, 1000, 1000, 2000, 1000, 1000, 500),
         )
     }
+
+    @Test
+    fun linuxAppIconResolverParsesMainEntryAndPrefersHighestResolutionPng() {
+        val rootfs =
+            File(context.cacheDir, "icon-resolver-test").apply {
+                deleteRecursively()
+                mkdirs()
+            }
+        try {
+            val appsDir = File(rootfs, "usr/share/applications").apply { mkdirs() }
+            val loDesktop =
+                File(appsDir, "libreoffice-startcenter.desktop").apply {
+                    writeText(
+                        "[Desktop Entry]\nName=LibreOffice\nIcon=libreoffice-startcenter\n\n" +
+                            "[Desktop Action NewDocument]\nName=New Document\nIcon=document-new\n",
+                    )
+                }
+            assertEquals("libreoffice-startcenter", LinuxAppIconResolver.parseDesktopEntryIcon(loDesktop))
+            File(appsDir, "org.kde.kcalc.desktop")
+                .writeText(
+                    "[Desktop Entry]\nName=KCalc\nIcon=accessories-calculator\n",
+                )
+            val icon48 = File(rootfs, "usr/share/icons/oxygen/48x48/apps/accessories-calculator.png")
+            val icon256 = File(rootfs, "usr/share/icons/oxygen/256x256/apps/accessories-calculator.png")
+            icon48.parentFile?.mkdirs()
+            icon256.parentFile?.mkdirs()
+            icon48.writeBytes(byteArrayOf(1, 2, 3))
+            icon256.writeBytes(byteArrayOf(4, 5, 6))
+            assertTrue(icon48.isFile)
+            val kcalc = CatalogManager.CatalogApp("kcalc", "KCalc", "Calc", "kcalc", "latest", "kcalc")
+            assertEquals(icon256, LinuxAppIconResolver.resolveIconFile(rootfs, kcalc))
+            val missing = CatalogManager.CatalogApp("none", "None", "None", "none", "latest", "none")
+            assertEquals(null, LinuxAppIconResolver.resolveIconFile(rootfs, missing))
+        } finally {
+            rootfs.deleteRecursively()
+        }
+    }
 }

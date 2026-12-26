@@ -594,7 +594,15 @@ private fun executeSetupPipeline(
 
 private fun pinAppShortcut(activity: ComponentActivity, app: CatalogManager.CatalogApp): String {
     val launchIntent = AppStoreManager.buildShortcutLaunchIntent(activity, app.id)
-    val pinned = ShortcutHelper.pinAppShortcut(activity, "caracal-app-${app.id}", app.name, launchIntent)
+    val icon = LinuxAppIconResolver.loadAdaptiveIcon(File(activity.filesDir, "rootfs"), app)
+    val pinned =
+        ShortcutHelper.pinAppShortcut(
+            context = activity,
+            shortcutId = "caracal-app-${app.id}",
+            label = app.name,
+            launchIntent = launchIntent,
+            icon = icon,
+        )
     return if (pinned) {
         "Added ${app.name} to your home screen."
     } else {

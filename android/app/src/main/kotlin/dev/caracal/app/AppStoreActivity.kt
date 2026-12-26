@@ -11,6 +11,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import dev.caracal.backend.tracebox.TraceboxBackend
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.Executors
 import org.json.JSONException
@@ -214,7 +215,15 @@ class AppStoreActivity : Activity() {
 
     private fun pinShortcut(app: CatalogManager.CatalogApp) {
         val launchIntent = AppStoreManager.buildShortcutLaunchIntent(this, app.id)
-        val pinned = ShortcutHelper.pinAppShortcut(this, "caracal-app-${app.id}", app.name, launchIntent)
+        val icon = LinuxAppIconResolver.loadAdaptiveIcon(File(filesDir, "rootfs"), app)
+        val pinned =
+            ShortcutHelper.pinAppShortcut(
+                context = this,
+                shortcutId = "caracal-app-${app.id}",
+                label = app.name,
+                launchIntent = launchIntent,
+                icon = icon,
+            )
         val msg = if (pinned) "Pinned ${app.name}" else "Shortcut pinning unsupported by launcher"
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
         appendLog(msg)

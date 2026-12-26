@@ -17,6 +17,7 @@ object ShortcutHelper {
         shortcutId: String,
         label: String,
         launchIntent: Intent,
+        icon: Icon? = null,
     ): Boolean {
         val manager = context.getSystemService(ShortcutManager::class.java)
         return if (manager != null && manager.isRequestPinShortcutSupported) {
@@ -28,10 +29,15 @@ object ShortcutHelper {
                 ShortcutInfo.Builder(context, shortcutId)
                     .setShortLabel(label)
                     .setLongLabel(label)
-                    .setIcon(Icon.createWithResource(context, R.mipmap.ic_launcher))
+                    .setIcon(icon ?: Icon.createWithResource(context, R.mipmap.ic_launcher))
                     .setIntent(safeIntent)
                     .build()
-            manager.requestPinShortcut(info, null)
+            if (manager.pinnedShortcuts.any { it.id == shortcutId }) {
+                manager.updateShortcuts(listOf(info))
+                true
+            } else {
+                manager.requestPinShortcut(info, null)
+            }
         } else {
             false
         }
