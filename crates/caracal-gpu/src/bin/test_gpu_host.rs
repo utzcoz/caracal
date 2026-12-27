@@ -9,12 +9,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use caracal_gpu::server::{GpuServer, MAX_CONTEXTS, MAX_RESOURCES};
 use caracal_proto::{
     as_bytes, check_peercred, from_bytes_copy, recv_with_fds, send_with_fds, GpuReq, GpuResp,
-    GPU_OP_CONTEXT_INIT, GPU_OP_EXECBUFFER, GPU_OP_EXPORT_BLOB, GPU_OP_GET_CAPS, GPU_OP_GET_PARAM,
-    GPU_OP_IMPORT_FD, GPU_OP_PING, GPU_OP_RESOURCE_CREATE_3D, GPU_OP_RESOURCE_CREATE_BLOB,
-    GPU_OP_RESOURCE_INFO, GPU_OP_RESOURCE_UNREF, GPU_OP_TRANSFER_FROM_HOST,
-    GPU_OP_TRANSFER_TO_HOST, GPU_OP_WAIT, GPU_PARAM_AHB_SUPPORTED, GPU_PARAM_MAX_CONTEXTS,
-    GPU_PARAM_MAX_RESOURCES, GPU_PARAM_VULKAN_API, GPU_STATUS_ERR_INVALID,
-    GPU_STATUS_ERR_UNSUPPORTED, GPU_STATUS_OK, MAGIC_GPU, PROTO_VERSION,
+    GPU_FLAG_EXPORT_TOKEN, GPU_FLAG_RELEASE_TOKEN, GPU_OP_CONTEXT_INIT, GPU_OP_EXECBUFFER,
+    GPU_OP_EXPORT_AHB, GPU_OP_EXPORT_BLOB, GPU_OP_GET_CAPS, GPU_OP_GET_PARAM, GPU_OP_IMPORT_FD,
+    GPU_OP_PING, GPU_OP_RESOURCE_CREATE_3D, GPU_OP_RESOURCE_CREATE_BLOB, GPU_OP_RESOURCE_INFO,
+    GPU_OP_RESOURCE_UNREF, GPU_OP_TRANSFER_FROM_HOST, GPU_OP_TRANSFER_TO_HOST, GPU_OP_WAIT,
+    GPU_PARAM_AHB_SUPPORTED, GPU_PARAM_MAX_CONTEXTS, GPU_PARAM_MAX_RESOURCES, GPU_PARAM_VULKAN_API,
+    GPU_STATUS_ERR_INVALID, GPU_STATUS_ERR_UNSUPPORTED, GPU_STATUS_OK, MAGIC_GPU, PROTO_VERSION,
 };
 
 fn connect_unix(path: &Path) -> RawFd {
@@ -328,6 +328,19 @@ fn main() {
     let mut bad_wait = make_req(GPU_OP_WAIT);
     bad_wait.fence_id = fence_id + 9999;
     assert_eq!(rpc(sock, &bad_wait, &[]).0.status, GPU_STATUS_ERR_INVALID);
+
+    // 15. EXPORT_AHB token export & release
+    let mut ahb_exp = make_req(GPU_OP_EXPORT_AHB);
+    ahb_exp.ctx_id = ctx_id;
+    ahb_exp.res_id = res3d_id;
+    ahb_exp.flags = GPU_FLAG_EXPORT_TOKEN;
+    let (tok_r, _, _) = rpc(sock, &ahb_exp, &[]);
+    assert_eq!(tok_r.status, GPU_STATUS_OK);
+    assert!(tok_r.value0 > 0);
+    let mut ahb_rel = make_req(GPU_OP_EXPORT_AHB);
+    ahb_rel.flags = GPU_FLAG_RELEASE_TOKEN;
+    ahb_rel.arg0 = tok_r.value0;
+    assert_eq!(rpc(sock, &ahb_rel, &[]).0.status, GPU_STATUS_OK);
 
     // 7. RESOURCE_UNREF
     for rid in [res3d_id, blob_id, imported_id] {

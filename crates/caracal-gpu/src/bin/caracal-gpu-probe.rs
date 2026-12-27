@@ -6,11 +6,12 @@ use std::os::unix::io::RawFd;
 use std::path::Path;
 
 use caracal_proto::{
-    as_bytes, from_bytes_copy, recv_with_fds, GpuReq, GpuResp, GPU_OP_CONTEXT_INIT,
-    GPU_OP_EXECBUFFER, GPU_OP_EXPORT_BLOB, GPU_OP_GET_CAPS, GPU_OP_GET_PARAM, GPU_OP_PING,
-    GPU_OP_RESOURCE_CREATE_3D, GPU_OP_RESOURCE_UNREF, GPU_OP_TRANSFER_FROM_HOST,
-    GPU_OP_TRANSFER_TO_HOST, GPU_OP_WAIT, GPU_PARAM_AHB_SUPPORTED, GPU_PARAM_MAX_CONTEXTS,
-    GPU_PARAM_MAX_RESOURCES, GPU_PARAM_VULKAN_API, GPU_STATUS_OK, MAGIC_GPU, PROTO_VERSION,
+    as_bytes, from_bytes_copy, recv_with_fds, GpuReq, GpuResp, GPU_FLAG_EXPORT_TOKEN,
+    GPU_FLAG_RELEASE_TOKEN, GPU_OP_CONTEXT_INIT, GPU_OP_EXECBUFFER, GPU_OP_EXPORT_AHB,
+    GPU_OP_EXPORT_BLOB, GPU_OP_GET_CAPS, GPU_OP_GET_PARAM, GPU_OP_PING, GPU_OP_RESOURCE_CREATE_3D,
+    GPU_OP_RESOURCE_UNREF, GPU_OP_TRANSFER_FROM_HOST, GPU_OP_TRANSFER_TO_HOST, GPU_OP_WAIT,
+    GPU_PARAM_AHB_SUPPORTED, GPU_PARAM_MAX_CONTEXTS, GPU_PARAM_MAX_RESOURCES, GPU_PARAM_VULKAN_API,
+    GPU_STATUS_OK, MAGIC_GPU, PROTO_VERSION,
 };
 
 const PROBE_WIDTH: u64 = 64;
@@ -302,6 +303,25 @@ fn run_probe(sock: RawFd) -> Result<(), String> {
     let (resp, _, _) = rpc(sock, &wait, &[])?;
     if resp.status != GPU_STATUS_OK {
         return Err(format!("WAIT failed: status={}", resp.status));
+    }
+
+    // 10b. EXPORT_AHB token roundtrip (optional when AHB is disabled)
+    let mut ahb_exp = make_req(GPU_OP_EXPORT_AHB);
+    ahb_exp.ctx_id = ctx_id;
+    ahb_exp.res_id = res_id;
+    ahb_exp.flags = GPU_FLAG_EXPORT_TOKEN;
+    let (resp, _, _) = rpc(sock, &ahb_exp, &[])?;
+    if resp.status == GPU_STATUS_OK && resp.value0 != 0 {
+        let mut ahb_rel = make_req(GPU_OP_EXPORT_AHB);
+        ahb_rel.flags = GPU_FLAG_RELEASE_TOKEN;
+        ahb_rel.arg0 = resp.value0;
+        let (rr, _, _) = rpc(sock, &ahb_rel, &[])?;
+        if rr.status != GPU_STATUS_OK {
+            return Err(format!(
+                "EXPORT_AHB release token failed: status={}",
+                rr.status
+            ));
+        }
     }
 
     // 11. RESOURCE_UNREF
