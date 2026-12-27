@@ -74,16 +74,38 @@ class RenderAndLaunchConfigTest {
         assertEquals("foot -e vim", resolveEffectiveLaunchExec("foot -e vim"))
         assertEquals("libreoffice", resolveEffectiveLaunchExec("libreoffice"))
         assertEquals(
-            "chromium --no-zygote --disable-gpu-sandbox",
+            "chromium --ozone-platform=wayland --no-sandbox --no-zygote --disable-gpu-sandbox",
             resolveEffectiveLaunchExec("chromium"),
         )
         assertEquals(
-            "chromium --ozone-platform=wayland --no-zygote --disable-gpu-sandbox",
+            "chromium --ozone-platform=wayland --no-sandbox --no-zygote --disable-gpu-sandbox",
             resolveEffectiveLaunchExec("chromium --ozone-platform=wayland"),
         )
         assertEquals(
-            "chromium --no-zygote --disable-gpu-sandbox",
-            resolveEffectiveLaunchExec("chromium --no-zygote --disable-gpu-sandbox"),
+            "chromium --ozone-platform=wayland --no-sandbox --no-zygote --disable-gpu-sandbox",
+            resolveEffectiveLaunchExec(
+                "chromium --ozone-platform=wayland --no-sandbox --no-zygote --disable-gpu-sandbox",
+            ),
+        )
+    }
+
+    @Test
+    fun resolveEffectiveLaunchExecHandlesChromeElectronAndProfileAliases() {
+        val flags = "--ozone-platform=wayland --no-sandbox --no-zygote --disable-gpu-sandbox"
+        assertEquals("chromium-browser $flags", resolveEffectiveLaunchExec("chromium-browser"))
+        assertEquals("google-chrome $flags", resolveEffectiveLaunchExec("google-chrome"))
+        assertEquals("google-chrome-stable $flags", resolveEffectiveLaunchExec("google-chrome-stable"))
+        assertEquals(
+            "/usr/bin/google-chrome-stable $flags",
+            resolveEffectiveLaunchExec("/usr/bin/google-chrome-stable"),
+        )
+        assertEquals("google-chrome-beta $flags", resolveEffectiveLaunchExec("google-chrome-beta"))
+        assertEquals("chrome $flags", resolveEffectiveLaunchExec("chrome"))
+        assertEquals("code $flags", resolveEffectiveLaunchExec("code"))
+        assertEquals("code $flags", resolveEffectiveLaunchExec("code", quirkProfile = "electron-ozone"))
+        assertEquals(
+            "my-browser $flags",
+            resolveEffectiveLaunchExec("my-browser", quirkProfile = "chromium-ozone"),
         )
     }
 
@@ -93,6 +115,7 @@ class RenderAndLaunchConfigTest {
         try {
             val qtEnv = resolveQuirkLaunchEnv("qt-wayland", rootfs)
             assertEquals("wayland;xcb", qtEnv["QT_QPA_PLATFORM"])
+            assertEquals(QTWEBENGINE_CHROMIUM_FLAGS_DEFAULT, qtEnv["QTWEBENGINE_CHROMIUM_FLAGS"])
             assertEquals("1", qtEnv["LIBGL_ALWAYS_SOFTWARE"])
 
             val geckoEnv = resolveQuirkLaunchEnv("gecko-wayland", rootfs)

@@ -1,0 +1,2 @@
+# Caracal rootless Android defaults for Debian Chromium
+export CHROMIUM_FLAGS="${CHROMIUM_FLAGS:-} --ozone-platform=wayland --no-sandbox --no-zygote --disable-gpu-sandbox"

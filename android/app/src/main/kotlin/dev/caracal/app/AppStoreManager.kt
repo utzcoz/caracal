@@ -412,7 +412,7 @@ private object StoreRuntime {
     ): StoreOpResult {
         ensureGuestRuntimeDirs(env.rootfsDir)
         val resolved = app.resolveFor(hostArch)
-        val effectiveExec = resolveEffectiveLaunchExec(resolved.exec)
+        val effectiveExec = resolveEffectiveLaunchExec(resolved.exec, app.quirkProfile)
         val shimPresent = File(env.rootfsDir, GUEST_SHIM_SO.removePrefix("/")).isFile
         val launchCmd = buildGuestLaunchCommand(effectiveExec, shimPresent)
         val baseEnv =

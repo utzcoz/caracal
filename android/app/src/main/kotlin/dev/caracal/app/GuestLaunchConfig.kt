@@ -2,12 +2,32 @@ package dev.caracal.app
 
 import java.io.File
 
-internal fun resolveEffectiveLaunchExec(exec: String): String {
+private val CHROMIUM_FAMILY_EXECUTABLES =
+    setOf(
+        "chromium",
+        "chromium-browser",
+        "google-chrome",
+        "google-chrome-stable",
+        "google-chrome-beta",
+        "google-chrome-unstable",
+        "chrome",
+        "code",
+        "code-insiders",
+    )
+
+private val CHROMIUM_QUIRK_PROFILES = setOf("chromium-ozone", "electron-ozone")
+
+internal const val QTWEBENGINE_CHROMIUM_FLAGS_DEFAULT = "--no-sandbox --no-zygote --disable-gpu-sandbox"
+
+internal fun resolveEffectiveLaunchExec(exec: String, quirkProfile: String = ""): String {
     val trimmed = exec.trim()
+    val basename = trimmed.substringBefore(' ').substringAfterLast('/')
     return when {
         trimmed == "mpv" -> "mpv --player-operation-mode=pseudo-gui"
-        trimmed == "chromium" || trimmed.startsWith("chromium ") -> {
+        basename in CHROMIUM_FAMILY_EXECUTABLES || quirkProfile in CHROMIUM_QUIRK_PROFILES -> {
             val extras = buildList {
+                if ("--ozone-platform" !in trimmed) add("--ozone-platform=wayland")
+                if ("--no-sandbox" !in trimmed) add("--no-sandbox")
                 if ("--no-zygote" !in trimmed) add("--no-zygote")
                 if ("--disable-gpu-sandbox" !in trimmed) add("--disable-gpu-sandbox")
             }
@@ -21,7 +41,10 @@ internal fun resolveEffectiveLaunchExec(exec: String): String {
 
 internal fun resolveQuirkLaunchEnv(quirkProfile: String, rootfsDir: File): Map<String, String> = buildMap {
     when (quirkProfile) {
-        "qt-wayland" -> put("QT_QPA_PLATFORM", "wayland;xcb")
+        "qt-wayland" -> {
+            put("QT_QPA_PLATFORM", "wayland;xcb")
+            put("QTWEBENGINE_CHROMIUM_FLAGS", QTWEBENGINE_CHROMIUM_FLAGS_DEFAULT)
+        }
         "gecko-wayland" -> {
             put("MOZ_ENABLE_WAYLAND", "1")
             put("MOZ_DISABLE_CONTENT_SANDBOX", "1")

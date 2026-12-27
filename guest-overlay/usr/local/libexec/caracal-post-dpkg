@@ -67,4 +67,37 @@ if command -v fc-cache >/dev/null 2>&1; then
     fi
 fi
 
+sync_chrome_wrappers() {
+    flags="--ozone-platform=wayland --no-sandbox --no-zygote --disable-gpu-sandbox"
+    for bin in google-chrome google-chrome-stable google-chrome-beta google-chrome-unstable; do
+        target="/usr/bin/${bin}"
+        wrapper="/usr/local/bin/${bin}"
+        if [ -x "${target}" ]; then
+            mkdir -p /usr/local/bin 2>/dev/null || continue
+            cat > "${wrapper}" <<EOF
+#!/bin/sh
+# caracal-chrome-wrapper
+exec "${target}" ${flags} "\$@"
+EOF
+            chmod 0755 "${wrapper}" 2>/dev/null || true
+        elif [ -f "${wrapper}" ] && grep -q 'caracal-chrome-wrapper' "${wrapper}" 2>/dev/null; then
+            rm -f "${wrapper}" 2>/dev/null || true
+        fi
+    done
+
+    for desktop in /usr/share/applications/google-chrome*.desktop; do
+        [ -f "${desktop}" ] || continue
+        if ! grep -q -- '--no-zygote' "${desktop}" 2>/dev/null; then
+            tmp="${desktop}.caracal-tmp"
+            if sed "s|\(^Exec=/usr/bin/google-chrome[-a-z]*\)|\1 ${flags}|" "${desktop}" > "${tmp}" 2>/dev/null; then
+                mv -f "${tmp}" "${desktop}" 2>/dev/null || rm -f "${tmp}" 2>/dev/null || true
+            else
+                rm -f "${tmp}" 2>/dev/null || true
+            fi
+        fi
+    done
+}
+
+sync_chrome_wrappers
+
 exit 0
