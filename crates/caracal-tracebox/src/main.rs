@@ -1616,6 +1616,14 @@ fn handle_seccomp_stop_inner(
         return;
     }
 
+    if nr == libc::SYS_prctl
+        && regs_get_arg(&cr, 0) == libc::PR_SET_DUMPABLE as u64
+        && regs_get_arg(&cr, 1) == 0
+    {
+        handle_emulate_ret(ps, &mut cr, 0);
+        return;
+    }
+
     if cfg.cred.enabled {
         match nr {
             libc::SYS_getuid | libc::SYS_geteuid => {

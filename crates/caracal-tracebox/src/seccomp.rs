@@ -251,6 +251,29 @@ fn build_seccomp_filter_inner(
         emit(&mut f, BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW);
     }
 
+    // Keep tracees dumpable so /proc/<pid>/{cwd,fd,maps} remain accessible to
+    // the tracer (required by path translation and --anon-exec for apps like
+    // KeePassXC, gpg-agent, and ssh-agent).
+    emit(
+        &mut f,
+        BPF_JMP | BPF_JEQ | BPF_K,
+        0,
+        6,
+        libc::SYS_prctl as u32,
+    );
+    emit(&mut f, BPF_LD | BPF_W | BPF_ABS, 0, 0, OFF_ARGS_0);
+    emit(
+        &mut f,
+        BPF_JMP | BPF_JEQ | BPF_K,
+        0,
+        3,
+        libc::PR_SET_DUMPABLE as u32,
+    );
+    emit(&mut f, BPF_LD | BPF_W | BPF_ABS, 0, 0, OFF_ARGS_1);
+    emit(&mut f, BPF_JMP | BPF_JEQ | BPF_K, 0, 1, 0);
+    emit(&mut f, BPF_RET | BPF_K, 0, 0, SECCOMP_RET_TRACE);
+    emit(&mut f, BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW);
+
     // On Android, trace fchmod so setattr on /dev/pts/* can be emulated as success
     // without hitting untrusted_app_all_devpts SELinux denials during PTY setup.
     if android_restrictions {
@@ -561,6 +584,30 @@ mod tests {
         );
         assert_eq!(
             eval_bpf(&android_nl, libc::SYS_socket as u32, inet_args),
+            SECCOMP_RET_ALLOW
+        );
+        assert_eq!(
+            eval_bpf(
+                &base,
+                libc::SYS_prctl as u32,
+                [libc::PR_SET_DUMPABLE as u64, 0, 0, 0, 0, 0],
+            ),
+            SECCOMP_RET_TRACE
+        );
+        assert_eq!(
+            eval_bpf(
+                &base,
+                libc::SYS_prctl as u32,
+                [libc::PR_SET_DUMPABLE as u64, 1, 0, 0, 0, 0],
+            ),
+            SECCOMP_RET_ALLOW
+        );
+        assert_eq!(
+            eval_bpf(
+                &base,
+                libc::SYS_prctl as u32,
+                [libc::PR_GET_DUMPABLE as u64, 0, 0, 0, 0, 0],
+            ),
             SECCOMP_RET_ALLOW
         );
         assert_eq!(
