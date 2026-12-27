@@ -17,7 +17,7 @@ use caracal_proto::{
     CTRL_WINDOW_ACTIVATE, CTRL_WINDOW_CREATE, CTRL_WINDOW_DESTROY, CTRL_WINDOW_RESIZE,
     CTRL_WINDOW_TITLE, MAGIC_CTRL, MAGIC_GPU, MAGIC_INPUT, MAGIC_META, MAGIC_TRLR, PRESENT_ACK,
     PRESENT_FMT_AHB_ZERO_COPY, PRESENT_FMT_BGRA_PASSTHROUGH, PRESENT_FMT_RGBA8888,
-    PRESENT_FMT_SLOT_DAMAGE, PRESENT_FMT_SWAPCHAIN, PRESENT_FRAME_GPU_RES,
+    PRESENT_FMT_SLOT_DAMAGE, PRESENT_FMT_SWAPCHAIN, PRESENT_FRAME_BGRA, PRESENT_FRAME_GPU_RES,
     PRESENT_FRAME_HAS_DAMAGE, PRESENT_FRAME_HAS_FENCE, PRESENT_FRAME_MAGIC, PRESENT_FRAME_OPAQUE,
     PRESENT_HELLO_SWAPCHAIN, PRESENT_RELEASE_MAGIC, PRESENT_REL_HAS_FENCE, PRESENT_REL_UNUSABLE,
     PRESENT_SWAPCHAIN_SLOTS, PRESENT_TRAILER_BYTES, PROTO_VERSION,
@@ -25,7 +25,7 @@ use caracal_proto::{
 
 use crate::gl_presenter::{
     gl_ahb_import_available, gl_present_available, pixel_to_rgba, swizzle_buffer_to_rgba,
-    GlPresenter, PresentParams,
+    swizzle_row_to_rgba, GlPresenter, PresentParams,
 };
 use crate::surface_control::{surface_control_available, AhbImportCache, SurfaceControlPresenter};
 
@@ -64,6 +64,7 @@ pub struct ANativeWindowBuffer {
 }
 
 #[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ARect {
     pub left: i32,
     pub top: i32,
@@ -1160,7 +1161,7 @@ impl Drop for MmapSlotGuard {
     }
 }
 
-fn wait_fence_fd(fd: RawFd, timeout_ms: libc::c_int) {
+pub(crate) fn wait_fence_fd(fd: RawFd, timeout_ms: libc::c_int) {
     if fd < 0 {
         return;
     }
@@ -1396,132 +1397,150 @@ unsafe fn blit_rgba_to_native_window(
             }
         }
 
-        let (eff_src_ptr, eff_src_stride) = if frame_flags != 0 {
-            let raw_len = src_stride_bytes.saturating_mul(src_h as usize);
-            let raw_slice = std::slice::from_raw_parts(src_map, raw_len);
-            let st = swizzle_buffer_to_rgba(
-                raw_slice,
-                src_stride_bytes,
-                src_w,
-                src_h,
-                frame_flags,
-                &mut geom.swizzle_scratch,
-            );
-            (geom.swizzle_scratch.as_ptr(), st)
-        } else {
-            (src_map, src_stride_bytes)
-        };
-        let src_len = eff_src_stride.saturating_mul(src_h as usize);
         let dst_off_bytes = (off_y as usize) * dst_stride_bytes + (off_x as usize) * 4;
         if fit_w == src_w && fit_h == src_h {
             let row_bytes = (fit_w as usize) * 4;
-            if off_x == 0 && eff_src_stride == dst_stride_bytes && row_bytes == eff_src_stride {
+            if frame_flags != 0 {
+                // Single-pass direct row swizzle into the locked ANativeWindow buffer.
+                let bgra = (frame_flags & PRESENT_FRAME_BGRA) != 0;
+                let opaque = (frame_flags & PRESENT_FRAME_OPAQUE) != 0;
+                for y in 0..(fit_h as usize) {
+                    let srow =
+                        std::slice::from_raw_parts(src_map.add(y * src_stride_bytes), row_bytes);
+                    let drow = std::slice::from_raw_parts_mut(
+                        dst_base.add(dst_off_bytes + y * dst_stride_bytes),
+                        row_bytes,
+                    );
+                    swizzle_row_to_rgba(srow, drow, bgra, opaque);
+                }
+            } else if off_x == 0
+                && src_stride_bytes == dst_stride_bytes
+                && row_bytes == src_stride_bytes
+            {
                 ptr::copy_nonoverlapping(
-                    eff_src_ptr,
+                    src_map,
                     dst_base.add(dst_off_bytes),
                     row_bytes * (fit_h as usize),
                 );
             } else {
                 for y in 0..(fit_h as usize) {
                     ptr::copy_nonoverlapping(
-                        eff_src_ptr.add(y * eff_src_stride),
+                        src_map.add(y * src_stride_bytes),
                         dst_base.add(dst_off_bytes + y * dst_stride_bytes),
                         row_bytes,
                     );
                 }
             }
-        } else if UPSCALE_ENABLED.load(Ordering::Relaxed)
-            && fit_w > src_w
-            && fit_h > src_h
-            && compute_upscale_dims(src_w, src_h, fit_w, fit_h) == Some((fit_w, fit_h))
-        {
-            let cb = *lock_unpoison(&FRAME_UPSCALER);
-            if off_x == 0 {
-                let rem_rows = (buf.height as usize).saturating_sub(off_y as usize);
-                let dst_ptr = dst_base.add((off_y as usize) * dst_stride_bytes);
-                let dst_len = dst_stride_bytes.saturating_mul(rem_rows);
-                let neural_ok = cb.is_some_and(|f| {
-                    f(
-                        eff_src_ptr,
-                        src_w,
-                        src_h,
-                        eff_src_stride,
-                        dst_ptr,
-                        fit_w,
-                        fit_h,
-                        dst_stride_bytes,
-                    )
-                });
-                if !neural_ok {
-                    let src_slice = std::slice::from_raw_parts(eff_src_ptr, src_len);
-                    let dst_slice = std::slice::from_raw_parts_mut(dst_ptr, dst_len);
-                    upscale_rgba_cas(
-                        src_slice,
-                        src_w,
-                        src_h,
-                        eff_src_stride,
-                        scratch,
-                        dst_slice,
-                        fit_w,
-                        fit_h,
-                        dst_stride_bytes,
-                    );
+        } else {
+            let (eff_src_ptr, eff_src_stride) = if frame_flags != 0 {
+                let raw_len = src_stride_bytes.saturating_mul(src_h as usize);
+                let raw_slice = std::slice::from_raw_parts(src_map, raw_len);
+                let st = swizzle_buffer_to_rgba(
+                    raw_slice,
+                    src_stride_bytes,
+                    src_w,
+                    src_h,
+                    frame_flags,
+                    &mut geom.swizzle_scratch,
+                );
+                (geom.swizzle_scratch.as_ptr(), st)
+            } else {
+                (src_map, src_stride_bytes)
+            };
+            let src_len = eff_src_stride.saturating_mul(src_h as usize);
+            if UPSCALE_ENABLED.load(Ordering::Relaxed)
+                && fit_w > src_w
+                && fit_h > src_h
+                && compute_upscale_dims(src_w, src_h, fit_w, fit_h) == Some((fit_w, fit_h))
+            {
+                let cb = *lock_unpoison(&FRAME_UPSCALER);
+                if off_x == 0 {
+                    let rem_rows = (buf.height as usize).saturating_sub(off_y as usize);
+                    let dst_ptr = dst_base.add((off_y as usize) * dst_stride_bytes);
+                    let dst_len = dst_stride_bytes.saturating_mul(rem_rows);
+                    let neural_ok = cb.is_some_and(|f| {
+                        f(
+                            eff_src_ptr,
+                            src_w,
+                            src_h,
+                            eff_src_stride,
+                            dst_ptr,
+                            fit_w,
+                            fit_h,
+                            dst_stride_bytes,
+                        )
+                    });
+                    if !neural_ok {
+                        let src_slice = std::slice::from_raw_parts(eff_src_ptr, src_len);
+                        let dst_slice = std::slice::from_raw_parts_mut(dst_ptr, dst_len);
+                        upscale_rgba_cas(
+                            src_slice,
+                            src_w,
+                            src_h,
+                            eff_src_stride,
+                            scratch,
+                            dst_slice,
+                            fit_w,
+                            fit_h,
+                            dst_stride_bytes,
+                        );
+                    }
+                } else {
+                    let packed_stride = (fit_w as usize) * 4;
+                    let packed_len = packed_stride.saturating_mul(fit_h as usize);
+                    if geom.packed_scratch.len() < packed_len {
+                        geom.packed_scratch.resize(packed_len, 0);
+                    }
+                    let packed = &mut geom.packed_scratch[..packed_len];
+                    let neural_ok = cb.is_some_and(|f| {
+                        f(
+                            eff_src_ptr,
+                            src_w,
+                            src_h,
+                            eff_src_stride,
+                            packed.as_mut_ptr(),
+                            fit_w,
+                            fit_h,
+                            packed_stride,
+                        )
+                    });
+                    if !neural_ok {
+                        let src_slice = std::slice::from_raw_parts(eff_src_ptr, src_len);
+                        upscale_rgba_cas(
+                            src_slice,
+                            src_w,
+                            src_h,
+                            eff_src_stride,
+                            scratch,
+                            packed,
+                            fit_w,
+                            fit_h,
+                            packed_stride,
+                        );
+                    }
+                    for y in 0..(fit_h as usize) {
+                        ptr::copy_nonoverlapping(
+                            packed.as_ptr().add(y * packed_stride),
+                            dst_base.add(dst_off_bytes + y * dst_stride_bytes),
+                            packed_stride,
+                        );
+                    }
                 }
             } else {
-                let packed_stride = (fit_w as usize) * 4;
-                let packed_len = packed_stride.saturating_mul(fit_h as usize);
-                if geom.packed_scratch.len() < packed_len {
-                    geom.packed_scratch.resize(packed_len, 0);
-                }
-                let packed = &mut geom.packed_scratch[..packed_len];
-                let neural_ok = cb.is_some_and(|f| {
-                    f(
-                        eff_src_ptr,
-                        src_w,
-                        src_h,
-                        eff_src_stride,
-                        packed.as_mut_ptr(),
-                        fit_w,
-                        fit_h,
-                        packed_stride,
-                    )
-                });
-                if !neural_ok {
-                    let src_slice = std::slice::from_raw_parts(eff_src_ptr, src_len);
-                    upscale_rgba_cas(
-                        src_slice,
-                        src_w,
-                        src_h,
-                        eff_src_stride,
-                        scratch,
-                        packed,
-                        fit_w,
-                        fit_h,
-                        packed_stride,
-                    );
-                }
-                for y in 0..(fit_h as usize) {
-                    ptr::copy_nonoverlapping(
-                        packed.as_ptr().add(y * packed_stride),
-                        dst_base.add(dst_off_bytes + y * dst_stride_bytes),
-                        packed_stride,
-                    );
-                }
+                let src_slice = std::slice::from_raw_parts(eff_src_ptr, src_len);
+                let dst_len = dst_stride_bytes.saturating_mul(buf.height as usize);
+                let dst_full = std::slice::from_raw_parts_mut(dst_base, dst_len);
+                scale_rgba_fit(
+                    src_slice,
+                    src_w,
+                    src_h,
+                    eff_src_stride,
+                    &mut dst_full[dst_off_bytes..],
+                    fit_w,
+                    fit_h,
+                    dst_stride_bytes,
+                );
             }
-        } else {
-            let src_slice = std::slice::from_raw_parts(eff_src_ptr, src_len);
-            let dst_len = dst_stride_bytes.saturating_mul(buf.height as usize);
-            let dst_full = std::slice::from_raw_parts_mut(dst_base, dst_len);
-            scale_rgba_fit(
-                src_slice,
-                src_w,
-                src_h,
-                eff_src_stride,
-                &mut dst_full[dst_off_bytes..],
-                fit_w,
-                fit_h,
-                dst_stride_bytes,
-            );
         }
     }
     ANativeWindow_unlockAndPost(win) == 0
@@ -1753,6 +1772,20 @@ fn present_swapchain_loop(cfd: RawFd, token: u64, width: u32, height: u32, sessi
                 break;
             };
 
+            let gpu_damage = if (frame.flags & PRESENT_FRAME_HAS_DAMAGE) != 0
+                && tr_off + size_of::<PresentGpuRef>() + size_of::<PresentDamage>() <= slot_len
+            {
+                let slice = unsafe {
+                    std::slice::from_raw_parts(
+                        slot_map.add(tr_off + size_of::<PresentGpuRef>()),
+                        size_of::<PresentDamage>(),
+                    )
+                };
+                from_bytes_copy::<PresentDamage>(slice).filter(|d| d.magic == MAGIC_TRLR)
+            } else {
+                None
+            };
+
             let ahb = ahb_cache.get_or_import(gpu_ref.ahb_token, session_dir);
             if !ahb.is_null() && !sampled_gpu_px00 {
                 sampled_gpu_px00 = true;
@@ -1802,6 +1835,7 @@ fn present_swapchain_loop(cfd: RawFd, token: u64, width: u32, height: u32, sessi
                                 out_w,
                                 out_h,
                                 opaque,
+                                gpu_damage,
                                 acquire_fence_fd,
                             )
                         } {
@@ -1816,24 +1850,27 @@ fn present_swapchain_loop(cfd: RawFd, token: u64, width: u32, height: u32, sessi
                     }
                     // Priority 2: Zero-copy EGLImageKHR texture (for ImageReader or CAS sharpening).
                     if !presented {
-                        if acquire_fence_fd >= 0 {
-                            wait_fence_fd(acquire_fence_fd, FENCE_WAIT_TIMEOUT_MS);
-                        }
                         if sc_presenter.has_surface() {
                             sc_presenter.unbind_surface();
                         }
-                        presented = unsafe {
+                        if let Ok(rel_opt) = unsafe {
                             gl_presenter.present_ahb(
                                 win,
+                                gpu_ref.ahb_token,
                                 ahb,
                                 gpu_ref.width,
                                 gpu_ref.height,
                                 out_w,
                                 out_h,
                                 frame.flags,
+                                gpu_damage,
                                 upscale_on,
+                                &mut acquire_fence_fd,
                             )
-                        };
+                        } {
+                            release_fence_opt = rel_opt;
+                            presented = true;
+                        }
                     }
                     unsafe { ANativeWindow_release(win) };
                     if !presented {

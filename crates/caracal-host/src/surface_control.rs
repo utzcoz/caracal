@@ -4,8 +4,38 @@
 //! and submits them directly to SurfaceFlinger via `ASurfaceTransaction_setBuffer` for
 //! zero-copy Hardware Composer (HWC) scanout on `SurfaceView`-backed windows.
 
+use caracal_proto::{PresentDamage, MAGIC_TRLR};
+
 use crate::broker::ARect;
 use crate::upscaler::compute_contain_rect;
+
+/// Clamps an optional partial `PresentDamage` rect to `ARect` inside `src_w x src_h`.
+/// Returns `None` for invalid, empty, out-of-bounds, or full-frame damage.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn clamp_damage_to_arect(
+    damage: Option<PresentDamage>,
+    src_w: u32,
+    src_h: u32,
+) -> Option<ARect> {
+    let d = damage?;
+    if d.magic != MAGIC_TRLR || d.width == 0 || d.height == 0 || src_w == 0 || src_h == 0 {
+        return None;
+    }
+    if d.x >= src_w || d.y >= src_h {
+        return None;
+    }
+    let cw = d.width.min(src_w - d.x);
+    let ch = d.height.min(src_h - d.y);
+    if cw == 0 || ch == 0 || (d.x == 0 && d.y == 0 && cw == src_w && ch == src_h) {
+        return None;
+    }
+    Some(ARect {
+        left: d.x as i32,
+        top: d.y as i32,
+        right: d.x.saturating_add(cw) as i32,
+        bottom: d.y.saturating_add(ch) as i32,
+    })
+}
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) const AHB_CACHE_CAPACITY: usize = 16;
@@ -120,13 +150,13 @@ mod android_sc {
     use std::sync::{Arc, OnceLock};
 
     use caracal_proto::{
-        as_bytes, from_bytes_copy, GpuReq, GpuResp, GPU_OP_EXPORT_AHB, GPU_STATUS_OK, MAGIC_GPU,
-        PROTO_VERSION,
+        as_bytes, from_bytes_copy, GpuReq, GpuResp, PresentDamage, GPU_OP_EXPORT_AHB,
+        GPU_STATUS_OK, MAGIC_GPU, PROTO_VERSION,
     };
 
     use super::{
-        compute_sc_geometry, resolve_gpu_sock_path, AHardwareBuffer, AhbCacheCore,
-        AHB_CACHE_CAPACITY,
+        clamp_damage_to_arect, compute_sc_geometry, resolve_gpu_sock_path, AHardwareBuffer,
+        AhbCacheCore, AHB_CACHE_CAPACITY,
     };
     use crate::broker::{ANativeWindow, ANativeWindow_acquire, ANativeWindow_release, ARect};
     use crate::{log_info, log_warn};
@@ -198,6 +228,9 @@ mod android_sc {
         ),
         tx_set_buffer_transparency:
             unsafe extern "C" fn(*mut ASurfaceTransaction, *mut ASurfaceControl, i8),
+        tx_set_damage_region: Option<
+            unsafe extern "C" fn(*mut ASurfaceTransaction, *mut ASurfaceControl, *const ARect, u32),
+        >,
         ahb_lock: unsafe extern "C" fn(
             *mut AHardwareBuffer,
             u64,
@@ -246,6 +279,7 @@ mod android_sc {
                 tx_set_color: load_sym(c"ASurfaceTransaction_setColor")?,
                 tx_set_geometry: load_sym(c"ASurfaceTransaction_setGeometry")?,
                 tx_set_buffer_transparency: load_sym(c"ASurfaceTransaction_setBufferTransparency")?,
+                tx_set_damage_region: load_sym(c"ASurfaceTransaction_setDamageRegion"),
                 ahb_lock: load_sym(c"AHardwareBuffer_lock")?,
                 ahb_unlock: load_sym(c"AHardwareBuffer_unlock")?,
                 ahb_release: load_sym(c"AHardwareBuffer_release")?,
@@ -515,12 +549,24 @@ mod android_sc {
         }
     }
 
+    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    struct ScLayerState {
+        src_rect: ARect,
+        dst_rect: ARect,
+        out_w: u32,
+        out_h: u32,
+        opaque: bool,
+        is_letterboxed: bool,
+    }
+
     pub(crate) struct SurfaceControlPresenter {
         content_sc: *mut ASurfaceControl,
         bg_sc: *mut ASurfaceControl,
         bound_win: *mut ANativeWindow,
         failed_win: *mut ANativeWindow,
         last_release_fence: Arc<AtomicI32>,
+        last_layer_state: Option<ScLayerState>,
+        had_partial_damage: bool,
         logged_active: bool,
     }
 
@@ -532,6 +578,8 @@ mod android_sc {
                 bound_win: ptr::null_mut(),
                 failed_win: ptr::null_mut(),
                 last_release_fence: Arc::new(AtomicI32::new(-1)),
+                last_layer_state: None,
+                had_partial_damage: false,
                 logged_active: false,
             }
         }
@@ -581,6 +629,8 @@ mod android_sc {
             if prev >= 0 {
                 unsafe { libc::close(prev) };
             }
+            self.last_layer_state = None;
+            self.had_partial_damage = false;
             self.logged_active = false;
         }
 
@@ -622,6 +672,7 @@ mod android_sc {
             out_w: u32,
             out_h: u32,
             opaque: bool,
+            damage: Option<PresentDamage>,
             acquire_fence_fd: RawFd,
         ) -> Result<Option<RawFd>, ()> {
             if win.is_null() || ahb.is_null() || src_w == 0 || src_h == 0 {
@@ -645,44 +696,69 @@ mod android_sc {
                     || dst_rect.top > 0
                     || dst_rect.right < out_w as i32
                     || dst_rect.bottom < out_h as i32);
+            let new_state = ScLayerState {
+                src_rect,
+                dst_rect,
+                out_w,
+                out_h,
+                opaque,
+                is_letterboxed,
+            };
+            let layer_changed = self.last_layer_state != Some(new_state);
 
-            if !self.bg_sc.is_null() {
-                if is_letterboxed {
-                    let full_dst = ARect {
-                        left: 0,
-                        top: 0,
-                        right: out_w as i32,
-                        bottom: out_h as i32,
-                    };
-                    (a.tx_set_visibility)(tx, self.bg_sc, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
-                    (a.tx_set_z_order)(tx, self.bg_sc, -1);
-                    (a.tx_set_color)(
-                        tx,
-                        self.bg_sc,
-                        0x14 as f32 / 255.0,
-                        0x1A as f32 / 255.0,
-                        0x24 as f32 / 255.0,
-                        1.0,
-                        ADATASPACE_SRGB,
-                    );
-                    (a.tx_set_geometry)(tx, self.bg_sc, &full_dst, &full_dst, 0);
+            if layer_changed {
+                if !self.bg_sc.is_null() {
+                    if is_letterboxed {
+                        let full_dst = ARect {
+                            left: 0,
+                            top: 0,
+                            right: out_w as i32,
+                            bottom: out_h as i32,
+                        };
+                        (a.tx_set_visibility)(tx, self.bg_sc, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
+                        (a.tx_set_z_order)(tx, self.bg_sc, -1);
+                        (a.tx_set_color)(
+                            tx,
+                            self.bg_sc,
+                            0x14 as f32 / 255.0,
+                            0x1A as f32 / 255.0,
+                            0x24 as f32 / 255.0,
+                            1.0,
+                            ADATASPACE_SRGB,
+                        );
+                        (a.tx_set_geometry)(tx, self.bg_sc, &full_dst, &full_dst, 0);
+                    } else {
+                        (a.tx_set_visibility)(tx, self.bg_sc, ASURFACE_TRANSACTION_VISIBILITY_HIDE);
+                    }
+                }
+
+                (a.tx_set_visibility)(tx, self.content_sc, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
+                (a.tx_set_z_order)(tx, self.content_sc, 0);
+                (a.tx_set_geometry)(tx, self.content_sc, &src_rect, &dst_rect, 0);
+                (a.tx_set_buffer_transparency)(
+                    tx,
+                    self.content_sc,
+                    if opaque {
+                        ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE
+                    } else {
+                        ASURFACE_TRANSACTION_TRANSPARENCY_TRANSPARENT
+                    },
+                );
+            }
+            if let Some(set_dmg) = a.tx_set_damage_region {
+                let partial = if layer_changed {
+                    None
                 } else {
-                    (a.tx_set_visibility)(tx, self.bg_sc, ASURFACE_TRANSACTION_VISIBILITY_HIDE);
+                    clamp_damage_to_arect(damage, src_w, src_h)
+                };
+                if let Some(dmg_rect) = partial {
+                    set_dmg(tx, self.content_sc, &dmg_rect, 1);
+                    self.had_partial_damage = true;
+                } else if self.had_partial_damage || layer_changed {
+                    set_dmg(tx, self.content_sc, ptr::null(), 0);
+                    self.had_partial_damage = false;
                 }
             }
-
-            (a.tx_set_visibility)(tx, self.content_sc, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
-            (a.tx_set_z_order)(tx, self.content_sc, 0);
-            (a.tx_set_geometry)(tx, self.content_sc, &src_rect, &dst_rect, 0);
-            (a.tx_set_buffer_transparency)(
-                tx,
-                self.content_sc,
-                if opaque {
-                    ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE
-                } else {
-                    ASURFACE_TRANSACTION_TRANSPARENCY_TRANSPARENT
-                },
-            );
             (a.tx_set_buffer)(tx, self.content_sc, ahb, acquire_fence_fd);
 
             if let Some(acq) = a.sc_acquire {
@@ -696,6 +772,7 @@ mod android_sc {
             }
             (a.tx_apply)(tx);
             (a.tx_delete)(tx);
+            self.last_layer_state = Some(new_state);
 
             if !self.logged_active {
                 self.logged_active = true;
@@ -719,6 +796,8 @@ mod android_sc {
 mod host_stub {
     use std::os::unix::io::RawFd;
     use std::ptr;
+
+    use caracal_proto::PresentDamage;
 
     use super::AHardwareBuffer;
     use crate::broker::ANativeWindow;
@@ -776,6 +855,7 @@ mod host_stub {
             _out_w: u32,
             _out_h: u32,
             _opaque: bool,
+            _damage: Option<PresentDamage>,
             _acquire_fence_fd: RawFd,
         ) -> Result<Option<RawFd>, ()> {
             Err(())
@@ -839,5 +919,81 @@ mod tests {
         let drained = cache.drain_all();
         assert_eq!(drained, vec!["c", "a2"]);
         assert_eq!(cache.len(), 0);
+    }
+
+    #[test]
+    fn clamp_damage_to_arect_filters_full_oob_and_bad_magic() {
+        let partial = PresentDamage {
+            magic: MAGIC_TRLR,
+            seq: 1,
+            x: 10,
+            y: 20,
+            width: 30,
+            height: 40,
+            reserved: [0; 2],
+        };
+        assert_eq!(
+            clamp_damage_to_arect(Some(partial), 100, 100),
+            Some(ARect {
+                left: 10,
+                top: 20,
+                right: 40,
+                bottom: 60
+            })
+        );
+        // Clamps right/bottom edge.
+        let clip = PresentDamage {
+            x: 80,
+            y: 70,
+            width: 50,
+            height: 50,
+            ..partial
+        };
+        assert_eq!(
+            clamp_damage_to_arect(Some(clip), 100, 100),
+            Some(ARect {
+                left: 80,
+                top: 70,
+                right: 100,
+                bottom: 100
+            })
+        );
+        // Full frame returns None.
+        let full = PresentDamage {
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 100,
+            ..partial
+        };
+        assert_eq!(clamp_damage_to_arect(Some(full), 100, 100), None);
+        // Out of bounds / bad magic / empty return None.
+        assert_eq!(
+            clamp_damage_to_arect(Some(PresentDamage { x: 100, ..partial }), 100, 100),
+            None
+        );
+        assert_eq!(
+            clamp_damage_to_arect(
+                Some(PresentDamage {
+                    magic: 0,
+                    ..partial
+                }),
+                100,
+                100
+            ),
+            None
+        );
+        assert_eq!(
+            clamp_damage_to_arect(
+                Some(PresentDamage {
+                    width: 0,
+                    ..partial
+                }),
+                100,
+                100
+            ),
+            None
+        );
+        assert_eq!(clamp_damage_to_arect(None, 100, 100), None);
     }
 }
