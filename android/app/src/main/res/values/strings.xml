@@ -347,4 +347,11 @@
     <string name="setup_mirror_change">Change</string>
     <string name="settings_mirrors_title">Download Mirrors</string>
     <string name="op_refreshing_apt">Refreshing APT package index&#8230;</string>
+
+    <!-- App Theme -->
+    <string name="settings_theme_title">Theme</string>
+    <string name="settings_theme_subtitle">Follow Android or choose light or dark appearance.</string>
+    <string name="settings_theme_system">System</string>
+    <string name="settings_theme_light">Light</string>
+    <string name="settings_theme_dark">Dark</string>
 </resources>

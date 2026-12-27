@@ -1,6 +1,12 @@
 package dev.caracal.app
 
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Color as AndroidColor
 import android.widget.ImageView
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -13,6 +19,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -170,6 +177,43 @@ private val CaracalTypography =
             ),
     )
 
+enum class AppThemeMode(val prefValue: String) {
+    SYSTEM("system"),
+    LIGHT("light"),
+    DARK("dark");
+
+    companion object {
+        fun fromPref(raw: String?): AppThemeMode = entries.firstOrNull { it.prefValue == raw } ?: SYSTEM
+    }
+}
+
+internal fun resolveDarkTheme(themeMode: AppThemeMode, isSystemDark: Boolean): Boolean =
+    when (themeMode) {
+        AppThemeMode.SYSTEM -> isSystemDark
+        AppThemeMode.LIGHT -> false
+        AppThemeMode.DARK -> true
+    }
+
+internal fun isDarkThemeActive(context: Context): Boolean {
+    val systemDark =
+        (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+    return resolveDarkTheme(CaracalPreferences.getThemeMode(context), systemDark)
+}
+
+@Composable
+internal fun SyncSystemBars(activity: ComponentActivity, darkTheme: Boolean) {
+    SideEffect {
+        val barStyle =
+            if (darkTheme) {
+                SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+            } else {
+                SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+            }
+        activity.enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+    }
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun CaracalExpressiveTheme(
@@ -230,6 +274,7 @@ internal data class SettingsUiState(
     val dynamicColorEnabled: Boolean,
     val upscaleEnabled: Boolean = false,
     val selectedLanguage: AppLanguage = AppLanguage.SYSTEM,
+    val selectedThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val mirrorLabel: String = "",
     val activeOperation: ActiveAppOperation? = null,
 )

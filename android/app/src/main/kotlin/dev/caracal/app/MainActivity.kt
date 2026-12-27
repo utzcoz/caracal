@@ -8,6 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -113,6 +114,7 @@ class MainActivity : ComponentActivity() {
     private var dynamicColorEnabled by mutableStateOf(false)
     private var upscaleEnabled by mutableStateOf(false)
     private var selectedLanguage by mutableStateOf(AppLanguage.SYSTEM)
+    private var selectedThemeMode by mutableStateOf(AppThemeMode.SYSTEM)
     private var mirrorSelection by mutableStateOf(DebianMirrorSelection.DEFAULT)
     private var appVersionName by mutableStateOf(DEFAULT_APP_VERSION)
     private var pendingSnackbar by mutableStateOf<Pair<Long, String>?>(null)
@@ -145,6 +147,7 @@ class MainActivity : ComponentActivity() {
         dynamicColorEnabled = CaracalPreferences.isDynamicColorEnabled(applicationContext)
         upscaleEnabled = CaracalPreferences.isUpscaleEnabled(applicationContext)
         selectedLanguage = AppLanguageManager.currentLanguage(applicationContext)
+        selectedThemeMode = CaracalPreferences.getThemeMode(applicationContext)
         mirrorSelection = CaracalPreferences.getMirrorSelection(applicationContext)
         appVersionName = readAppVersionName(this)
         migrationStep = getString(R.string.migrating_verifying)
@@ -166,7 +169,9 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            CaracalExpressiveTheme(dynamicColor = dynamicColorEnabled) {
+            val darkTheme = resolveDarkTheme(selectedThemeMode, isSystemInDarkTheme())
+            SyncSystemBars(this, darkTheme)
+            CaracalExpressiveTheme(darkTheme = darkTheme, dynamicColor = dynamicColorEnabled) {
                 MainContent()
             }
         }
@@ -175,6 +180,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         selectedLanguage = AppLanguageManager.currentLanguage(applicationContext)
+        selectedThemeMode = CaracalPreferences.getThemeMode(applicationContext)
         mirrorSelection = CaracalPreferences.getMirrorSelection(applicationContext)
         if (screenMode == ScreenMode.SHELL) refreshState()
     }
@@ -308,6 +314,7 @@ class MainActivity : ComponentActivity() {
                                         dynamicColorEnabled = dynamicColorEnabled,
                                         upscaleEnabled = upscaleEnabled,
                                         selectedLanguage = selectedLanguage,
+                                        selectedThemeMode = selectedThemeMode,
                                         mirrorLabel = mirrorPresetLabel(this, mirrorSelection.preset),
                                         activeOperation = activeOperation,
                                     ),
@@ -329,6 +336,10 @@ class MainActivity : ComponentActivity() {
                                 onSelectLanguage = { language ->
                                     selectedLanguage = language
                                     AppLanguageManager.applyLanguage(this, language)
+                                },
+                                onSelectThemeMode = { mode ->
+                                    selectedThemeMode = mode
+                                    CaracalPreferences.setThemeMode(applicationContext, mode)
                                 },
                                 onOpenMirrors = {
                                     mirrorSettingsLauncher.launch(MirrorSettingsActivity.createIntent(this))

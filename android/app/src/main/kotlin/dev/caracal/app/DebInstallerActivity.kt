@@ -1,5 +1,6 @@
 package dev.caracal.app
 
+import android.R as AndroidR
 import android.app.Activity
 import android.app.AlertDialog
 import android.net.Uri
@@ -33,7 +34,13 @@ class DebInstallerActivity : Activity() {
     }
 
     private fun showConfirmationDialog(uri: Uri, displayName: String) {
-        AlertDialog.Builder(this)
+        val dialogTheme =
+            if (isDarkThemeActive(this)) {
+                AndroidR.style.Theme_Material_Dialog_Alert
+            } else {
+                AndroidR.style.Theme_Material_Light_Dialog_Alert
+            }
+        AlertDialog.Builder(this, dialogTheme)
             .setTitle(R.string.deb_title)
             .setMessage(getString(R.string.deb_message, displayName))
             .setPositiveButton(R.string.action_install) { _, _ -> startInstall(uri, displayName) }

@@ -108,6 +108,7 @@ internal fun SettingsScreen(
     modifier: Modifier = Modifier,
     onToggleUpscale: (Boolean) -> Unit = {},
     onSelectLanguage: (AppLanguage) -> Unit = {},
+    onSelectThemeMode: (AppThemeMode) -> Unit = {},
     onOpenMirrors: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -236,9 +237,11 @@ internal fun SettingsScreen(
                             SettingsSection.STORAGE_APPEARANCE -> {
                                 AppearanceCard(
                                     selectedLanguage = state.selectedLanguage,
+                                    selectedThemeMode = state.selectedThemeMode,
                                     dynamicColorEnabled = state.dynamicColorEnabled,
                                     upscaleEnabled = state.upscaleEnabled,
                                     onSelectLanguage = onSelectLanguage,
+                                    onSelectThemeMode = onSelectThemeMode,
                                     onToggleDynamicColor = onToggleDynamicColor,
                                     onToggleUpscale = onToggleUpscale,
                                 )
@@ -280,9 +283,11 @@ internal fun SettingsScreen(
                     item(key = "appearance") {
                         AppearanceCard(
                             selectedLanguage = state.selectedLanguage,
+                            selectedThemeMode = state.selectedThemeMode,
                             dynamicColorEnabled = state.dynamicColorEnabled,
                             upscaleEnabled = state.upscaleEnabled,
                             onSelectLanguage = onSelectLanguage,
+                            onSelectThemeMode = onSelectThemeMode,
                             onToggleDynamicColor = onToggleDynamicColor,
                             onToggleUpscale = onToggleUpscale,
                         )
@@ -577,9 +582,11 @@ private fun LinuxEnvironmentCard(
 @Composable
 private fun AppearanceCard(
     selectedLanguage: AppLanguage,
+    selectedThemeMode: AppThemeMode,
     dynamicColorEnabled: Boolean,
     upscaleEnabled: Boolean,
     onSelectLanguage: (AppLanguage) -> Unit,
+    onSelectThemeMode: (AppThemeMode) -> Unit,
     onToggleDynamicColor: (Boolean) -> Unit,
     onToggleUpscale: (Boolean) -> Unit,
 ) {
@@ -598,6 +605,44 @@ private fun AppearanceCard(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
             )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.settings_theme_title),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = stringResource(R.string.settings_theme_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    val themeOptions =
+                        listOf(
+                            AppThemeMode.SYSTEM to R.string.settings_theme_system,
+                            AppThemeMode.LIGHT to R.string.settings_theme_light,
+                            AppThemeMode.DARK to R.string.settings_theme_dark,
+                        )
+                    themeOptions.forEach { (mode, labelRes) ->
+                        FilterChip(
+                            selected = selectedThemeMode == mode,
+                            onClick = { onSelectThemeMode(mode) },
+                            label = {
+                                Text(
+                                    text = stringResource(labelRes),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            shape = CircleShape,
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     text = stringResource(R.string.settings_lang_title),

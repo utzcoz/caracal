@@ -94,7 +94,7 @@ class AppStoreActivity : Activity() {
 
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor(AppStoreViews.COLOR_BG))
+            setBackgroundColor(Color.parseColor(AppStoreViews.paletteFor(this@AppStoreActivity).bg))
             setPadding(PAD_H, PAD_TOP, PAD_H, PAD_BOTTOM)
             addView(AppStoreViews.buildHeader(this@AppStoreActivity, hostArch, summaryView))
             addView(searchInput, searchLp)
@@ -164,7 +164,9 @@ class AppStoreActivity : Activity() {
             listContainer.addView(
                 TextView(this).apply {
                     text = getString(R.string.store_legacy_empty, hostArch.catalogArch)
-                    setTextColor(Color.parseColor(AppStoreViews.COLOR_TEXT_MUTED))
+                    setTextColor(
+                        Color.parseColor(AppStoreViews.paletteFor(this@AppStoreActivity).textMuted),
+                    )
                     setPadding(EMPTY_PAD_H, EMPTY_PAD_V, EMPTY_PAD_H, EMPTY_PAD_V)
                 },
             )

@@ -12,15 +12,46 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 
+internal data class StoreViewPalette(
+    val bg: String,
+    val card: String,
+    val surface: String,
+    val accent: String,
+    val onAccent: String,
+    val installed: String,
+    val onInstalled: String,
+    val textPrimary: String,
+    val textSecondary: String,
+    val textMuted: String,
+)
+
 internal object AppStoreViews {
-    const val COLOR_BG = "#141A24"
-    const val COLOR_CARD = "#1E2636"
-    const val COLOR_SURFACE = "#253044"
-    const val COLOR_ACCENT = "#E87435"
-    const val COLOR_INSTALLED = "#2E7D32"
-    const val COLOR_TEXT_PRIMARY = "#F3F6FA"
-    const val COLOR_TEXT_SECONDARY = "#A9B5C9"
-    const val COLOR_TEXT_MUTED = "#7F8EA6"
+    private val DARK_PALETTE =
+        StoreViewPalette(
+            bg = "#141A24",
+            card = "#1E2636",
+            surface = "#253044",
+            accent = "#E87435",
+            onAccent = "#1F0E05",
+            installed = "#2E7D32",
+            onInstalled = "#E8F5E9",
+            textPrimary = "#F3F6FA",
+            textSecondary = "#A9B5C9",
+            textMuted = "#7F8EA6",
+        )
+    private val LIGHT_PALETTE =
+        StoreViewPalette(
+            bg = "#F8F9FC",
+            card = "#ECEFF6",
+            surface = "#DDE3EE",
+            accent = "#C85A1E",
+            onAccent = "#FFFFFF",
+            installed = "#2E7D32",
+            onInstalled = "#FFFFFF",
+            textPrimary = "#141A24",
+            textSecondary = "#4A566B",
+            textMuted = "#64748B",
+        )
 
     private const val ICON_SIZE_PX = 108
     private const val TITLE_SP = 21f
@@ -55,6 +86,9 @@ internal object AppStoreViews {
     private const val DISABLED_ALPHA = 0.5f
     private const val LOG_HEIGHT_PX = 260
 
+    fun paletteFor(context: Context): StoreViewPalette =
+        if (isDarkThemeActive(context)) DARK_PALETTE else LIGHT_PALETTE
+
     data class CardCallbacks(
         val onInstall: (CatalogManager.CatalogApp) -> Unit,
         val onUninstall: (CatalogManager.CatalogApp) -> Unit,
@@ -69,6 +103,7 @@ internal object AppStoreViews {
         }
 
     fun buildHeader(context: Context, hostArch: HostArchitecture, summaryView: TextView): LinearLayout {
+        val p = paletteFor(context)
         val icon =
             ImageView(context).apply {
                 setImageResource(R.mipmap.ic_launcher)
@@ -79,18 +114,18 @@ internal object AppStoreViews {
                 text = context.getString(R.string.activity_app_store)
                 textSize = TITLE_SP
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(Color.parseColor(COLOR_TEXT_PRIMARY))
+                setTextColor(Color.parseColor(p.textPrimary))
             }
         val archPill =
             chip(
                 context,
                 context.getString(R.string.store_legacy_host_arch, hostArch.displayLabel),
-                COLOR_SURFACE,
-                COLOR_TEXT_PRIMARY,
+                p.surface,
+                p.textPrimary,
             )
         summaryView.apply {
             textSize = SUBTITLE_SP
-            setTextColor(Color.parseColor(COLOR_TEXT_SECONDARY))
+            setTextColor(Color.parseColor(p.textSecondary))
         }
         val metaCol =
             LinearLayout(context).apply {
@@ -108,15 +143,17 @@ internal object AppStoreViews {
         }
     }
 
-    fun buildSearchInput(context: Context): EditText =
-        EditText(context).apply {
+    fun buildSearchInput(context: Context): EditText {
+        val p = paletteFor(context)
+        return EditText(context).apply {
             hint = context.getString(R.string.store_legacy_search_hint)
             setSingleLine(true)
-            setTextColor(Color.parseColor(COLOR_TEXT_PRIMARY))
-            setHintTextColor(Color.parseColor(COLOR_TEXT_MUTED))
-            background = roundedBg(COLOR_CARD, RADIUS_INPUT)
+            setTextColor(Color.parseColor(p.textPrimary))
+            setHintTextColor(Color.parseColor(p.textMuted))
+            background = roundedBg(p.card, RADIUS_INPUT)
             setPadding(PAD_INPUT_H, PAD_INPUT_V, PAD_INPUT_H, PAD_INPUT_V)
         }
+    }
 
     fun buildCategoryStrip(
         context: Context,
@@ -124,6 +161,7 @@ internal object AppStoreViews {
         selected: String,
         onSelect: (String) -> Unit,
     ): HorizontalScrollView {
+        val p = paletteFor(context)
         val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         for (cat in categories) {
             val active = cat == selected
@@ -132,8 +170,8 @@ internal object AppStoreViews {
                     text = localizedCategoryLabel(context, cat)
                     isAllCaps = false
                     textSize = SUBTITLE_SP
-                    setTextColor(Color.parseColor(if (active) COLOR_TEXT_PRIMARY else COLOR_TEXT_SECONDARY))
-                    background = roundedBg(if (active) COLOR_ACCENT else COLOR_SURFACE, RADIUS_CHIP)
+                    setTextColor(Color.parseColor(if (active) p.onAccent else p.textSecondary))
+                    background = roundedBg(if (active) p.accent else p.surface, RADIUS_CHIP)
                     setPadding(PAD_CHIP_H + PAD_CAT_EXTRA, PAD_CHIP_V, PAD_CHIP_H + PAD_CAT_EXTRA, PAD_CHIP_V)
                     setOnClickListener { onSelect(cat) }
                 }
@@ -159,6 +197,7 @@ internal object AppStoreViews {
         busy: Boolean,
         callbacks: CardCallbacks,
     ): LinearLayout {
+        val p = paletteFor(context)
         val spec = app.resolveFor(hostArch)
         val sourceLine =
             if (spec.debUrl != null) {
@@ -170,14 +209,14 @@ internal object AppStoreViews {
             TextView(context).apply {
                 text = localizedAppSummary(context, app)
                 textSize = BODY_SP
-                setTextColor(Color.parseColor(COLOR_TEXT_SECONDARY))
+                setTextColor(Color.parseColor(p.textSecondary))
             }
         val meta =
             TextView(context).apply {
                 val cats = app.categories.joinToString(" · ") { localizedCategoryLabel(context, it) }
                 text = "$cats  •  $sourceLine"
                 textSize = SUBTITLE_SP
-                setTextColor(Color.parseColor(COLOR_TEXT_MUTED))
+                setTextColor(Color.parseColor(p.textMuted))
             }
         val cardLp =
             LinearLayout.LayoutParams(
@@ -188,34 +227,37 @@ internal object AppStoreViews {
         return LinearLayout(context).apply {
             layoutParams = cardLp
             orientation = LinearLayout.VERTICAL
-            background = roundedBg(COLOR_CARD, RADIUS_CARD)
+            background = roundedBg(p.card, RADIUS_CARD)
             setPadding(PAD_CARD, PAD_CARD, PAD_CARD, PAD_CARD)
-            addView(buildCardHeader(context, app.name, hostArch, installed))
+            addView(buildCardHeader(context, app.name, hostArch, installed, p))
             addView(summary, wrapWithTopMargin(MARGIN_SUMMARY_TOP))
             addView(meta, wrapWithTopMargin(MARGIN_META_TOP))
             addView(
-                buildActionRow(context, app, installed, busy, callbacks),
+                buildActionRow(context, app, installed, busy, p, callbacks),
                 wrapWithTopMargin(MARGIN_ACTIONS_TOP),
             )
         }
     }
 
-    fun buildLogPanel(context: Context): TextView =
-        TextView(context).apply {
+    fun buildLogPanel(context: Context): TextView {
+        val p = paletteFor(context)
+        return TextView(context).apply {
             textSize = LOG_SP
             typeface = Typeface.MONOSPACE
-            setTextColor(Color.parseColor(COLOR_TEXT_SECONDARY))
-            background = roundedBg(COLOR_CARD, RADIUS_INPUT)
+            setTextColor(Color.parseColor(p.textSecondary))
+            background = roundedBg(p.card, RADIUS_INPUT)
             setPadding(PAD_LOG_H, PAD_LOG_V, PAD_LOG_H, PAD_LOG_V)
             minHeight = LOG_HEIGHT_PX
             setTextIsSelectable(true)
         }
+    }
 
     private fun buildCardHeader(
         context: Context,
         appName: String,
         hostArch: HostArchitecture,
         installed: Boolean,
+        p: StoreViewPalette,
     ): LinearLayout =
         LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -225,17 +267,17 @@ internal object AppStoreViews {
                     text = appName
                     textSize = CARD_TITLE_SP
                     setTypeface(null, Typeface.BOLD)
-                    setTextColor(Color.parseColor(COLOR_TEXT_PRIMARY))
+                    setTextColor(Color.parseColor(p.textPrimary))
                 },
                 LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
             )
-            addView(chip(context, hostArch.catalogArch, COLOR_SURFACE, COLOR_TEXT_SECONDARY))
+            addView(chip(context, hostArch.catalogArch, p.surface, p.textSecondary))
             addView(
                 chip(
                     context,
                     context.getString(if (installed) R.string.badge_installed else R.string.badge_available),
-                    if (installed) COLOR_INSTALLED else COLOR_SURFACE,
-                    COLOR_TEXT_PRIMARY,
+                    if (installed) p.installed else p.surface,
+                    if (installed) p.onInstalled else p.textPrimary,
                 ),
                 LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -250,44 +292,23 @@ internal object AppStoreViews {
         app: CatalogManager.CatalogApp,
         installed: Boolean,
         busy: Boolean,
+        p: StoreViewPalette,
         callbacks: CardCallbacks,
     ): HorizontalScrollView {
         val row =
             LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 if (installed) {
-                    val gap = {
-                        LinearLayout.LayoutParams(
-                                LinearLayout.LayoutParams.WRAP_CONTENT,
-                                LinearLayout.LayoutParams.WRAP_CONTENT,
-                            )
-                            .apply { marginStart = MARGIN_GAP }
-                    }
-                    addView(
-                        actionBtn(context, context.getString(R.string.action_launch), COLOR_ACCENT, !busy) {
-                            callbacks.onLaunch(app)
-                        },
-                    )
-                    addView(
-                        actionBtn(context, context.getString(R.string.action_pin), COLOR_SURFACE, !busy) {
-                            callbacks.onPin(app)
-                        },
-                        gap(),
-                    )
-                    addView(
-                        actionBtn(
-                            context,
-                            context.getString(R.string.action_uninstall),
-                            COLOR_SURFACE,
-                            !busy,
-                        ) {
-                            callbacks.onUninstall(app)
-                        },
-                        gap(),
-                    )
+                    addInstalledActionButtons(this, context, app, busy, p, callbacks)
                 } else {
                     addView(
-                        actionBtn(context, context.getString(R.string.action_install), COLOR_ACCENT, !busy) {
+                        storeActionBtn(
+                            context,
+                            context.getString(R.string.action_install),
+                            p.accent,
+                            p.onAccent,
+                            !busy,
+                        ) {
                             callbacks.onInstall(app)
                         },
                     )
@@ -298,39 +319,91 @@ internal object AppStoreViews {
             addView(row)
         }
     }
+}
 
-    private fun actionBtn(
-        context: Context,
-        label: String,
-        bgHex: String,
-        enabled: Boolean,
-        onClick: () -> Unit,
-    ): Button =
-        Button(context).apply {
-            text = label
-            isAllCaps = false
-            isEnabled = enabled
-            textSize = SUBTITLE_SP
-            setTextColor(Color.parseColor(COLOR_TEXT_PRIMARY))
-            alpha = if (enabled) 1f else DISABLED_ALPHA
-            background = roundedBg(bgHex, RADIUS_BTN)
-            setPadding(PAD_BTN_H, PAD_BTN_V, PAD_BTN_H, PAD_BTN_V)
-            setOnClickListener { onClick() }
-        }
+private const val STORE_SUBTITLE_SP = 12f
+private const val STORE_BADGE_SP = 11f
+private const val STORE_RADIUS_BTN = 14f
+private const val STORE_RADIUS_CHIP = 999f
+private const val STORE_PAD_CHIP_H = 18
+private const val STORE_PAD_CHIP_V = 8
+private const val STORE_PAD_BTN_H = 26
+private const val STORE_PAD_BTN_V = 12
+private const val STORE_MARGIN_GAP = 14
+private const val STORE_DISABLED_ALPHA = 0.5f
 
-    private fun chip(context: Context, label: String, bgHex: String, fgHex: String): TextView =
-        TextView(context).apply {
-            text = label
-            textSize = BADGE_SP
-            setTextColor(Color.parseColor(fgHex))
-            background = roundedBg(bgHex, RADIUS_CHIP)
-            setPadding(PAD_CHIP_H, PAD_CHIP_V, PAD_CHIP_H, PAD_CHIP_V)
-        }
-
-    private fun wrapWithTopMargin(topMarginPx: Int): LinearLayout.LayoutParams =
+private fun addInstalledActionButtons(
+    row: LinearLayout,
+    context: Context,
+    app: CatalogManager.CatalogApp,
+    busy: Boolean,
+    p: StoreViewPalette,
+    callbacks: AppStoreViews.CardCallbacks,
+) {
+    val gap = {
         LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             )
-            .apply { topMargin = topMarginPx }
+            .apply { marginStart = STORE_MARGIN_GAP }
+    }
+    row.addView(
+        storeActionBtn(context, context.getString(R.string.action_launch), p.accent, p.onAccent, !busy) {
+            callbacks.onLaunch(app)
+        },
+    )
+    row.addView(
+        storeActionBtn(context, context.getString(R.string.action_pin), p.surface, p.textPrimary, !busy) {
+            callbacks.onPin(app)
+        },
+        gap(),
+    )
+    row.addView(
+        storeActionBtn(
+            context,
+            context.getString(R.string.action_uninstall),
+            p.surface,
+            p.textPrimary,
+            !busy,
+        ) {
+            callbacks.onUninstall(app)
+        },
+        gap(),
+    )
 }
+
+private fun storeActionBtn(
+    context: Context,
+    label: String,
+    bgHex: String,
+    fgHex: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+): Button =
+    Button(context).apply {
+        text = label
+        isAllCaps = false
+        isEnabled = enabled
+        textSize = STORE_SUBTITLE_SP
+        setTextColor(Color.parseColor(fgHex))
+        alpha = if (enabled) 1f else STORE_DISABLED_ALPHA
+        background = AppStoreViews.roundedBg(bgHex, STORE_RADIUS_BTN)
+        setPadding(STORE_PAD_BTN_H, STORE_PAD_BTN_V, STORE_PAD_BTN_H, STORE_PAD_BTN_V)
+        setOnClickListener { onClick() }
+    }
+
+private fun chip(context: Context, label: String, bgHex: String, fgHex: String): TextView =
+    TextView(context).apply {
+        text = label
+        textSize = STORE_BADGE_SP
+        setTextColor(Color.parseColor(fgHex))
+        background = AppStoreViews.roundedBg(bgHex, STORE_RADIUS_CHIP)
+        setPadding(STORE_PAD_CHIP_H, STORE_PAD_CHIP_V, STORE_PAD_CHIP_H, STORE_PAD_CHIP_V)
+    }
+
+private fun wrapWithTopMargin(topMarginPx: Int): LinearLayout.LayoutParams =
+    LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        )
+        .apply { topMargin = topMarginPx }

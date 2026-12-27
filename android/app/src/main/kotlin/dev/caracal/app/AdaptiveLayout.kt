@@ -150,6 +150,7 @@ internal object CaracalPreferences {
     private const val PREFS_NAME = "caracal_ui_prefs"
     private const val KEY_DYNAMIC_COLOR = "dynamic_color_enabled"
     private const val KEY_UPSCALE_ENABLED = "upscale_enabled"
+    private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_MIRROR_PRESET = "mirror_preset"
     private const val KEY_MIRROR_CUSTOM_APT = "mirror_custom_apt"
     private const val KEY_MIRROR_CUSTOM_SECURITY = "mirror_custom_security"
@@ -174,6 +175,19 @@ internal object CaracalPreferences {
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_UPSCALE_ENABLED, enabled)
+            .apply()
+    }
+
+    fun getThemeMode(context: Context): AppThemeMode =
+        AppThemeMode.fromPref(
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_THEME_MODE, null),
+        )
+
+    fun setThemeMode(context: Context, mode: AppThemeMode) {
+        context
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_THEME_MODE, mode.prefValue)
             .apply()
     }
 

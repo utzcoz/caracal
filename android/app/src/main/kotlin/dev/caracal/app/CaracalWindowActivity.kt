@@ -16,6 +16,7 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.LinearLayout
@@ -29,6 +30,7 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
     private var windowTitle: String = ""
     private lateinit var surfaceView: CaracalSurfaceView
     private lateinit var inputDispatcher: CaracalInputDispatcher
+    private lateinit var phoneChrome: WindowChromeViews
     private lateinit var phoneTopBar: LinearLayout
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -69,9 +71,11 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
                 surfaceView = surfaceView,
                 inputDispatcher = inputDispatcher,
             )
+        phoneChrome = chrome
         phoneTopBar = chrome.topBar
         phoneTopBar.visibility = if (PhoneWindowChrome.shouldShowCompactBar(this)) View.VISIBLE else View.GONE
         setContentView(chrome.root)
+        PhoneWindowChrome.applySystemBarAppearance(this, isDarkThemeActive(this))
         surfaceView.requestFocus()
         syncHostDisplayMetrics(safeDisplayId())
 
@@ -97,6 +101,9 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
         if (::phoneTopBar.isInitialized) {
             phoneTopBar.visibility =
                 if (PhoneWindowChrome.shouldShowCompactBar(this)) View.VISIBLE else View.GONE
+        }
+        if (::phoneChrome.isInitialized) {
+            PhoneWindowChrome.applyTheme(this, phoneChrome)
         }
         syncHostDisplayMetrics(safeDisplayId())
     }
@@ -232,9 +239,22 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
     }
 }
 
+internal data class ChromePalette(
+    val bg: String,
+    val bar: String,
+    val button: String,
+    val accent: String,
+    val text: String,
+    val onAccent: String,
+)
+
 internal data class WindowChromeViews(
     val root: LinearLayout,
     val topBar: LinearLayout,
+    val titleView: TextView,
+    val actionButtons: List<Button>,
+    val rightClickButton: Button,
+    val isRightClickArmed: () -> Boolean,
 )
 
 internal object PhoneWindowChrome {
@@ -250,16 +270,52 @@ internal object PhoneWindowChrome {
     private const val BUTTON_RADIUS_DP = 16f
     private const val TITLE_SP = 14f
     private const val BUTTON_SP = 12f
-    private const val COLOR_BG = "#141A24"
-    private const val COLOR_BAR = "#18202D"
-    private const val COLOR_BUTTON = "#253044"
-    private const val COLOR_ACCENT = "#E87435"
-    private const val COLOR_TEXT = "#F3F6FA"
-    private const val COLOR_ON_ACCENT = "#1F0E05"
+    private val DARK_PALETTE =
+        ChromePalette(
+            bg = "#141A24",
+            bar = "#18202D",
+            button = "#253044",
+            accent = "#E87435",
+            text = "#F3F6FA",
+            onAccent = "#1F0E05",
+        )
+    private val LIGHT_PALETTE =
+        ChromePalette(
+            bg = "#F8F9FC",
+            bar = "#ECEFF6",
+            button = "#DDE3EE",
+            accent = "#C85A1E",
+            text = "#141A24",
+            onAccent = "#FFFFFF",
+        )
+
+    fun paletteFor(darkTheme: Boolean): ChromePalette = if (darkTheme) DARK_PALETTE else LIGHT_PALETTE
 
     fun shouldShowCompactBar(activity: Activity): Boolean =
         !activity.isInMultiWindowMode &&
             activity.resources.configuration.smallestScreenWidthDp < COMPACT_WIDTH_LIMIT_DP
+
+    fun applySystemBarAppearance(activity: Activity, darkTheme: Boolean) {
+        val controller = activity.window.insetsController ?: return
+        val mask =
+            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        controller.setSystemBarsAppearance(if (darkTheme) 0 else mask, mask)
+    }
+
+    fun applyTheme(activity: Activity, chrome: WindowChromeViews) {
+        val darkTheme = isDarkThemeActive(activity)
+        val palette = paletteFor(darkTheme)
+        val density = activity.resources.displayMetrics.density
+        chrome.root.setBackgroundColor(Color.parseColor(palette.bg))
+        chrome.topBar.setBackgroundColor(Color.parseColor(palette.bar))
+        chrome.titleView.setTextColor(Color.parseColor(palette.text))
+        chrome.actionButtons.forEach { button ->
+            val active = button === chrome.rightClickButton && chrome.isRightClickArmed()
+            styleActionButton(button, density, palette, active)
+        }
+        applySystemBarAppearance(activity, darkTheme)
+    }
 
     fun build(
         activity: Activity,
@@ -267,40 +323,13 @@ internal object PhoneWindowChrome {
         surfaceView: CaracalSurfaceView,
         inputDispatcher: CaracalInputDispatcher,
     ): WindowChromeViews {
-        val topBar = buildTopBar(activity, title, surfaceView, inputDispatcher)
-        val surfaceLp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
-        val root =
-            LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                setBackgroundColor(Color.parseColor(COLOR_BG))
-                setOnApplyWindowInsetsListener { view, insets ->
-                    val safe =
-                        insets.getInsets(
-                            WindowInsets.Type.statusBars() or
-                                WindowInsets.Type.navigationBars() or
-                                WindowInsets.Type.displayCutout() or
-                                WindowInsets.Type.ime(),
-                        )
-                    view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
-                    insets
-                }
-                addView(topBar)
-                addView(surfaceView, surfaceLp)
-            }
-        return WindowChromeViews(root = root, topBar = topBar)
-    }
-
-    private fun buildTopBar(
-        activity: Activity,
-        title: String,
-        surfaceView: CaracalSurfaceView,
-        inputDispatcher: CaracalInputDispatcher,
-    ): LinearLayout {
+        val palette = paletteFor(isDarkThemeActive(activity))
         val density = activity.resources.displayMetrics.density
+        var rightClickArmed = false
         val titleView =
             TextView(activity).apply {
                 text = title
-                setTextColor(Color.parseColor(COLOR_TEXT))
+                setTextColor(Color.parseColor(palette.text))
                 textSize = TITLE_SP
                 typeface = Typeface.DEFAULT_BOLD
                 maxLines = 1
@@ -310,27 +339,51 @@ internal object PhoneWindowChrome {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
         val keysButton =
-            buildActionButton(activity, activity.getString(R.string.window_btn_keys), density) {
+            buildActionButton(activity, activity.getString(R.string.window_btn_keys), density, palette) {
                 toggleSoftKeyboard(activity, surfaceView)
             }
         val rightClickButton =
-            buildActionButton(activity, activity.getString(R.string.window_btn_rclick), density) {
+            buildActionButton(activity, activity.getString(R.string.window_btn_rclick), density, palette) {
                 inputDispatcher.toggleRightClickArmed()
             }
         inputDispatcher.onRightClickStateChanged = { armed ->
-            styleActionButton(rightClickButton, density, armed)
+            rightClickArmed = armed
+            styleActionButton(rightClickButton, density, paletteFor(isDarkThemeActive(activity)), armed)
         }
         val closeButton =
-            buildActionButton(activity, activity.getString(R.string.window_btn_close), density) {
+            buildActionButton(activity, activity.getString(R.string.window_btn_close), density, palette) {
                 activity.finish()
             }
+        val topBar =
+            buildTopBarContainer(activity, density, palette).apply {
+                addView(titleView)
+                addView(keysButton, buttonLp(density))
+                addView(rightClickButton, buttonLp(density))
+                addView(closeButton, buttonLp(density))
+            }
+        val root = buildWindowRootContainer(activity, topBar, surfaceView, palette)
+        return WindowChromeViews(
+            root = root,
+            topBar = topBar,
+            titleView = titleView,
+            actionButtons = listOf(keysButton, rightClickButton, closeButton),
+            rightClickButton = rightClickButton,
+            isRightClickArmed = { rightClickArmed },
+        )
+    }
+
+    private fun buildTopBarContainer(
+        activity: Activity,
+        density: Float,
+        palette: ChromePalette,
+    ): LinearLayout {
         val padH = dpToPx(BAR_PAD_H_DP, density)
         val padV = dpToPx(BAR_PAD_V_DP, density)
         return LinearLayout(activity).apply {
             tag = PHONE_BAR_TAG
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor(COLOR_BAR))
+            setBackgroundColor(Color.parseColor(palette.bar))
             setPaddingRelative(padH, padV, padH, padV)
             minimumHeight = dpToPx(BAR_HEIGHT_DP, density)
             layoutParams =
@@ -338,10 +391,6 @@ internal object PhoneWindowChrome {
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                 )
-            addView(titleView)
-            addView(keysButton, buttonLp(density))
-            addView(rightClickButton, buttonLp(density))
-            addView(closeButton, buttonLp(density))
         }
     }
 
@@ -349,6 +398,7 @@ internal object PhoneWindowChrome {
         activity: Activity,
         label: String,
         density: Float,
+        palette: ChromePalette,
         onClick: () -> Unit,
     ): Button =
         Button(activity).apply {
@@ -363,18 +413,18 @@ internal object PhoneWindowChrome {
             minimumHeight = dpToPx(BUTTON_HEIGHT_DP, density)
             val padH = dpToPx(BUTTON_PAD_H_DP, density)
             setPaddingRelative(padH, 0, padH, 0)
-            styleActionButton(this, density, active = false)
+            styleActionButton(this, density, palette, active = false)
             setOnClickListener { onClick() }
         }
 
-    private fun styleActionButton(button: Button, density: Float, active: Boolean) {
+    private fun styleActionButton(button: Button, density: Float, palette: ChromePalette, active: Boolean) {
         val bg =
             GradientDrawable().apply {
                 cornerRadius = BUTTON_RADIUS_DP * density
-                setColor(Color.parseColor(if (active) COLOR_ACCENT else COLOR_BUTTON))
+                setColor(Color.parseColor(if (active) palette.accent else palette.button))
             }
         button.background = bg
-        button.setTextColor(Color.parseColor(if (active) COLOR_ON_ACCENT else COLOR_TEXT))
+        button.setTextColor(Color.parseColor(if (active) palette.onAccent else palette.text))
     }
 
     private fun buttonLp(density: Float): LinearLayout.LayoutParams =
@@ -395,4 +445,30 @@ internal object PhoneWindowChrome {
     }
 
     private fun dpToPx(dp: Int, density: Float): Int = (dp * density).toInt()
+}
+
+private fun buildWindowRootContainer(
+    activity: Activity,
+    topBar: LinearLayout,
+    surfaceView: CaracalSurfaceView,
+    palette: ChromePalette,
+): LinearLayout {
+    val surfaceLp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+    return LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        setBackgroundColor(Color.parseColor(palette.bg))
+        setOnApplyWindowInsetsListener { view, insets ->
+            val safe =
+                insets.getInsets(
+                    WindowInsets.Type.statusBars() or
+                        WindowInsets.Type.navigationBars() or
+                        WindowInsets.Type.displayCutout() or
+                        WindowInsets.Type.ime(),
+                )
+            view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            insets
+        }
+        addView(topBar)
+        addView(surfaceView, surfaceLp)
+    }
 }

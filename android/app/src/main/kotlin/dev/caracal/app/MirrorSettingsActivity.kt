@@ -7,6 +7,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -20,6 +21,8 @@ import java.util.concurrent.Executors
 class MirrorSettingsActivity : ComponentActivity() {
     private val executor = Executors.newSingleThreadExecutor()
     private var selection by mutableStateOf(DebianMirrorSelection.DEFAULT)
+    private var themeMode by mutableStateOf(AppThemeMode.SYSTEM)
+    private var dynamicColor by mutableStateOf(false)
     private var isProbing by mutableStateOf(false)
     private var isRootfsReady by mutableStateOf(false)
     private val latencyMsByPreset = mutableStateMapOf<DebianMirrorPreset, Long?>()
@@ -30,10 +33,13 @@ class MirrorSettingsActivity : ComponentActivity() {
         enableEdgeToEdge()
         selection = CaracalPreferences.getMirrorSelection(applicationContext)
         isRootfsReady = File(filesDir, "rootfs/etc/debian_version").isFile
-        val dynamicColor = CaracalPreferences.isDynamicColorEnabled(applicationContext)
+        themeMode = CaracalPreferences.getThemeMode(applicationContext)
+        dynamicColor = CaracalPreferences.isDynamicColorEnabled(applicationContext)
 
         setContent {
-            CaracalExpressiveTheme(dynamicColor = dynamicColor) {
+            val darkTheme = resolveDarkTheme(themeMode, isSystemInDarkTheme())
+            SyncSystemBars(this, darkTheme)
+            CaracalExpressiveTheme(darkTheme = darkTheme, dynamicColor = dynamicColor) {
                 val adaptiveState = rememberCaracalAdaptiveState()
                 MirrorSettingsScreen(
                     adaptiveState = adaptiveState,
@@ -49,6 +55,12 @@ class MirrorSettingsActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        themeMode = CaracalPreferences.getThemeMode(applicationContext)
+        dynamicColor = CaracalPreferences.isDynamicColorEnabled(applicationContext)
     }
 
     override fun onDestroy() {

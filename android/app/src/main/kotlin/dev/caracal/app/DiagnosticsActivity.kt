@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -163,6 +164,8 @@ class DiagnosticsActivity : ComponentActivity() {
     private val executor = Executors.newSingleThreadExecutor()
     private lateinit var backend: TraceboxBackend
     private val logLines = mutableStateListOf<String>()
+    private var themeMode by mutableStateOf(AppThemeMode.SYSTEM)
+    private var dynamicColor by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -175,9 +178,12 @@ class DiagnosticsActivity : ComponentActivity() {
                 "pageSize=${caps.pageSizeBytes} landlockAbi=${caps.landlockAbi} note=${caps.note}",
         )
 
-        val dynamicColor = CaracalPreferences.isDynamicColorEnabled(this)
+        themeMode = CaracalPreferences.getThemeMode(this)
+        dynamicColor = CaracalPreferences.isDynamicColorEnabled(this)
         setContent {
-            CaracalExpressiveTheme(dynamicColor = dynamicColor) {
+            val darkTheme = resolveDarkTheme(themeMode, isSystemInDarkTheme())
+            SyncSystemBars(this, darkTheme)
+            CaracalExpressiveTheme(darkTheme = darkTheme, dynamicColor = dynamicColor) {
                 val adaptiveState = rememberCaracalAdaptiveState()
                 DiagnosticsScreen(
                     adaptiveState = adaptiveState,
@@ -196,6 +202,12 @@ class DiagnosticsActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        themeMode = CaracalPreferences.getThemeMode(this)
+        dynamicColor = CaracalPreferences.isDynamicColorEnabled(this)
     }
 
     override fun onDestroy() {

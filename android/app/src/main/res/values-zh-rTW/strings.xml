@@ -340,4 +340,11 @@
     <string name="setup_mirror_change">變更</string>
     <string name="settings_mirrors_title">下載鏡像站</string>
     <string name="op_refreshing_apt">正在重新整理 APT 套件索引&#8230;</string>
+
+    <!-- App Theme -->
+    <string name="settings_theme_title">主題外觀</string>
+    <string name="settings_theme_subtitle">跟隨 Android 系統或手動選擇淺色/深色外觀。</string>
+    <string name="settings_theme_system">跟隨系統</string>
+    <string name="settings_theme_light">淺色</string>
+    <string name="settings_theme_dark">深色</string>
 </resources>
