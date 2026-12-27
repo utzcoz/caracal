@@ -748,6 +748,24 @@ impl XwaylandManager {
         }
     }
 
+    fn should_use_xwayland_shm(glamor_env: Option<&str>, virtio_icd_exists: bool) -> bool {
+        glamor_env != Some("1") && !virtio_icd_exists
+    }
+
+    fn build_xwayland_args(display_num: &str, wm_fd: &str, use_shm: bool) -> Vec<String> {
+        let mut args = vec![
+            display_num.to_string(),
+            "-rootless".to_string(),
+            "-noreset".to_string(),
+        ];
+        if use_shm {
+            args.push("-shm".to_string());
+        }
+        args.push("-wm".to_string());
+        args.push(wm_fd.to_string());
+        args
+    }
+
     fn try_spawn_xwayland(wayland_display: &str) -> (Option<Child>, Option<XwaylandWm>) {
         if !Path::new(XWAYLAND_BIN).exists() {
             eprintln!("caracal-compositor: CARACAL_XWAYLAND=1 set but {XWAYLAND_BIN} not found");
@@ -772,15 +790,13 @@ impl XwaylandManager {
         set_cloexec(wm_fd, true);
         set_cloexec(xw_wm_fd, false);
         let xw_wm_arg = xw_wm_fd.to_string();
+        let glamor_env = std::env::var("CARACAL_XWAYLAND_GLAMOR").ok();
+        let virtio_icd = Path::new("/usr/share/vulkan/icd.d/virtio_icd.json").exists();
+        let use_shm = Self::should_use_xwayland_shm(glamor_env.as_deref(), virtio_icd);
+        let args = Self::build_xwayland_args(&display_num, &xw_wm_arg, use_shm);
 
         let res = Command::new(XWAYLAND_BIN)
-            .args([
-                display_num.as_str(),
-                "-rootless",
-                "-noreset",
-                "-wm",
-                xw_wm_arg.as_str(),
-            ])
+            .args(&args)
             .env("WAYLAND_DISPLAY", wayland_display)
             .env("TMPDIR", "/tmp")
             .stdin(Stdio::null())
@@ -1007,5 +1023,21 @@ mod tests {
         assert_eq!(u16::from_le_bytes([cfg[8], cfg[9]]), X11_CFG_SIZE_MASK);
         assert_eq!(u32::from_le_bytes(cfg[12..16].try_into().unwrap()), 800);
         assert_eq!(u32::from_le_bytes(cfg[16..20].try_into().unwrap()), 600);
+    }
+
+    #[test]
+    fn xwayland_shm_selection_and_args() {
+        assert!(XwaylandManager::should_use_xwayland_shm(None, false));
+        assert!(XwaylandManager::should_use_xwayland_shm(Some("0"), false));
+        assert!(!XwaylandManager::should_use_xwayland_shm(Some("1"), false));
+        assert!(!XwaylandManager::should_use_xwayland_shm(None, true));
+        assert_eq!(
+            XwaylandManager::build_xwayland_args(":1", "7", true),
+            vec![":1", "-rootless", "-noreset", "-shm", "-wm", "7"]
+        );
+        assert_eq!(
+            XwaylandManager::build_xwayland_args(":1", "7", false),
+            vec![":1", "-rootless", "-noreset", "-wm", "7"]
+        );
     }
 }
