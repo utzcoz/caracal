@@ -11,12 +11,13 @@ use std::thread::{self, JoinHandle};
 
 use caracal_proto::{
     as_bytes, check_peercred, from_bytes_copy, recv_with_fds, send_with_fds, GpuReq, GpuResp,
-    CARACAL_DMABUF_TOKEN_MASK, GPU_FLAG_EXPORT_TOKEN, GPU_FLAG_RELEASE_TOKEN, GPU_MAX_PAYLOAD,
-    GPU_OP_CONTEXT_INIT, GPU_OP_EXECBUFFER, GPU_OP_EXPORT_AHB, GPU_OP_EXPORT_BLOB, GPU_OP_GET_CAPS,
-    GPU_OP_GET_PARAM, GPU_OP_IMPORT_AHB, GPU_OP_IMPORT_FD, GPU_OP_PING, GPU_OP_RESOURCE_CREATE_3D,
-    GPU_OP_RESOURCE_CREATE_BLOB, GPU_OP_RESOURCE_INFO, GPU_OP_RESOURCE_UNREF,
-    GPU_OP_TRANSFER_FROM_HOST, GPU_OP_TRANSFER_TO_HOST, GPU_OP_WAIT, GPU_PARAM_AHB_SUPPORTED,
-    GPU_PARAM_MAX_CONTEXTS, GPU_PARAM_MAX_RESOURCES, GPU_PARAM_VULKAN_API, GPU_STATUS_ERR_INVALID,
+    CARACAL_DMABUF_TOKEN_MASK, GPU_FLAG_DAMAGE_RECT, GPU_FLAG_EXPORT_TOKEN, GPU_FLAG_RELEASE_TOKEN,
+    GPU_FLAG_RETURN_FENCE, GPU_MAX_PAYLOAD, GPU_OP_CONTEXT_INIT, GPU_OP_EXECBUFFER,
+    GPU_OP_EXPORT_AHB, GPU_OP_EXPORT_BLOB, GPU_OP_GET_CAPS, GPU_OP_GET_PARAM, GPU_OP_IMPORT_AHB,
+    GPU_OP_IMPORT_FD, GPU_OP_PING, GPU_OP_RESOURCE_CREATE_3D, GPU_OP_RESOURCE_CREATE_BLOB,
+    GPU_OP_RESOURCE_INFO, GPU_OP_RESOURCE_UNREF, GPU_OP_TRANSFER_FROM_HOST,
+    GPU_OP_TRANSFER_TO_HOST, GPU_OP_WAIT, GPU_PARAM_AHB_SUPPORTED, GPU_PARAM_MAX_CONTEXTS,
+    GPU_PARAM_MAX_RESOURCES, GPU_PARAM_VULKAN_API, GPU_RESP_FLAG_HAS_FENCE, GPU_STATUS_ERR_INVALID,
     GPU_STATUS_ERR_NOMEM, GPU_STATUS_ERR_UNSUPPORTED, GPU_STATUS_OK, MAGIC_GPU, PROTO_VERSION,
 };
 
@@ -31,10 +32,80 @@ const LISTEN_BACKLOG: i32 = 16;
 const MAX_FENCE_HISTORY: usize = 4096;
 const GPU_MAX_PAYLOAD_USIZE: usize = GPU_MAX_PAYLOAD as usize;
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct DamageBox {
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+}
+
+fn unpack_damage_rect(arg0: u64, arg1: u64, width: u32, height: u32) -> DamageBox {
+    let x = arg0 as u32;
+    let y = (arg0 >> 32) as u32;
+    let w = arg1 as u32;
+    let h = (arg1 >> 32) as u32;
+    if x >= width || y >= height || w == 0 || h == 0 {
+        return DamageBox {
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+        };
+    }
+    let cw = w.min(width - x);
+    let ch = h.min(height - y);
+    DamageBox { x, y, w: cw, h: ch }
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn byte_range_to_rows(lo: usize, hi: usize, width: u32, height: u32) -> Option<DamageBox> {
+    if lo >= hi || width == 0 || height == 0 {
+        return None;
+    }
+    let row_bytes = (width as usize).checked_mul(4)?;
+    if row_bytes == 0 {
+        return None;
+    }
+    let y0 = lo / row_bytes;
+    let y1 = hi.div_ceil(row_bytes).min(height as usize);
+    if y0 >= height as usize || y0 >= y1 {
+        return None;
+    }
+    Some(DamageBox {
+        x: 0,
+        y: y0 as u32,
+        w: width,
+        h: (y1 - y0) as u32,
+    })
+}
+
+fn merge_dirty_range(cur: Option<(usize, usize)>, lo: usize, hi: usize) -> Option<(usize, usize)> {
+    if lo >= hi {
+        return cur;
+    }
+    Some(match cur {
+        Some((prev_lo, prev_hi)) => (prev_lo.min(lo), prev_hi.max(hi)),
+        None => (lo, hi),
+    })
+}
+
 #[cfg(target_os = "android")]
 mod ahb {
     use core::ffi::c_void;
     use core::ptr;
+    use std::os::unix::io::RawFd;
+
+    use super::DamageBox;
+
+    #[repr(C)]
+    #[derive(Copy, Clone, Debug)]
+    pub struct ARect {
+        pub left: i32,
+        pub top: i32,
+        pub right: i32,
+        pub bottom: i32,
+    }
 
     pub const AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM: u32 = 1;
     pub const AHARDWAREBUFFER_FORMAT_BLOB: u32 = 0x21;
@@ -179,9 +250,14 @@ mod ahb {
         }
     }
 
-    pub fn write_bytes(buf: *mut AHardwareBuffer, offset: usize, data: &[u8]) {
+    pub fn write_bytes_range(
+        buf: *mut AHardwareBuffer,
+        offset: usize,
+        data: &[u8],
+        want_fence: bool,
+    ) -> Option<RawFd> {
         if buf.is_null() || data.is_empty() {
-            return;
+            return None;
         }
         let mut addr: *mut c_void = ptr::null_mut();
         let rc = unsafe {
@@ -194,30 +270,54 @@ mod ahb {
             )
         };
         if rc != 0 || addr.is_null() {
-            return;
+            return None;
         }
+        let mut fence: i32 = -1;
+        let fence_ptr: *mut i32 = if want_fence {
+            &mut fence
+        } else {
+            ptr::null_mut()
+        };
         unsafe {
             ptr::copy_nonoverlapping(data.as_ptr(), addr.cast::<u8>().add(offset), data.len());
-            AHardwareBuffer_unlock(buf, ptr::null_mut());
+            AHardwareBuffer_unlock(buf, fence_ptr);
         }
+        (want_fence && fence >= 0).then_some(fence)
     }
 
-    pub fn write_rgba_strided(buf: *mut AHardwareBuffer, width: u32, height: u32, data: &[u8]) {
+    pub fn write_rgba_rect(
+        buf: *mut AHardwareBuffer,
+        width: u32,
+        height: u32,
+        stride_px: u32,
+        data: &[u8],
+        rect: DamageBox,
+        want_fence: bool,
+    ) -> Option<RawFd> {
         if buf.is_null() || width == 0 || height == 0 || data.is_empty() {
-            return;
+            return None;
         }
-        let Some(desc) = describe(buf) else {
-            write_bytes(buf, 0, data);
-            return;
-        };
+        if rect.x >= width || rect.y >= height || rect.w == 0 || rect.h == 0 {
+            return None;
+        }
+        let rw = rect.w.min(width - rect.x);
+        let rh = rect.h.min(height - rect.y);
+        let is_full = rect.x == 0 && rect.y == 0 && rw == width && rh == height;
         let row_bytes = (width as usize).saturating_mul(4);
-        let stride_px = if desc.stride >= width {
-            desc.stride
-        } else {
-            width
+        let eff_stride_px = if stride_px >= width { stride_px } else { width };
+        let dst_stride = (eff_stride_px as usize).saturating_mul(4);
+
+        let a_rect = ARect {
+            left: rect.x as i32,
+            top: rect.y as i32,
+            right: (rect.x + rw) as i32,
+            bottom: (rect.y + rh) as i32,
         };
-        let dst_stride = (stride_px as usize).saturating_mul(4);
-        let copy_h = (height as usize).min(desc.height.max(height) as usize);
+        let lock_rect: *const c_void = if is_full {
+            ptr::null()
+        } else {
+            (&a_rect as *const ARect).cast()
+        };
 
         let mut addr: *mut c_void = ptr::null_mut();
         let rc = unsafe {
@@ -225,35 +325,51 @@ mod ahb {
                 buf,
                 AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN,
                 -1,
-                ptr::null(),
+                lock_rect,
                 &mut addr,
             )
         };
         if rc != 0 || addr.is_null() {
-            return;
+            return None;
         }
+        // AHardwareBuffer_lock always returns addr pointing to pixel (0, 0).
         let dst = addr.cast::<u8>();
-        if dst_stride == row_bytes {
-            let max_bytes = row_bytes.saturating_mul(copy_h).min(data.len());
-            unsafe {
-                ptr::copy_nonoverlapping(data.as_ptr(), dst, max_bytes);
+        if rect.x == 0 && rw == width && dst_stride == row_bytes {
+            let start = (rect.y as usize).saturating_mul(row_bytes);
+            if start < data.len() {
+                let copy_bytes = row_bytes
+                    .saturating_mul(rh as usize)
+                    .min(data.len() - start);
+                unsafe {
+                    ptr::copy_nonoverlapping(data.as_ptr().add(start), dst.add(start), copy_bytes);
+                }
             }
         } else {
-            for y in 0..copy_h {
-                let src_off = y.saturating_mul(row_bytes);
+            let x_byte = (rect.x as usize).saturating_mul(4);
+            let copy_row = (rw as usize).saturating_mul(4);
+            let y_end = (rect.y as usize).saturating_add(rh as usize);
+            for y in (rect.y as usize)..y_end {
+                let src_off = y.saturating_mul(row_bytes).saturating_add(x_byte);
                 if src_off >= data.len() {
                     break;
                 }
-                let n = row_bytes.min(data.len() - src_off);
-                let dst_off = y.saturating_mul(dst_stride);
+                let n = copy_row.min(data.len() - src_off);
+                let dst_off = y.saturating_mul(dst_stride).saturating_add(x_byte);
                 unsafe {
                     ptr::copy_nonoverlapping(data.as_ptr().add(src_off), dst.add(dst_off), n);
                 }
             }
         }
+        let mut fence: i32 = -1;
+        let fence_ptr: *mut i32 = if want_fence {
+            &mut fence
+        } else {
+            ptr::null_mut()
+        };
         unsafe {
-            AHardwareBuffer_unlock(buf, ptr::null_mut());
+            AHardwareBuffer_unlock(buf, fence_ptr);
         }
+        (want_fence && fence >= 0).then_some(fence)
     }
 
     pub fn release(buf: *mut AHardwareBuffer) {
@@ -272,6 +388,8 @@ struct GpuResource {
     map: *mut u8,
     map_len: usize,
     map_writable: bool,
+    export_blob_exposed: bool,
+    dirty_range: Option<(usize, usize)>,
     #[cfg(target_os = "android")]
     is_3d: bool,
     #[cfg(target_os = "android")]
@@ -279,7 +397,13 @@ struct GpuResource {
     #[cfg(target_os = "android")]
     ahb: *mut ahb::AHardwareBuffer,
     #[cfg(target_os = "android")]
+    ahb_stride: u32,
+    #[cfg(target_os = "android")]
+    ahb_height: u32,
+    #[cfg(target_os = "android")]
     ahb_dirty: bool,
+    #[cfg(target_os = "android")]
+    ahb_initialized: bool,
 }
 
 unsafe impl Send for GpuResource {}
@@ -338,6 +462,8 @@ impl GpuResource {
             map,
             map_len,
             map_writable,
+            export_blob_exposed: false,
+            dirty_range: None,
             #[cfg(target_os = "android")]
             is_3d,
             #[cfg(target_os = "android")]
@@ -345,7 +471,13 @@ impl GpuResource {
             #[cfg(target_os = "android")]
             ahb: ptr::null_mut(),
             #[cfg(target_os = "android")]
+            ahb_stride: width,
+            #[cfg(target_os = "android")]
+            ahb_height: height,
+            #[cfg(target_os = "android")]
             ahb_dirty: false,
+            #[cfg(target_os = "android")]
+            ahb_initialized: false,
         })
     }
 
@@ -366,6 +498,8 @@ impl GpuResource {
             map,
             map_len,
             map_writable,
+            export_blob_exposed: false,
+            dirty_range: None,
             #[cfg(target_os = "android")]
             is_3d: false,
             #[cfg(target_os = "android")]
@@ -373,7 +507,13 @@ impl GpuResource {
             #[cfg(target_os = "android")]
             ahb: ptr::null_mut(),
             #[cfg(target_os = "android")]
+            ahb_stride: size as u32,
+            #[cfg(target_os = "android")]
+            ahb_height: 1,
+            #[cfg(target_os = "android")]
             ahb_dirty: false,
+            #[cfg(target_os = "android")]
+            ahb_initialized: false,
         })
     }
 
@@ -399,10 +539,15 @@ impl GpuResource {
             map: ptr::null_mut(),
             map_len: 0,
             map_writable: false,
+            export_blob_exposed: false,
+            dirty_range: None,
             is_3d,
             use_ahb: true,
             ahb: buf,
+            ahb_stride: desc.stride.max(desc.width),
+            ahb_height: desc.height,
             ahb_dirty: false,
+            ahb_initialized: true,
         })
     }
 
@@ -425,6 +570,12 @@ impl GpuResource {
     }
 
     #[inline]
+    fn record_dirty_range(&mut self, lo: usize, hi: usize) {
+        self.dirty_range = merge_dirty_range(self.dirty_range, lo, hi);
+        self.mark_ahb_dirty();
+    }
+
+    #[inline]
     fn mark_ahb_dirty(&mut self) {
         #[cfg(target_os = "android")]
         {
@@ -432,12 +583,109 @@ impl GpuResource {
         }
     }
 
+    #[cfg(target_os = "android")]
+    fn sync_ahb_region(
+        &mut self,
+        rect: Option<DamageBox>,
+        byte_range: Option<(usize, usize)>,
+        want_fence: bool,
+    ) -> Option<RawFd> {
+        if self.ahb.is_null() || self.fd < 0 {
+            return None;
+        }
+        let copy_h = self.height.min(self.ahb_height.max(self.height));
+        let owned;
+        let src = if let Some(s) = self.as_slice() {
+            s
+        } else {
+            owned = self.read_at(0, self.size).ok()?;
+            &owned
+        };
+        if self.is_3d {
+            let eff_rect = rect.unwrap_or(DamageBox {
+                x: 0,
+                y: 0,
+                w: self.width,
+                h: copy_h,
+            });
+            ahb::write_rgba_rect(
+                self.ahb,
+                self.width,
+                copy_h,
+                self.ahb_stride,
+                src,
+                eff_rect,
+                want_fence,
+            )
+        } else if let Some((lo, hi)) = byte_range {
+            let c_hi = hi.min(src.len());
+            if lo >= c_hi {
+                None
+            } else {
+                ahb::write_bytes_range(self.ahb, lo, &src[lo..c_hi], want_fence)
+            }
+        } else {
+            ahb::write_bytes_range(self.ahb, 0, src, want_fence)
+        }
+    }
+
     #[inline]
-    fn sync_ahb_from_backing(&mut self) {
+    fn sync_ahb_from_backing(
+        &mut self,
+        damage: Option<DamageBox>,
+        want_fence: bool,
+    ) -> Option<RawFd> {
         #[cfg(target_os = "android")]
-        if !self.ahb.is_null() && self.fd >= 0 {
-            self.ahb_dirty = true;
-            let _ = self.ensure_ahb_synced();
+        {
+            if self.ahb.is_null() || self.fd < 0 {
+                return None;
+            }
+            if !self.ahb_initialized {
+                let fence = self.sync_ahb_region(None, None, want_fence);
+                self.ahb_initialized = true;
+                self.dirty_range = None;
+                self.ahb_dirty = false;
+                return fence;
+            }
+            if let Some(rect) = damage {
+                if self.is_3d {
+                    let fence = if rect.w > 0 && rect.h > 0 {
+                        self.sync_ahb_region(Some(rect), None, want_fence)
+                    } else {
+                        None
+                    };
+                    self.dirty_range = None;
+                    self.ahb_dirty = false;
+                    return fence;
+                }
+            }
+            if !self.export_blob_exposed {
+                let Some((lo, hi)) = self.dirty_range.take() else {
+                    if !self.ahb_dirty {
+                        return None;
+                    }
+                    self.ahb_dirty = false;
+                    return self.sync_ahb_region(None, None, want_fence);
+                };
+                self.ahb_dirty = false;
+                let fence = if self.is_3d {
+                    match byte_range_to_rows(lo, hi, self.width, self.height) {
+                        Some(rows) => self.sync_ahb_region(Some(rows), None, want_fence),
+                        None => None,
+                    }
+                } else {
+                    self.sync_ahb_region(None, Some((lo, hi)), want_fence)
+                };
+                return fence;
+            }
+            self.dirty_range = None;
+            self.ahb_dirty = false;
+            self.sync_ahb_region(None, None, want_fence)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = (damage, want_fence);
+            None
         }
     }
 
@@ -451,24 +699,21 @@ impl GpuResource {
             if self.ahb.is_null() {
                 return ptr::null_mut();
             }
+            if let Some(desc) = ahb::describe(self.ahb) {
+                self.ahb_stride = desc.stride.max(self.width);
+                self.ahb_height = desc.height.max(1);
+            } else {
+                self.ahb_stride = self.width;
+                self.ahb_height = self.height.max(1);
+            }
+            self.ahb_initialized = false;
             self.ahb_dirty = true;
         }
-        if self.ahb_dirty && self.fd >= 0 {
-            if let Some(src) = self.as_slice() {
-                if self.is_3d {
-                    ahb::write_rgba_strided(self.ahb, self.width, self.height, src);
-                } else {
-                    ahb::write_bytes(self.ahb, 0, src);
-                }
-                self.ahb_dirty = false;
-            } else if let Ok(data) = self.read_at(0, self.size) {
-                if self.is_3d {
-                    ahb::write_rgba_strided(self.ahb, self.width, self.height, &data);
-                } else {
-                    ahb::write_bytes(self.ahb, 0, &data);
-                }
-                self.ahb_dirty = false;
-            }
+        if !self.ahb_initialized || self.ahb_dirty {
+            let _ = self.sync_ahb_region(None, None, false);
+            self.ahb_initialized = true;
+            self.dirty_range = None;
+            self.ahb_dirty = false;
         }
         self.ahb
     }
@@ -483,7 +728,7 @@ impl GpuResource {
         } else {
             pwrite_all(self.fd, data, offset as libc::off_t)?;
         }
-        self.mark_ahb_dirty();
+        self.record_dirty_range(offset, end);
         Ok(())
     }
 
@@ -886,7 +1131,7 @@ fn handle_client(sock_fd: RawFd, shared: Arc<SharedState>) {
                             close_fd_opt(&mut recvd_fd);
                             break;
                         }
-                        res.mark_ahb_dirty();
+                        res.record_dirty_range(offset, end);
                         ok_resp(payload_len as u64, 0, 0)
                     } else {
                         rx_scratch.resize(payload_len, 0);
@@ -899,7 +1144,29 @@ fn handle_client(sock_fd: RawFd, shared: Arc<SharedState>) {
                             close_fd_opt(&mut recvd_fd);
                             break;
                         }
-                        let r = if res.write_at(offset, &rx_scratch[..payload_len]).is_ok() {
+                        let write_ok = if res.fd >= 0 {
+                            res.write_at(offset, &rx_scratch[..payload_len]).is_ok()
+                        } else {
+                            #[cfg(target_os = "android")]
+                            {
+                                if !res.ahb.is_null() {
+                                    let _ = ahb::write_bytes_range(
+                                        res.ahb,
+                                        offset,
+                                        &rx_scratch[..payload_len],
+                                        false,
+                                    );
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            #[cfg(not(target_os = "android"))]
+                            {
+                                false
+                            }
+                        };
+                        let r = if write_ok {
                             ok_resp(payload_len as u64, 0, 0)
                         } else {
                             err_resp(GPU_STATUS_ERR_INVALID)
@@ -1016,8 +1283,14 @@ fn handle_client(sock_fd: RawFd, shared: Arc<SharedState>) {
             rx_scratch.shrink_to(RX_SCRATCH_RETAIN_BYTES);
         }
 
-        let send_ok = if let Some(efd) = export_fd {
-            send_with_fds(sock_fd, as_bytes(&resp), &[efd]).is_ok()
+        let send_ok = if let Some((efd, close_after_send)) = export_fd {
+            let ok = send_with_fds(sock_fd, as_bytes(&resp), &[efd]).is_ok();
+            if close_after_send && efd >= 0 {
+                unsafe {
+                    libc::close(efd);
+                }
+            }
+            ok
         } else {
             write_all_vectored(sock_fd, as_bytes(&resp), &resp_payload).is_ok()
         };
@@ -1076,7 +1349,7 @@ fn dispatch_request(
     req: &GpuReq,
     payload: &[u8],
     mut recvd_fd: Option<RawFd>,
-) -> (GpuResp, Vec<u8>, Option<RawFd>) {
+) -> (GpuResp, Vec<u8>, Option<(RawFd, bool)>) {
     let result = if req.magic != MAGIC_GPU || req.version != PROTO_VERSION {
         (err_resp(GPU_STATUS_ERR_INVALID), Vec::new(), None)
     } else {
@@ -1098,13 +1371,26 @@ fn dispatch_request(
                 handle_import_fd(state, req.arg0, fd)
             }
             GPU_OP_EXECBUFFER => {
-                if req.res_id != 0 {
+                let want_fence = (req.flags & GPU_FLAG_RETURN_FENCE) != 0;
+                let has_damage = (req.flags & GPU_FLAG_DAMAGE_RECT) != 0;
+                let fence_fd_opt = if req.res_id != 0 {
                     if let Some(res) = state.resources.get_mut(&req.res_id) {
-                        res.sync_ahb_from_backing();
+                        let dmg = has_damage
+                            .then(|| unpack_damage_rect(req.arg0, req.arg1, res.width, res.height));
+                        res.sync_ahb_from_backing(dmg, want_fence)
+                    } else {
+                        None
                     }
-                }
+                } else {
+                    None
+                };
                 let fence = state.record_fence(req.fence_id);
-                (ok_resp(fence, payload.len() as u64, 0), Vec::new(), None)
+                let mut resp = ok_resp(fence, payload.len() as u64, 0);
+                let out_fd = fence_fd_opt.filter(|&f| f >= 0).map(|f| {
+                    resp.flags |= GPU_RESP_FLAG_HAS_FENCE;
+                    (f, true)
+                });
+                (resp, Vec::new(), out_fd)
             }
             GPU_OP_TRANSFER_TO_HOST => handle_transfer_to_host(state, req, payload),
             GPU_OP_TRANSFER_FROM_HOST => handle_transfer_from_host(state, req),
@@ -1122,7 +1408,7 @@ fn dispatch_request(
     result
 }
 
-fn handle_get_param(shared: &SharedState, key: u64) -> (GpuResp, Vec<u8>, Option<RawFd>) {
+fn handle_get_param(shared: &SharedState, key: u64) -> (GpuResp, Vec<u8>, Option<(RawFd, bool)>) {
     let val = match key {
         GPU_PARAM_VULKAN_API => u64::from(shared.gpu_info.api_version),
         GPU_PARAM_AHB_SUPPORTED => u64::from(shared.use_ahb),
@@ -1133,7 +1419,7 @@ fn handle_get_param(shared: &SharedState, key: u64) -> (GpuResp, Vec<u8>, Option
     (ok_resp(val, 0, 0), Vec::new(), None)
 }
 
-fn handle_context_init(state: &mut ClientState) -> (GpuResp, Vec<u8>, Option<RawFd>) {
+fn handle_context_init(state: &mut ClientState) -> (GpuResp, Vec<u8>, Option<(RawFd, bool)>) {
     if state.contexts.len() >= MAX_CONTEXTS {
         return (err_resp(GPU_STATUS_ERR_NOMEM), Vec::new(), None);
     }
@@ -1147,7 +1433,7 @@ fn handle_create_3d(
     shared: &SharedState,
     state: &mut ClientState,
     req: &GpuReq,
-) -> (GpuResp, Vec<u8>, Option<RawFd>) {
+) -> (GpuResp, Vec<u8>, Option<(RawFd, bool)>) {
     if state.resources.len() >= MAX_RESOURCES {
         return (err_resp(GPU_STATUS_ERR_NOMEM), Vec::new(), None);
     }
@@ -1177,7 +1463,7 @@ fn handle_create_blob(
     shared: &SharedState,
     state: &mut ClientState,
     req: &GpuReq,
-) -> (GpuResp, Vec<u8>, Option<RawFd>) {
+) -> (GpuResp, Vec<u8>, Option<(RawFd, bool)>) {
     if state.resources.len() >= MAX_RESOURCES {
         return (err_resp(GPU_STATUS_ERR_NOMEM), Vec::new(), None);
     }
@@ -1198,7 +1484,7 @@ fn handle_unref(
     shared: &SharedState,
     state: &mut ClientState,
     res_id: u64,
-) -> (GpuResp, Vec<u8>, Option<RawFd>) {
+) -> (GpuResp, Vec<u8>, Option<(RawFd, bool)>) {
     if let Some(token) = state.exported_by_res.remove(&res_id) {
         shared.remove_tokens(core::iter::once(token));
     }
@@ -1383,7 +1669,7 @@ fn handle_import_ahb_socket(sock_fd: RawFd, state: &mut ClientState) -> GpuResp 
     }
 }
 
-fn handle_info(state: &ClientState, res_id: u64) -> (GpuResp, Vec<u8>, Option<RawFd>) {
+fn handle_info(state: &ClientState, res_id: u64) -> (GpuResp, Vec<u8>, Option<(RawFd, bool)>) {
     let Some(res) = state.resources.get(&res_id) else {
         return (err_resp(GPU_STATUS_ERR_INVALID), Vec::new(), None);
     };
@@ -1394,14 +1680,18 @@ fn handle_info(state: &ClientState, res_id: u64) -> (GpuResp, Vec<u8>, Option<Ra
     )
 }
 
-fn handle_export_blob(state: &ClientState, res_id: u64) -> (GpuResp, Vec<u8>, Option<RawFd>) {
-    let Some(res) = state.resources.get(&res_id) else {
+fn handle_export_blob(
+    state: &mut ClientState,
+    res_id: u64,
+) -> (GpuResp, Vec<u8>, Option<(RawFd, bool)>) {
+    let Some(res) = state.resources.get_mut(&res_id) else {
         return (err_resp(GPU_STATUS_ERR_INVALID), Vec::new(), None);
     };
+    res.export_blob_exposed = true;
     (
         ok_resp(res.size as u64, res.dims_packed(), 0),
         Vec::new(),
-        Some(res.fd),
+        Some((res.fd, false)),
     )
 }
 
@@ -1409,7 +1699,7 @@ fn handle_import_fd(
     state: &mut ClientState,
     fallback_size: u64,
     fd_opt: Option<RawFd>,
-) -> (GpuResp, Vec<u8>, Option<RawFd>) {
+) -> (GpuResp, Vec<u8>, Option<(RawFd, bool)>) {
     let Some(fd) = fd_opt.filter(|&f| f >= 0) else {
         return (err_resp(GPU_STATUS_ERR_INVALID), Vec::new(), None);
     };
@@ -1436,7 +1726,7 @@ fn handle_transfer_to_host(
     state: &mut ClientState,
     req: &GpuReq,
     payload: &[u8],
-) -> (GpuResp, Vec<u8>, Option<RawFd>) {
+) -> (GpuResp, Vec<u8>, Option<(RawFd, bool)>) {
     let Some(res) = state.resources.get_mut(&req.res_id) else {
         return (err_resp(GPU_STATUS_ERR_INVALID), Vec::new(), None);
     };
@@ -1450,7 +1740,7 @@ fn handle_transfer_to_host(
 fn handle_transfer_from_host(
     state: &ClientState,
     req: &GpuReq,
-) -> (GpuResp, Vec<u8>, Option<RawFd>) {
+) -> (GpuResp, Vec<u8>, Option<(RawFd, bool)>) {
     let Some(res) = state.resources.get(&req.res_id) else {
         return (err_resp(GPU_STATUS_ERR_INVALID), Vec::new(), None);
     };
@@ -2213,6 +2503,89 @@ mod tests {
         assert_eq!(gone3.status, GPU_STATUS_ERR_INVALID);
 
         drop(s2);
+        srv.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn damage_helpers_and_execbuffer_flags() {
+        assert_eq!(
+            unpack_damage_rect(10 | (20 << 32), 30 | (40 << 32), 100, 100),
+            DamageBox {
+                x: 10,
+                y: 20,
+                w: 30,
+                h: 40
+            }
+        );
+        // Clamp against dimensions.
+        assert_eq!(
+            unpack_damage_rect(80 | (90 << 32), 50 | (50 << 32), 100, 100),
+            DamageBox {
+                x: 80,
+                y: 90,
+                w: 20,
+                h: 10
+            }
+        );
+        // Out of bounds / zero -> empty.
+        assert_eq!(unpack_damage_rect(100, 10 | (10 << 32), 100, 100).w, 0);
+        assert_eq!(unpack_damage_rect(0, 0, 100, 100).w, 0);
+
+        // 10px wide RGBA -> 40 bytes per row.
+        assert_eq!(
+            byte_range_to_rows(40, 81, 10, 8),
+            Some(DamageBox {
+                x: 0,
+                y: 1,
+                w: 10,
+                h: 2
+            })
+        );
+        assert_eq!(byte_range_to_rows(50, 50, 10, 8), None);
+        assert_eq!(byte_range_to_rows(400, 440, 10, 8), None);
+
+        let mut d = merge_dirty_range(None, 100, 140);
+        d = merge_dirty_range(d, 60, 120);
+        d = merge_dirty_range(d, 200, 200);
+        assert_eq!(d, Some((60, 140)));
+
+        // Exercise EXECBUFFER with GPU_FLAG_DAMAGE_RECT | GPU_FLAG_RETURN_FENCE over socket.
+        let dir = unique_dir("dmgeb");
+        let mut srv = GpuServer::start(&dir, false).expect("start server");
+        use std::os::fd::AsRawFd;
+        let stream = UnixStream::connect(srv.socket_path()).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let fd = stream.as_raw_fd();
+        let (r3d, _, _) = send_req(fd, GPU_OP_RESOURCE_CREATE_3D, 0, (32, 16), 0, &[], &[]);
+        assert_eq!(r3d.status, GPU_STATUS_OK);
+
+        let req = GpuReq {
+            magic: MAGIC_GPU,
+            version: PROTO_VERSION,
+            opcode: GPU_OP_EXECBUFFER,
+            flags: GPU_FLAG_DAMAGE_RECT | GPU_FLAG_RETURN_FENCE,
+            payload_len: 0,
+            ctx_id: 1,
+            res_id: r3d.value0,
+            arg0: 4 | (2 << 32),
+            arg1: 8 | (6 << 32),
+            arg2: 0,
+            fence_id: 0,
+        };
+        send_with_fds(fd, as_bytes(&req), &[]).unwrap();
+        let mut rbuf = [0u8; size_of::<GpuResp>()];
+        let mut fds = [-1 as RawFd; 1];
+        let (n, nfds) = recv_with_fds(fd, &mut rbuf, &mut fds).unwrap();
+        assert_eq!(n, size_of::<GpuResp>());
+        assert_eq!(nfds, 0);
+        let resp = from_bytes_copy::<GpuResp>(&rbuf).unwrap();
+        assert_eq!(resp.status, GPU_STATUS_OK);
+        assert_eq!(resp.flags & GPU_RESP_FLAG_HAS_FENCE, 0);
+
+        drop(stream);
         srv.stop();
         let _ = std::fs::remove_dir_all(&dir);
     }

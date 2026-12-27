@@ -9,12 +9,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use caracal_gpu::server::{GpuServer, MAX_CONTEXTS, MAX_RESOURCES};
 use caracal_proto::{
     as_bytes, check_peercred, from_bytes_copy, recv_with_fds, send_with_fds, GpuReq, GpuResp,
-    GPU_FLAG_EXPORT_TOKEN, GPU_FLAG_RELEASE_TOKEN, GPU_OP_CONTEXT_INIT, GPU_OP_EXECBUFFER,
-    GPU_OP_EXPORT_AHB, GPU_OP_EXPORT_BLOB, GPU_OP_GET_CAPS, GPU_OP_GET_PARAM, GPU_OP_IMPORT_FD,
-    GPU_OP_PING, GPU_OP_RESOURCE_CREATE_3D, GPU_OP_RESOURCE_CREATE_BLOB, GPU_OP_RESOURCE_INFO,
-    GPU_OP_RESOURCE_UNREF, GPU_OP_TRANSFER_FROM_HOST, GPU_OP_TRANSFER_TO_HOST, GPU_OP_WAIT,
-    GPU_PARAM_AHB_SUPPORTED, GPU_PARAM_MAX_CONTEXTS, GPU_PARAM_MAX_RESOURCES, GPU_PARAM_VULKAN_API,
-    GPU_STATUS_ERR_INVALID, GPU_STATUS_ERR_UNSUPPORTED, GPU_STATUS_OK, MAGIC_GPU, PROTO_VERSION,
+    GPU_FLAG_DAMAGE_RECT, GPU_FLAG_EXPORT_TOKEN, GPU_FLAG_RELEASE_TOKEN, GPU_FLAG_RETURN_FENCE,
+    GPU_OP_CONTEXT_INIT, GPU_OP_EXECBUFFER, GPU_OP_EXPORT_AHB, GPU_OP_EXPORT_BLOB, GPU_OP_GET_CAPS,
+    GPU_OP_GET_PARAM, GPU_OP_IMPORT_FD, GPU_OP_PING, GPU_OP_RESOURCE_CREATE_3D,
+    GPU_OP_RESOURCE_CREATE_BLOB, GPU_OP_RESOURCE_INFO, GPU_OP_RESOURCE_UNREF,
+    GPU_OP_TRANSFER_FROM_HOST, GPU_OP_TRANSFER_TO_HOST, GPU_OP_WAIT, GPU_PARAM_AHB_SUPPORTED,
+    GPU_PARAM_MAX_CONTEXTS, GPU_PARAM_MAX_RESOURCES, GPU_PARAM_VULKAN_API, GPU_STATUS_ERR_INVALID,
+    GPU_STATUS_ERR_UNSUPPORTED, GPU_STATUS_OK, MAGIC_GPU, PROTO_VERSION,
 };
 
 fn connect_unix(path: &Path) -> RawFd {
@@ -311,7 +312,7 @@ fn main() {
     assert_eq!(irr.status, GPU_STATUS_OK);
     assert_eq!(imp_bytes, import_data);
 
-    // 11. EXECBUFFER
+    // 11. EXECBUFFER (including partial damage rect + fence request flags)
     let mut exec = make_req(GPU_OP_EXECBUFFER);
     exec.ctx_id = ctx_id;
     exec.res_id = res3d_id;
@@ -319,6 +320,19 @@ fn main() {
     assert_eq!(exr.status, GPU_STATUS_OK);
     let fence_id = exr.value0;
     assert!(fence_id > 0);
+
+    let mut exec_dmg = make_req(GPU_OP_EXECBUFFER);
+    exec_dmg.ctx_id = ctx_id;
+    exec_dmg.res_id = res3d_id;
+    exec_dmg.flags = GPU_FLAG_DAMAGE_RECT | GPU_FLAG_RETURN_FENCE;
+    exec_dmg.arg0 = 4 | (2 << 32);
+    exec_dmg.arg1 = 16 | (8 << 32);
+    let (exdr, _, exdr_fd) = rpc(sock, &exec_dmg, &[]);
+    assert_eq!(exdr.status, GPU_STATUS_OK);
+    assert!(exdr.value0 > fence_id);
+    if let Some(ffd) = exdr_fd {
+        unsafe { libc::close(ffd) };
+    }
 
     // 14. WAIT
     let mut wait = make_req(GPU_OP_WAIT);
