@@ -123,6 +123,17 @@ class RenderAndLaunchConfigTest {
     }
 
     @Test
+    fun resolveEffectiveLaunchExecConfiguresYakuakeDefaults() {
+        val wrapped = resolveEffectiveLaunchExec("yakuake")
+        assertTrue(wrapped.contains("yakuakerc"))
+        assertTrue(wrapped.contains("[Behavior]"))
+        assertTrue(wrapped.contains("OpenAfterStart=true"))
+        assertTrue(wrapped.contains("[Dialogs]"))
+        assertTrue(wrapped.contains("FirstRun=false"))
+        assertTrue(wrapped.endsWith("exec yakuake"))
+    }
+
+    @Test
     fun resolveQuirkLaunchEnvHandlesProfilesAndSoftwareGlFallback() {
         val rootfs = Files.createTempDirectory("caracal-launch-env-").toFile()
         try {

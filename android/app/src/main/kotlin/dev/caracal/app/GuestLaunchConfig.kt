@@ -26,15 +26,8 @@ internal fun resolveEffectiveLaunchExec(exec: String, quirkProfile: String = "")
     val basename = trimmed.substringBefore(' ').substringAfterLast('/')
     return when {
         trimmed == "mpv" -> "mpv --player-operation-mode=pseudo-gui"
-        basename in CHROMIUM_FAMILY_EXECUTABLES || quirkProfile in CHROMIUM_QUIRK_PROFILES -> {
-            val extras = buildList {
-                if ("--ozone-platform" !in trimmed) add("--ozone-platform=wayland")
-                if ("--no-sandbox" !in trimmed) add("--no-sandbox")
-                if ("--no-zygote" !in trimmed) add("--no-zygote")
-                if ("--disable-gpu-sandbox" !in trimmed) add("--disable-gpu-sandbox")
-            }
-            if (extras.isEmpty()) trimmed else "$trimmed ${extras.joinToString(" ")}"
-        }
+        basename in CHROMIUM_FAMILY_EXECUTABLES || quirkProfile in CHROMIUM_QUIRK_PROFILES ->
+            buildChromiumLaunchExec(trimmed)
         trimmed.startsWith("foot -e ") && (trimmed.contains(" --version") || trimmed.contains(" --help")) ->
             "foot --hold -e " + trimmed.removePrefix("foot -e ")
         basename in WINE_EXECUTABLES ->
@@ -45,8 +38,25 @@ internal fun resolveEffectiveLaunchExec(exec: String, quirkProfile: String = "")
                 "rm -rf \"\$WP\"; DISPLAY= wineboot --init && " +
                 "(wineserver -w 2>/dev/null || /usr/lib/wine/wineserver64 -w 2>/dev/null || true); " +
                 "fi; exec $trimmed"
+        basename == "yakuake" ->
+            "CFG=\"\${XDG_CONFIG_HOME:-\$HOME/.config}/yakuakerc\"; " +
+                "if [ ! -f \"\$CFG\" ]; then " +
+                "mkdir -p \"\$(dirname \"\$CFG\")\" && " +
+                "printf '[Behavior]\\nOpenAfterStart=true\\n\\n[Dialogs]\\nFirstRun=false\\n' " +
+                "> \"\$CFG\"; " +
+                "fi; exec $trimmed"
         else -> trimmed
     }
+}
+
+private fun buildChromiumLaunchExec(trimmed: String): String {
+    val extras = buildList {
+        if ("--ozone-platform" !in trimmed) add("--ozone-platform=wayland")
+        if ("--no-sandbox" !in trimmed) add("--no-sandbox")
+        if ("--no-zygote" !in trimmed) add("--no-zygote")
+        if ("--disable-gpu-sandbox" !in trimmed) add("--disable-gpu-sandbox")
+    }
+    return if (extras.isEmpty()) trimmed else "$trimmed ${extras.joinToString(" ")}"
 }
 
 internal fun resolveQuirkLaunchEnv(quirkProfile: String, rootfsDir: File): Map<String, String> = buildMap {
