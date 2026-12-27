@@ -172,6 +172,61 @@ fn convert_bgra_to_rgba(
     }
 }
 
+/// Premultiplied Porter-Duff source-over composite of `src` onto `dst` with clipping.
+#[allow(clippy::too_many_arguments)]
+fn composite_rgba_over(
+    dst: &mut [u8],
+    dst_w: u32,
+    dst_h: u32,
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    offset_x: i32,
+    offset_y: i32,
+) {
+    if dst_w == 0 || dst_h == 0 || src_w == 0 || src_h == 0 {
+        return;
+    }
+    let dw = dst_w as i64;
+    let dh = dst_h as i64;
+    let dst_stride = (dst_w as usize) * 4;
+    let src_stride = (src_w as usize) * 4;
+    if dst.len() < dst_stride * (dst_h as usize) || src.len() < src_stride * (src_h as usize) {
+        return;
+    }
+    for sy in 0..(src_h as usize) {
+        let dy = sy as i64 + i64::from(offset_y);
+        if dy < 0 || dy >= dh {
+            continue;
+        }
+        let srow = &src[sy * src_stride..(sy + 1) * src_stride];
+        let drow_off = (dy as usize) * dst_stride;
+        let drow = &mut dst[drow_off..drow_off + dst_stride];
+        for sx in 0..(src_w as usize) {
+            let dx = sx as i64 + i64::from(offset_x);
+            if dx < 0 || dx >= dw {
+                continue;
+            }
+            let si = sx * 4;
+            let di = (dx as usize) * 4;
+            let sa = srow[si + 3];
+            if sa == 0 {
+                continue;
+            }
+            if sa == 255 {
+                drow[di..di + 4].copy_from_slice(&srow[si..si + 4]);
+            } else {
+                let inv = u32::from(255 - sa);
+                for c in 0..4 {
+                    let s = u32::from(srow[si + c]);
+                    let d = u32::from(drow[di + c]);
+                    drow[di + c] = (s + (d * inv + 127) / 255).min(255) as u8;
+                }
+            }
+        }
+    }
+}
+
 fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &[u8] {
     if s.len() <= max_bytes {
         return s.as_bytes();
@@ -334,6 +389,15 @@ struct WindowState {
     is_subsurface: bool,
     is_cursor: bool,
 
+    // Subsurface tree & retained base RGBA buffer for compositing.
+    parent_win_id: Option<u64>,
+    subsurfaces: Vec<u64>,
+    sub_x: i32,
+    sub_y: i32,
+    base_rgba: Vec<u8>,
+    base_w: u32,
+    base_h: u32,
+
     pending_buffer: Option<Option<wl_buffer::WlBuffer>>,
     pending_callbacks: Vec<wl_callback::WlCallback>,
     active_callbacks: Vec<wl_callback::WlCallback>,
@@ -386,6 +450,13 @@ impl WindowState {
             is_xwayland_surface: false,
             is_subsurface: false,
             is_cursor: false,
+            parent_win_id: None,
+            subsurfaces: Vec::new(),
+            sub_x: 0,
+            sub_y: 0,
+            base_rgba: Vec::new(),
+            base_w: 0,
+            base_h: 0,
             pending_buffer: None,
             pending_callbacks: Vec::new(),
             active_callbacks: Vec::new(),
@@ -948,8 +1019,135 @@ impl CompState {
         self.send_ctrl_msg(CTRL_WINDOW_TITLE, &buf[..8 + tb.len() + 1]);
     }
 
+    fn detach_subsurface(&mut self, child_id: u64) -> Option<u64> {
+        let parent_id = self
+            .windows
+            .get_mut(&child_id)
+            .and_then(|w| w.parent_win_id.take());
+        if let Some(pid) = parent_id {
+            if let Some(pwin) = self.windows.get_mut(&pid) {
+                pwin.subsurfaces.retain(|&id| id != child_id);
+            }
+        }
+        parent_id
+    }
+
+    fn find_root_created_ancestor(&self, win_id: u64) -> Option<u64> {
+        let mut cur = win_id;
+        for _ in 0..16 {
+            let pid = self.windows.get(&cur)?.parent_win_id?;
+            cur = pid;
+            let win = self.windows.get(&cur)?;
+            if win.parent_win_id.is_none() {
+                return win.created.then_some(cur);
+            }
+        }
+        None
+    }
+
+    fn collect_subsurface_layers(&self, root_id: u64) -> Vec<(u64, i32, i32)> {
+        let mut layers = Vec::new();
+        let mut stack: Vec<(u64, i32, i32, usize)> = vec![(root_id, 0, 0, 0)];
+        while let Some((node_id, ox, oy, depth)) = stack.pop() {
+            if depth >= 16 {
+                continue;
+            }
+            let Some(node) = self.windows.get(&node_id) else {
+                continue;
+            };
+            if node_id != root_id {
+                layers.push((node_id, ox, oy));
+            }
+            // Push in reverse so first child is popped and painted first (bottom-to-top).
+            for &cid in node.subsurfaces.iter().rev() {
+                if cid == node_id || layers.iter().any(|&(id, _, _)| id == cid) {
+                    continue;
+                }
+                if let Some(child) = self.windows.get(&cid) {
+                    stack.push((
+                        cid,
+                        ox.saturating_add(child.sub_x),
+                        oy.saturating_add(child.sub_y),
+                        depth + 1,
+                    ));
+                }
+            }
+        }
+        layers
+    }
+
+    fn composite_and_present_window(&mut self, root_id: u64) {
+        let Some((bw, bh, scale, has_base)) = self.windows.get(&root_id).map(|w| {
+            let w_px = if w.base_w > 0 { w.base_w } else { w.width };
+            let h_px = if w.base_h > 0 { w.base_h } else { w.height };
+            let ok = w.base_w == w_px
+                && w.base_h == h_px
+                && !w.base_rgba.is_empty()
+                && w.base_rgba.len() >= (w_px as usize) * (h_px as usize) * 4;
+            (w_px, h_px, w.buffer_scale.max(1), ok)
+        }) else {
+            return;
+        };
+        if bw == 0 || bh == 0 {
+            return;
+        }
+        let needed = (bw as usize) * (bh as usize) * 4;
+        let mut canvas = if has_base {
+            let root = self.windows.get(&root_id).unwrap();
+            root.base_rgba[..needed].to_vec()
+        } else {
+            vec![0u8; needed]
+        };
+
+        let layers = self.collect_subsurface_layers(root_id);
+        for (cid, ox, oy) in layers {
+            let Some(child) = self.windows.get(&cid) else {
+                continue;
+            };
+            if child.base_w == 0 || child.base_h == 0 || child.base_rgba.is_empty() {
+                continue;
+            }
+            composite_rgba_over(
+                &mut canvas,
+                bw,
+                bh,
+                &child.base_rgba,
+                child.base_w,
+                child.base_h,
+                ox.saturating_mul(scale),
+                oy.saturating_mul(scale),
+            );
+        }
+
+        if let Some(root) = self.windows.get_mut(&root_id) {
+            let stride = (bw as usize) * 4;
+            if root.present_ready {
+                root.present_rgba_to_shm(&canvas, stride, bw, bh);
+            } else {
+                root.staging_rgba = canvas;
+                root.staging_w = bw;
+                root.staging_h = bh;
+                root.staging_stride = stride;
+                root.has_staged_frame = true;
+            }
+        }
+    }
+
     fn cleanup_window(&mut self, win_id: u64) {
         self.tap_timers.retain(|t| t.win_id != win_id);
+        let parent_id = self.detach_subsurface(win_id);
+        let children: Vec<u64> = self
+            .windows
+            .get(&win_id)
+            .map(|w| w.subsurfaces.clone())
+            .unwrap_or_default();
+        for cid in children {
+            if let Some(cwin) = self.windows.get_mut(&cid) {
+                if cwin.parent_win_id == Some(win_id) {
+                    cwin.parent_win_id = None;
+                }
+            }
+        }
         self.send_window_destroy(win_id);
         if self.focused_win == Some(win_id) {
             self.focused_win = None;
@@ -958,6 +1156,17 @@ impl CompState {
         self.window_order.retain(|&id| id != win_id);
         if let Some(mut win) = self.windows.remove(&win_id) {
             win.close_present();
+        }
+        if let Some(pid) = parent_id {
+            if let Some(root_id) = self
+                .windows
+                .get(&pid)
+                .filter(|w| w.created && w.parent_win_id.is_none())
+                .map(|_| pid)
+                .or_else(|| self.find_root_created_ancestor(pid))
+            {
+                self.composite_and_present_window(root_id);
+            }
         }
     }
 
@@ -1918,27 +2127,128 @@ impl Dispatch<wl_subcompositor::WlSubcompositor, ()> for CompState {
         _dh: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
-        if let wl_subcompositor::Request::GetSubsurface { id, surface, .. } = request {
-            if let Some(win_id) = surface.data::<u64>().copied() {
-                if let Some(win) = state.windows.get_mut(&win_id) {
-                    win.is_subsurface = true;
+        if let wl_subcompositor::Request::GetSubsurface {
+            id,
+            surface,
+            parent,
+        } = request
+        {
+            let child_id = surface.data::<u64>().copied();
+            let parent_id = parent.data::<u64>().copied();
+            if let (Some(cid), Some(pid)) = (child_id, parent_id) {
+                if cid != pid {
+                    if let Some(win) = state.windows.get_mut(&cid) {
+                        win.is_subsurface = true;
+                        win.parent_win_id = Some(pid);
+                    }
+                    if let Some(pwin) = state.windows.get_mut(&pid) {
+                        if !pwin.subsurfaces.contains(&cid) {
+                            pwin.subsurfaces.push(cid);
+                        }
+                    }
                 }
             }
-            data_init.init(id, ());
+            data_init.init(id, child_id.unwrap_or(0));
         }
     }
 }
 
-impl Dispatch<wl_subsurface::WlSubsurface, ()> for CompState {
+impl Dispatch<wl_subsurface::WlSubsurface, u64> for CompState {
     fn request(
-        _state: &mut Self,
+        state: &mut Self,
         _client: &Client,
         _resource: &wl_subsurface::WlSubsurface,
-        _request: wl_subsurface::Request,
-        _data: &(),
+        request: wl_subsurface::Request,
+        &child_id: &u64,
         _dh: &DisplayHandle,
         _data_init: &mut DataInit<'_, Self>,
     ) {
+        match request {
+            wl_subsurface::Request::SetPosition { x, y } => {
+                let mut changed = false;
+                if let Some(win) = state.windows.get_mut(&child_id) {
+                    if win.sub_x != x || win.sub_y != y {
+                        win.sub_x = x;
+                        win.sub_y = y;
+                        changed = !win.base_rgba.is_empty();
+                    }
+                }
+                if changed {
+                    if let Some(root_id) = state.find_root_created_ancestor(child_id) {
+                        state.composite_and_present_window(root_id);
+                    }
+                }
+            }
+            wl_subsurface::Request::PlaceAbove { sibling } => {
+                let Some(sib_id) = sibling.data::<u64>().copied() else {
+                    return;
+                };
+                let Some(pid) = state.windows.get(&child_id).and_then(|w| w.parent_win_id) else {
+                    return;
+                };
+                if let Some(pwin) = state.windows.get_mut(&pid) {
+                    pwin.subsurfaces.retain(|&id| id != child_id);
+                    if sib_id == pid {
+                        pwin.subsurfaces.insert(0, child_id);
+                    } else if let Some(pos) = pwin.subsurfaces.iter().position(|&id| id == sib_id) {
+                        pwin.subsurfaces.insert(pos + 1, child_id);
+                    } else {
+                        pwin.subsurfaces.push(child_id);
+                    }
+                }
+            }
+            wl_subsurface::Request::PlaceBelow { sibling } => {
+                let Some(sib_id) = sibling.data::<u64>().copied() else {
+                    return;
+                };
+                let Some(pid) = state.windows.get(&child_id).and_then(|w| w.parent_win_id) else {
+                    return;
+                };
+                if let Some(pwin) = state.windows.get_mut(&pid) {
+                    pwin.subsurfaces.retain(|&id| id != child_id);
+                    if sib_id == pid {
+                        pwin.subsurfaces.insert(0, child_id);
+                    } else if let Some(pos) = pwin.subsurfaces.iter().position(|&id| id == sib_id) {
+                        pwin.subsurfaces.insert(pos, child_id);
+                    } else {
+                        pwin.subsurfaces.insert(0, child_id);
+                    }
+                }
+            }
+            wl_subsurface::Request::Destroy => {
+                if let Some(pid) = state.detach_subsurface(child_id) {
+                    let root = state
+                        .windows
+                        .get(&pid)
+                        .filter(|w| w.created && w.parent_win_id.is_none())
+                        .map(|_| pid)
+                        .or_else(|| state.find_root_created_ancestor(pid));
+                    if let Some(root_id) = root {
+                        state.composite_and_present_window(root_id);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn destroyed(
+        state: &mut Self,
+        _client: ClientId,
+        _resource: &wl_subsurface::WlSubsurface,
+        &child_id: &u64,
+    ) {
+        if let Some(pid) = state.detach_subsurface(child_id) {
+            let root = state
+                .windows
+                .get(&pid)
+                .filter(|w| w.created && w.parent_win_id.is_none())
+                .map(|_| pid)
+                .or_else(|| state.find_root_created_ancestor(pid));
+            if let Some(root_id) = root {
+                state.composite_and_present_window(root_id);
+            }
+        }
     }
 }
 
@@ -2030,6 +2340,84 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                     return;
                 }
 
+                let is_sub = state
+                    .windows
+                    .get(&win_id)
+                    .is_some_and(|win| win.is_subsurface);
+                if is_sub {
+                    let Some(buffer) = pending_buf.unwrap() else {
+                        if let Some(win) = state.windows.get_mut(&win_id) {
+                            win.base_rgba.clear();
+                            win.base_w = 0;
+                            win.base_h = 0;
+                            win.fire_active_callbacks(now_ms);
+                        }
+                        if let Some(root_id) = state.find_root_created_ancestor(win_id) {
+                            state.composite_and_present_window(root_id);
+                        }
+                        return;
+                    };
+                    let Some(shm_data) = buffer.data::<Arc<ShmBufferData>>().cloned() else {
+                        buffer.release();
+                        if let Some(win) = state.windows.get_mut(&win_id) {
+                            win.fire_active_callbacks(now_ms);
+                        }
+                        return;
+                    };
+                    let (sw, sh) = (shm_data.width, shm_data.height);
+                    let updated = if let Some(win) = state.windows.get_mut(&win_id) {
+                        let pool_guard = shm_data.pool.lock().unwrap();
+                        let min_end = shm_data
+                            .offset
+                            .saturating_add(
+                                shm_data
+                                    .stride
+                                    .saturating_mul(sh.saturating_sub(1) as usize),
+                            )
+                            .saturating_add((sw as usize) * 4);
+                        let ok = sw > 0 && sh > 0 && min_end <= pool_guard.len;
+                        if ok {
+                            let src_slice = unsafe {
+                                std::slice::from_raw_parts(
+                                    pool_guard.map.add(shm_data.offset),
+                                    pool_guard.len - shm_data.offset,
+                                )
+                            };
+                            let dst_stride = (sw as usize) * 4;
+                            let needed = dst_stride * (sh as usize);
+                            if win.base_rgba.len() != needed {
+                                win.base_rgba.resize(needed, 0);
+                            }
+                            convert_bgra_to_rgba(
+                                src_slice,
+                                shm_data.stride,
+                                &mut win.base_rgba[..needed],
+                                dst_stride,
+                                sw as usize,
+                                sh as usize,
+                                shm_data.force_opaque,
+                            );
+                            win.base_w = sw;
+                            win.base_h = sh;
+                            win.width = sw;
+                            win.height = sh;
+                        }
+                        drop(pool_guard);
+                        buffer.release();
+                        win.fire_active_callbacks(now_ms);
+                        ok
+                    } else {
+                        buffer.release();
+                        false
+                    };
+                    if updated {
+                        if let Some(root_id) = state.find_root_created_ancestor(win_id) {
+                            state.composite_and_present_window(root_id);
+                        }
+                    }
+                    return;
+                }
+
                 let Some(buffer) = pending_buf.unwrap() else {
                     let unmap_xw = state.windows.get(&win_id).is_some_and(|win| {
                         win.is_xwayland_surface && win.xdg_toplevel.is_none() && win.created
@@ -2103,7 +2491,9 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
 
                 let mut should_set_focus = false;
                 let mut resize_req: Option<(u64, u32, u32)> = None;
+                let mut need_composite = false;
                 if let Some(win) = state.windows.get_mut(&win_id) {
+                    let has_subsurfaces = !win.subsurfaces.is_empty();
                     let pool_guard = shm_data.pool.lock().unwrap();
                     let src_off = shm_data
                         .offset
@@ -2125,7 +2515,35 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                                 || eff_h != win.height
                                 || (win.present_ready
                                     && (eff_w != win.meta.width || eff_h != win.meta.height)));
-                        if need_resize {
+                        if has_subsurfaces {
+                            let dst_stride = (eff_w as usize) * 4;
+                            let needed = dst_stride * (eff_h as usize);
+                            if win.base_rgba.len() != needed {
+                                win.base_rgba.resize(needed, 0);
+                            }
+                            convert_bgra_to_rgba(
+                                src_slice,
+                                shm_data.stride,
+                                &mut win.base_rgba[..needed],
+                                dst_stride,
+                                eff_w as usize,
+                                eff_h as usize,
+                                shm_data.force_opaque,
+                            );
+                            win.base_w = eff_w;
+                            win.base_h = eff_h;
+                            if need_resize {
+                                win.width = eff_w;
+                                win.height = eff_h;
+                                win.resize_retries = 0;
+                                let token = win.token;
+                                win.close_present();
+                                resize_req = Some((token, eff_w, eff_h));
+                            }
+                            need_composite = true;
+                            buffer.release();
+                            win.fire_active_callbacks(now_ms);
+                        } else if need_resize {
                             win.width = eff_w;
                             win.height = eff_h;
                             win.resize_retries = 0;
@@ -2237,6 +2655,10 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                     drop(pool_guard);
                     win.width = eff_w;
                     win.height = eff_h;
+                }
+
+                if need_composite {
+                    state.composite_and_present_window(win_id);
                 }
 
                 if let Some((token, rw, rh)) = resize_req {
@@ -3146,5 +3568,46 @@ mod tests {
         assert!(!is_surface_presentable(
             false, false, false, false, false, 640, 480
         ));
+    }
+
+    #[test]
+    fn composite_rgba_over_blends_clips_and_handles_empty() {
+        // 4x4 opaque black background
+        let mut dst = vec![0u8; 4 * 4 * 4];
+        for px in dst.as_chunks_mut::<4>().0 {
+            px.copy_from_slice(&[10, 20, 30, 255]);
+        }
+        // 2x2 opaque red source at (1, 1)
+        let mut src = vec![0u8; 2 * 2 * 4];
+        for px in src.as_chunks_mut::<4>().0 {
+            px.copy_from_slice(&[200, 0, 0, 255]);
+        }
+        composite_rgba_over(&mut dst, 4, 4, &src, 2, 2, 1, 1);
+        assert_eq!(&dst[0..4], &[10, 20, 30, 255]);
+        let idx = (4 + 1) * 4;
+        assert_eq!(&dst[idx..idx + 4], &[200, 0, 0, 255]);
+        let idx2 = (2 * 4 + 2) * 4;
+        assert_eq!(&dst[idx2..idx2 + 4], &[200, 0, 0, 255]);
+
+        // Transparent source pixel leaves destination intact
+        let trans = [0u8, 255, 0, 0];
+        composite_rgba_over(&mut dst, 4, 4, &trans, 1, 1, 0, 0);
+        assert_eq!(&dst[0..4], &[10, 20, 30, 255]);
+
+        // Half-alpha premultiplied blend at (0, 0)
+        let semi = [100u8, 0, 0, 128];
+        composite_rgba_over(&mut dst, 4, 4, &semi, 1, 1, 0, 0);
+        assert_eq!(dst[0], 105); // 100 + (10 * 127 + 127) / 255 = 105
+        assert_eq!(dst[1], 10); // 0 + (20 * 127 + 127) / 255 = 10
+        assert_eq!(dst[3], 255);
+
+        // Clipping negative and overflowing offsets does not panic
+        composite_rgba_over(&mut dst, 4, 4, &src, 2, 2, -1, -1);
+        assert_eq!(&dst[0..4], &[200, 0, 0, 255]);
+        composite_rgba_over(&mut dst, 4, 4, &src, 2, 2, 3, 3);
+        let br = (3 * 4 + 3) * 4;
+        assert_eq!(&dst[br..br + 4], &[200, 0, 0, 255]);
+        composite_rgba_over(&mut dst, 4, 4, &src, 2, 2, 10, 10);
+        composite_rgba_over(&mut dst, 4, 4, &[], 0, 0, 0, 0);
     }
 }
