@@ -320,6 +320,12 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for CompState {
         _dh: &DisplayHandle,
         _data_init: &mut DataInit<'_, Self>,
     ) {
+        if let wl_data_device::Request::StartDrag { source, .. } = request {
+            if let Some(src) = source {
+                src.cancelled();
+            }
+            return;
+        }
         if let wl_data_device::Request::SetSelection { source, serial } = request {
             let prev = state.clipboard.active_source.take();
             if let Some(prev_src) = prev {

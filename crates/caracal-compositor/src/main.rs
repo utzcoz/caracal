@@ -1,6 +1,7 @@
 mod clipboard;
 mod ime;
 mod keymap;
+mod protocols;
 mod quirks;
 mod xwayland;
 
@@ -37,12 +38,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use xwayland::{XwaylandManager, XwmEvent};
 
+use protocols::{
+    compute_popup_rect, create_extension_globals, BoundRelativePointer, PositionerState,
+    PrimarySelectionState,
+};
+use wayland_protocols::wp::fractional_scale::v1::server::wp_fractional_scale_v1;
 use wayland_protocols::wp::linux_dmabuf::zv1::server::{
     zwp_linux_buffer_params_v1, zwp_linux_dmabuf_v1,
 };
 use wayland_protocols::wp::text_input::zv3::server::zwp_text_input_manager_v3;
 use wayland_protocols::xdg::shell::server::{
-    xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
+    xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
 };
 use wayland_server::backend::{ClientData, ClientId, DisconnectReason, ObjectId};
 use wayland_server::protocol::{
@@ -866,9 +872,18 @@ struct WindowState {
     surface: wl_surface::WlSurface,
     xdg_surface: Option<xdg_surface::XdgSurface>,
     xdg_toplevel: Option<xdg_toplevel::XdgToplevel>,
+    xdg_popup: Option<xdg_popup::XdgPopup>,
     is_xwayland_surface: bool,
     is_subsurface: bool,
+    is_popup: bool,
+    popup_grab: bool,
     is_cursor: bool,
+    toplevel_parent: Option<u64>,
+    app_id: String,
+    is_maximized: bool,
+    is_fullscreen: bool,
+    viewport_dst: Option<(u32, u32)>,
+    fractional_scales: Vec<wp_fractional_scale_v1::WpFractionalScaleV1>,
 
     // Subsurface tree & retained base RGBA buffer for compositing.
     parent_win_id: Option<u64>,
@@ -940,9 +955,18 @@ impl WindowState {
             surface,
             xdg_surface: None,
             xdg_toplevel: None,
+            xdg_popup: None,
             is_xwayland_surface: false,
             is_subsurface: false,
+            is_popup: false,
+            popup_grab: false,
             is_cursor: false,
+            toplevel_parent: None,
+            app_id: String::new(),
+            is_maximized: false,
+            is_fullscreen: false,
+            viewport_dst: None,
+            fractional_scales: Vec::new(),
             parent_win_id: None,
             subsurfaces: Vec::new(),
             sub_x: 0,
@@ -1419,9 +1443,11 @@ fn is_surface_presentable(
             && eff_h >= 32)
 }
 
-fn encode_toplevel_states(w: i32, h: i32) -> Vec<u8> {
-    let mut out = Vec::with_capacity(8);
-    if w > 0 && h > 0 {
+fn encode_toplevel_states(w: i32, h: i32, is_maximized: bool, is_fullscreen: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(12);
+    if is_fullscreen {
+        out.extend_from_slice(&(xdg_toplevel::State::Fullscreen as u32).to_le_bytes());
+    } else if is_maximized || (w > 0 && h > 0) {
         out.extend_from_slice(&(xdg_toplevel::State::Maximized as u32).to_le_bytes());
     }
     out.extend_from_slice(&(xdg_toplevel::State::Activated as u32).to_le_bytes());
@@ -1530,6 +1556,9 @@ pub struct CompState {
     tap_timers: Vec<TapTimer>,
 
     clipboard: ClipboardState,
+    primary_selection: PrimarySelectionState,
+    relative_pointers: Vec<BoundRelativePointer>,
+    active_popup_grabs: Vec<u64>,
     ime: ImeState,
     xwayland: XwaylandManager,
 
@@ -1537,6 +1566,7 @@ pub struct CompState {
     input_ready_sent_for_focus: bool,
     kb_mods: KeyboardModState,
     ptr_entered: bool,
+    ptr_target_win: Option<u64>,
     ptr_x: i32,
     ptr_y: i32,
 
@@ -1949,6 +1979,11 @@ impl CompState {
 
     fn cleanup_window(&mut self, win_id: u64) {
         self.tap_timers.retain(|t| t.win_id != win_id);
+        self.active_popup_grabs.retain(|&id| id != win_id);
+        if self.ptr_target_win == Some(win_id) {
+            self.ptr_target_win = None;
+            self.ptr_entered = false;
+        }
         let parent_id = self.detach_subsurface(win_id);
         let children: Vec<u64> = self
             .windows
@@ -1984,6 +2019,52 @@ impl CompState {
         }
     }
 
+    fn hit_test_surface(&self, root_id: u64, x: i32, y: i32) -> (u64, i32, i32) {
+        let layers = self.collect_subsurface_layers(root_id);
+        for (cid, ox, oy) in layers.into_iter().rev() {
+            let Some(child) = self.windows.get(&cid) else {
+                continue;
+            };
+            if !child.is_popup {
+                continue;
+            }
+            let cw = child.width.max(child.base_w) as i32;
+            let ch = child.height.max(child.base_h) as i32;
+            if cw > 0
+                && ch > 0
+                && x >= ox
+                && x < ox.saturating_add(cw)
+                && y >= oy
+                && y < oy.saturating_add(ch)
+            {
+                return (cid, x - ox, y - oy);
+            }
+        }
+        (root_id, x, y)
+    }
+
+    fn dismiss_popups(&mut self) {
+        let grabs = std::mem::take(&mut self.active_popup_grabs);
+        let mut dirty_roots = Vec::new();
+        for pid in grabs {
+            if let Some(root_id) = self.find_root_created_ancestor(pid) {
+                if !dirty_roots.contains(&root_id) {
+                    dirty_roots.push(root_id);
+                }
+            }
+            if let Some(win) = self.windows.get_mut(&pid) {
+                win.popup_grab = false;
+                if let Some(popup) = win.xdg_popup.as_ref() {
+                    popup.popup_done();
+                }
+            }
+            self.detach_subsurface(pid);
+        }
+        for root_id in dirty_roots {
+            self.composite_and_present_window(root_id);
+        }
+    }
+
     fn send_toplevel_configure(&mut self, win_id: u64, w: i32, h: i32) {
         let serial = self.next_serial();
         let Some(win) = self.windows.get_mut(&win_id) else {
@@ -1992,7 +2073,11 @@ impl CompState {
         let (Some(tl), Some(xs)) = (win.xdg_toplevel.as_ref(), win.xdg_surface.as_ref()) else {
             return;
         };
-        tl.configure(w, h, encode_toplevel_states(w, h));
+        tl.configure(
+            w,
+            h,
+            encode_toplevel_states(w, h, win.is_maximized, win.is_fullscreen),
+        );
         xs.configure(serial);
         win.initial_configure_sent = true;
     }
@@ -2076,6 +2161,17 @@ impl CompState {
                     for dev in &self.clipboard.devices {
                         if dev.client_id == cid {
                             ClipboardState::send_selection_to_device(&self.dh, &dev.resource, sel);
+                        }
+                    }
+                }
+                if let Some(psel) = self.primary_selection.current_selection.as_ref() {
+                    for dev in &self.primary_selection.devices {
+                        if dev.client_id == cid {
+                            PrimarySelectionState::send_selection_to_device(
+                                &self.dh,
+                                &dev.resource,
+                                psel,
+                            );
                         }
                     }
                 }
@@ -2640,6 +2736,69 @@ impl CompState {
         }
     }
 
+    fn handle_primary_selection_read_readable(&mut self, fd: RawFd) {
+        let Some(pos) = self
+            .primary_selection
+            .pending_reads
+            .iter()
+            .position(|r| r.fd == fd)
+        else {
+            return;
+        };
+        let mut finalize = false;
+        let max_data = CTRL_MAX_CLIP_BYTES as usize;
+        {
+            let entry = &mut self.primary_selection.pending_reads[pos];
+            let mut tmp = [0u8; 4096];
+            loop {
+                if entry.buf.len() >= max_data {
+                    finalize = true;
+                    break;
+                }
+                let room = max_data - entry.buf.len();
+                let n = unsafe { libc::read(fd, tmp.as_mut_ptr().cast(), room.min(tmp.len())) };
+                if n == 0 {
+                    finalize = true;
+                    break;
+                }
+                if n < 0 {
+                    let e = last_errno();
+                    if e == libc::EINTR {
+                        continue;
+                    }
+                    if e == libc::EAGAIN || e == libc::EWOULDBLOCK {
+                        break;
+                    }
+                    finalize = true;
+                    break;
+                }
+                entry.buf.extend_from_slice(&tmp[..n as usize]);
+            }
+        }
+        if finalize {
+            let mut entry = self.primary_selection.pending_reads.swap_remove(pos);
+            let sel = clipboard::ClipboardSelection {
+                mime: std::mem::take(&mut entry.mime),
+                data: std::mem::take(&mut entry.buf),
+            };
+            if let Some(fcid) = self
+                .focused_win
+                .and_then(|wid| self.windows.get(&wid).map(|w| w.client_id.clone()))
+            {
+                for dev in &self.primary_selection.devices {
+                    if dev.client_id == fcid {
+                        PrimarySelectionState::send_selection_to_device(
+                            &self.dh,
+                            &dev.resource,
+                            &sel,
+                        );
+                    }
+                }
+            }
+            self.primary_selection.current_selection = Some(sel);
+        }
+    }
+
     fn handle_clipboard_read_readable(&mut self, fd: RawFd) {
         let Some(pos) = self.clipboard.pending_reads.iter().position(|r| r.fd == fd) else {
             return;
@@ -2746,6 +2905,16 @@ impl CompState {
         match msg_type {
             CTRL_WINDOW_RESIZE => {
                 if let Some(r) = from_bytes_copy::<CtrlWindowResize>(payload) {
+                    if r.scale_fixed16 > 0 {
+                        let scale_120 = protocols::fractional_scale_120(r.scale_fixed16);
+                        if let Some(win_id) = self.find_win_id_by_token(r.window_token) {
+                            if let Some(win) = self.windows.get(&win_id) {
+                                for fs in &win.fractional_scales {
+                                    fs.preferred_scale(scale_120);
+                                }
+                            }
+                        }
+                    }
                     if let Some(win_id) = self.find_win_id_by_token(r.window_token) {
                         let xw_surface_id = self
                             .windows
@@ -2775,6 +2944,7 @@ impl CompState {
                             for out in &self.outputs {
                                 send_output_metrics(out, &self.display_metrics, false);
                             }
+                            self.broadcast_preferred_scale(m.scale_fixed16);
                         }
                     }
                 }
@@ -2918,56 +3088,83 @@ impl CompState {
             INPUT_PTR_MOTION => {
                 let px = msg.value_x + geom_off.0;
                 let py = msg.value_y + geom_off.1;
+                let dx = (px - self.ptr_x) as f64;
+                let dy = (py - self.ptr_y) as f64;
                 self.ptr_x = px;
                 self.ptr_y = py;
-                if !self.ptr_entered {
-                    let enter_serial = self.next_serial();
+                let (target_id, local_x, local_y) = self.hit_test_surface(win_id, px, py);
+                let target_surf = self
+                    .windows
+                    .get(&target_id)
+                    .map(|w| w.surface.clone())
+                    .unwrap_or_else(|| surf.clone());
+                if !self.ptr_entered || self.ptr_target_win != Some(target_id) {
+                    let serial = self.next_serial();
+                    if self.ptr_entered {
+                        if let Some(prev_id) = self.ptr_target_win {
+                            if let Some(prev_surf) =
+                                self.windows.get(&prev_id).map(|w| w.surface.clone())
+                            {
+                                for ptr in &self.pointers {
+                                    if ptr.client_id == cid {
+                                        ptr.resource.leave(serial, &prev_surf);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     for ptr in &self.pointers {
                         if ptr.client_id == cid {
-                            ptr.resource
-                                .enter(enter_serial, &surf, px as f64, py as f64);
+                            ptr.resource.enter(
+                                serial,
+                                &target_surf,
+                                local_x as f64,
+                                local_y as f64,
+                            );
                             self.ptr_entered = true;
                         }
                     }
+                    self.ptr_target_win = Some(target_id);
                 }
                 for ptr in &self.pointers {
                     if ptr.client_id == cid {
-                        ptr.resource.motion(tms, px as f64, py as f64);
+                        ptr.resource.motion(tms, local_x as f64, local_y as f64);
                         if ptr.resource.version() >= 5 {
                             ptr.resource.frame();
                         }
                     }
                 }
+                if dx != 0.0 || dy != 0.0 {
+                    self.send_relative_motion(&cid, tms, dx, dy);
+                }
             }
             INPUT_PTR_LEAVE => {
                 if self.ptr_entered {
                     let serial = self.next_serial();
+                    let leave_surf = self
+                        .ptr_target_win
+                        .and_then(|id| self.windows.get(&id).map(|w| w.surface.clone()))
+                        .unwrap_or_else(|| surf.clone());
                     for ptr in &self.pointers {
                         if ptr.client_id == cid {
-                            ptr.resource.leave(serial, &surf);
+                            ptr.resource.leave(serial, &leave_surf);
                             if ptr.resource.version() >= 5 {
                                 ptr.resource.frame();
                             }
                         }
                     }
                     self.ptr_entered = false;
+                    self.ptr_target_win = None;
                 }
             }
             INPUT_PTR_BUTTON => {
-                if !self.ptr_entered {
-                    let enter_serial = self.next_serial();
-                    for ptr in &self.pointers {
-                        if ptr.client_id == cid {
-                            ptr.resource.enter(
-                                enter_serial,
-                                &surf,
-                                self.ptr_x as f64,
-                                self.ptr_y as f64,
-                            );
-                            self.ptr_entered = true;
-                        }
-                    }
-                }
+                let (target_id, local_x, local_y) =
+                    self.hit_test_surface(win_id, self.ptr_x, self.ptr_y);
+                let target_surf = self
+                    .windows
+                    .get(&target_id)
+                    .map(|w| w.surface.clone())
+                    .unwrap_or_else(|| surf.clone());
                 let is_tap = (msg.code & INPUT_BTN_TAP) != 0;
                 let btn = msg.code & !INPUT_BTN_TAP;
                 let state = if msg.value_x != 0 {
@@ -2975,11 +3172,32 @@ impl CompState {
                 } else {
                     wl_pointer::ButtonState::Released
                 };
-                self.send_ptr_button_to_focus(win_id, tms, btn, state);
+                if state == wl_pointer::ButtonState::Pressed
+                    && !self.active_popup_grabs.is_empty()
+                    && !self.active_popup_grabs.contains(&target_id)
+                {
+                    self.dismiss_popups();
+                }
+                if !self.ptr_entered || self.ptr_target_win != Some(target_id) {
+                    let enter_serial = self.next_serial();
+                    for ptr in &self.pointers {
+                        if ptr.client_id == cid {
+                            ptr.resource.enter(
+                                enter_serial,
+                                &target_surf,
+                                local_x as f64,
+                                local_y as f64,
+                            );
+                            self.ptr_entered = true;
+                        }
+                    }
+                    self.ptr_target_win = Some(target_id);
+                }
+                self.send_ptr_button_to_focus(target_id, tms, btn, state);
                 if is_tap && state == wl_pointer::ButtonState::Pressed {
                     self.tap_timers.push(TapTimer {
                         deadline: Instant::now() + Duration::from_millis(TAP_RELEASE_MS),
-                        win_id,
+                        win_id: target_id,
                         button: btn,
                     });
                 }
@@ -3388,7 +3606,7 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                 let is_sub = state
                     .windows
                     .get(&win_id)
-                    .is_some_and(|win| win.is_subsurface);
+                    .is_some_and(|win| win.is_subsurface || win.is_popup);
                 if is_sub {
                     let Some(buffer) = pending_buf.unwrap() else {
                         if let Some(win) = state.windows.get_mut(&win_id) {
@@ -4327,7 +4545,7 @@ impl Dispatch<xdg_wm_base::XdgWmBase, ()> for CompState {
     ) {
         match request {
             xdg_wm_base::Request::CreatePositioner { id } => {
-                data_init.init(id, ());
+                data_init.init(id, Mutex::new(PositionerState::default()));
             }
             xdg_wm_base::Request::GetXdgSurface { id, surface } => {
                 let win_id = surface.data::<u64>().copied().unwrap_or(0);
@@ -4341,16 +4559,54 @@ impl Dispatch<xdg_wm_base::XdgWmBase, ()> for CompState {
     }
 }
 
-impl Dispatch<xdg_positioner::XdgPositioner, ()> for CompState {
+impl Dispatch<xdg_positioner::XdgPositioner, Mutex<PositionerState>> for CompState {
     fn request(
         _state: &mut Self,
         _client: &Client,
         _resource: &xdg_positioner::XdgPositioner,
-        _request: xdg_positioner::Request,
-        _data: &(),
+        request: xdg_positioner::Request,
+        data: &Mutex<PositionerState>,
         _dh: &DisplayHandle,
         _data_init: &mut DataInit<'_, Self>,
     ) {
+        let mut p = data.lock().unwrap();
+        match request {
+            xdg_positioner::Request::SetSize { width, height } => {
+                p.width = width;
+                p.height = height;
+            }
+            xdg_positioner::Request::SetAnchorRect {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                p.anchor_x = x;
+                p.anchor_y = y;
+                p.anchor_w = width;
+                p.anchor_h = height;
+            }
+            xdg_positioner::Request::SetAnchor {
+                anchor: WEnum::Value(a),
+            } => {
+                p.anchor = a as u32;
+            }
+            xdg_positioner::Request::SetGravity {
+                gravity: WEnum::Value(g),
+            } => {
+                p.gravity = g as u32;
+            }
+            xdg_positioner::Request::SetConstraintAdjustment {
+                constraint_adjustment: WEnum::Value(c),
+            } => {
+                p.constraint_adj = c.bits();
+            }
+            xdg_positioner::Request::SetOffset { x, y } => {
+                p.offset_x = x;
+                p.offset_y = y;
+            }
+            _ => {}
+        }
     }
 }
 
@@ -4376,6 +4632,61 @@ impl Dispatch<xdg_surface::XdgSurface, u64> for CompState {
                             surf.enter(out);
                         }
                     }
+                }
+            }
+            xdg_surface::Request::GetPopup {
+                id,
+                parent,
+                positioner,
+            } => {
+                let popup = data_init.init(id, win_id);
+                let pos = positioner
+                    .data::<Mutex<PositionerState>>()
+                    .map(|m| *m.lock().unwrap())
+                    .unwrap_or_default();
+                let parent_id = parent
+                    .and_then(|p| p.data::<u64>().copied())
+                    .or(state.focused_win);
+                let (pw_parent, ph_parent) = parent_id
+                    .and_then(|pid| state.windows.get(&pid))
+                    .map(|w| (w.width as i32, w.height as i32))
+                    .unwrap_or((
+                        state.display_metrics.width as i32,
+                        state.display_metrics.height as i32,
+                    ));
+                let (px, py, pw, ph) = compute_popup_rect(&pos, pw_parent, ph_parent);
+                let serial = state.next_serial();
+                if let Some(pid) = parent_id {
+                    if pid != win_id {
+                        if let Some(win) = state.windows.get_mut(&win_id) {
+                            win.xdg_popup = Some(popup.clone());
+                            win.is_popup = true;
+                            win.parent_win_id = Some(pid);
+                            win.sub_x = px;
+                            win.sub_y = py;
+                            win.width = pw as u32;
+                            win.height = ph as u32;
+                        }
+                        if let Some(pwin) = state.windows.get_mut(&pid) {
+                            if !pwin.subsurfaces.contains(&win_id) {
+                                pwin.subsurfaces.push(win_id);
+                            }
+                        }
+                    }
+                } else if let Some(win) = state.windows.get_mut(&win_id) {
+                    win.xdg_popup = Some(popup.clone());
+                    win.is_popup = true;
+                }
+                popup.configure(px, py, pw, ph);
+                if let Some(xs) = state
+                    .windows
+                    .get(&win_id)
+                    .and_then(|w| w.xdg_surface.as_ref())
+                {
+                    xs.configure(serial);
+                }
+                if let Some(win) = state.windows.get_mut(&win_id) {
+                    win.initial_configure_sent = true;
                 }
             }
             xdg_surface::Request::SetWindowGeometry {
@@ -4404,6 +4715,88 @@ impl Dispatch<xdg_surface::XdgSurface, u64> for CompState {
     }
 }
 
+impl Dispatch<xdg_popup::XdgPopup, u64> for CompState {
+    fn request(
+        state: &mut Self,
+        _client: &Client,
+        resource: &xdg_popup::XdgPopup,
+        request: xdg_popup::Request,
+        &win_id: &u64,
+        _dh: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            xdg_popup::Request::Grab { .. } => {
+                if let Some(win) = state.windows.get_mut(&win_id) {
+                    win.popup_grab = true;
+                }
+                if !state.active_popup_grabs.contains(&win_id) {
+                    state.active_popup_grabs.push(win_id);
+                }
+            }
+            xdg_popup::Request::Reposition { positioner, token } => {
+                let pos = positioner
+                    .data::<Mutex<PositionerState>>()
+                    .map(|m| *m.lock().unwrap())
+                    .unwrap_or_default();
+                let parent_id = state.windows.get(&win_id).and_then(|w| w.parent_win_id);
+                let (pw_parent, ph_parent) = parent_id
+                    .and_then(|pid| state.windows.get(&pid))
+                    .map(|w| (w.width as i32, w.height as i32))
+                    .unwrap_or((
+                        state.display_metrics.width as i32,
+                        state.display_metrics.height as i32,
+                    ));
+                let (px, py, pw, ph) = compute_popup_rect(&pos, pw_parent, ph_parent);
+                let serial = state.next_serial();
+                if let Some(win) = state.windows.get_mut(&win_id) {
+                    win.sub_x = px;
+                    win.sub_y = py;
+                    win.width = pw as u32;
+                    win.height = ph as u32;
+                }
+                if resource.version() >= 3 {
+                    resource.repositioned(token);
+                }
+                resource.configure(px, py, pw, ph);
+                if let Some(xs) = state
+                    .windows
+                    .get(&win_id)
+                    .and_then(|w| w.xdg_surface.as_ref())
+                {
+                    xs.configure(serial);
+                }
+                if let Some(root_id) = state.find_root_created_ancestor(win_id) {
+                    state.composite_and_present_window(root_id);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn destroyed(
+        state: &mut Self,
+        _client: ClientId,
+        _resource: &xdg_popup::XdgPopup,
+        &win_id: &u64,
+    ) {
+        state.active_popup_grabs.retain(|&id| id != win_id);
+        let root_id = state.find_root_created_ancestor(win_id);
+        if let Some(win) = state.windows.get_mut(&win_id) {
+            win.xdg_popup = None;
+            win.is_popup = false;
+            win.popup_grab = false;
+            win.base_rgba.clear();
+            win.base_w = 0;
+            win.base_h = 0;
+        }
+        state.detach_subsurface(win_id);
+        if let Some(rid) = root_id {
+            state.composite_and_present_window(rid);
+        }
+    }
+}
+
 impl Dispatch<xdg_toplevel::XdgToplevel, u64> for CompState {
     fn request(
         state: &mut Self,
@@ -4414,11 +4807,72 @@ impl Dispatch<xdg_toplevel::XdgToplevel, u64> for CompState {
         _dh: &DisplayHandle,
         _data_init: &mut DataInit<'_, Self>,
     ) {
-        if let xdg_toplevel::Request::SetTitle { title } = request {
-            if let Some(win) = state.windows.get_mut(&win_id) {
-                win.title = title;
+        match request {
+            xdg_toplevel::Request::SetTitle { title } => {
+                if let Some(win) = state.windows.get_mut(&win_id) {
+                    win.title = title;
+                }
+                state.send_window_title(win_id);
             }
-            state.send_window_title(win_id);
+            xdg_toplevel::Request::SetAppId { app_id } => {
+                if let Some(win) = state.windows.get_mut(&win_id) {
+                    win.app_id = app_id;
+                }
+            }
+            xdg_toplevel::Request::SetParent { parent } => {
+                let pid = parent.and_then(|p| p.data::<u64>().copied());
+                if let Some(win) = state.windows.get_mut(&win_id) {
+                    win.toplevel_parent = pid;
+                }
+            }
+            xdg_toplevel::Request::SetMaximized => {
+                let (w, h) = state
+                    .windows
+                    .get_mut(&win_id)
+                    .map(|w| {
+                        w.is_maximized = true;
+                        (w.width as i32, w.height as i32)
+                    })
+                    .unwrap_or((0, 0));
+                state.send_toplevel_configure(win_id, w, h);
+            }
+            xdg_toplevel::Request::UnsetMaximized => {
+                let (w, h) = state
+                    .windows
+                    .get_mut(&win_id)
+                    .map(|w| {
+                        w.is_maximized = false;
+                        (w.width as i32, w.height as i32)
+                    })
+                    .unwrap_or((0, 0));
+                state.send_toplevel_configure(win_id, w, h);
+            }
+            xdg_toplevel::Request::SetFullscreen { .. } => {
+                let (w, h) = state
+                    .windows
+                    .get_mut(&win_id)
+                    .map(|w| {
+                        w.is_fullscreen = true;
+                        (
+                            state.display_metrics.width.max(w.width) as i32,
+                            state.display_metrics.height.max(w.height) as i32,
+                        )
+                    })
+                    .unwrap_or((0, 0));
+                state.send_toplevel_configure(win_id, w, h);
+            }
+            xdg_toplevel::Request::UnsetFullscreen => {
+                let (w, h) = state
+                    .windows
+                    .get_mut(&win_id)
+                    .map(|w| {
+                        w.is_fullscreen = false;
+                        (w.width as i32, w.height as i32)
+                    })
+                    .unwrap_or((0, 0));
+                state.send_toplevel_configure(win_id, w, h);
+            }
+            _ => {}
         }
     }
 
@@ -4724,6 +5178,7 @@ fn main() {
     dh.create_global::<CompState, wl_output::WlOutput, ()>(4, ());
     dh.create_global::<CompState, wl_data_device_manager::WlDataDeviceManager, ()>(3, ());
     dh.create_global::<CompState, zwp_text_input_manager_v3::ZwpTextInputManagerV3, ()>(1, ());
+    create_extension_globals(&mut dh);
 
     let listener = match ListeningSocket::bind(&wayland_display) {
         Ok(l) => l,
@@ -4786,12 +5241,16 @@ fn main() {
         touches: Vec::new(),
         tap_timers: Vec::new(),
         clipboard: ClipboardState::new(),
+        primary_selection: PrimarySelectionState::new(),
+        relative_pointers: Vec::new(),
+        active_popup_grabs: Vec::new(),
         ime: ImeState::new(),
         xwayland,
         focused_win: None,
         input_ready_sent_for_focus: false,
         kb_mods: KeyboardModState::new(),
         ptr_entered: false,
+        ptr_target_win: None,
         ptr_x: 0,
         ptr_y: 0,
         composite_canvas: Vec::new(),
@@ -4814,6 +5273,7 @@ fn main() {
         let _ = display.flush_clients();
         state.process_tap_timers();
         state.clipboard.reap_expired_reads();
+        state.primary_selection.reap_expired_reads();
 
         pfds.clear();
         present_poll_ids.clear();
@@ -4906,6 +5366,18 @@ fn main() {
         }
 
         for r in &state.clipboard.pending_reads {
+            if r.fd >= 0 {
+                let idx = pfds.len();
+                pfds.push(libc::pollfd {
+                    fd: r.fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
+                clip_poll_fds.push((idx, r.fd));
+            }
+        }
+
+        for r in &state.primary_selection.pending_reads {
             if r.fd >= 0 {
                 let idx = pfds.len();
                 pfds.push(libc::pollfd {
@@ -5030,6 +5502,7 @@ fn main() {
             let re = pfds[idx].revents;
             if re != 0 {
                 state.handle_clipboard_read_readable(rfd);
+                state.handle_primary_selection_read_readable(rfd);
             }
         }
 
@@ -5097,14 +5570,14 @@ mod tests {
 
     #[test]
     fn toplevel_states_encode_maximized_and_activated() {
-        let initial = encode_toplevel_states(0, 0);
+        let initial = encode_toplevel_states(0, 0, false, false);
         assert_eq!(initial.len(), 4);
         assert_eq!(
             u32::from_le_bytes(initial[0..4].try_into().unwrap()),
             xdg_toplevel::State::Activated as u32
         );
 
-        let sized = encode_toplevel_states(1134, 414);
+        let sized = encode_toplevel_states(1134, 414, false, false);
         assert_eq!(sized.len(), 8);
         assert_eq!(
             u32::from_le_bytes(sized[0..4].try_into().unwrap()),
@@ -5112,6 +5585,17 @@ mod tests {
         );
         assert_eq!(
             u32::from_le_bytes(sized[4..8].try_into().unwrap()),
+            xdg_toplevel::State::Activated as u32
+        );
+
+        let fs = encode_toplevel_states(1440, 888, false, true);
+        assert_eq!(fs.len(), 8);
+        assert_eq!(
+            u32::from_le_bytes(fs[0..4].try_into().unwrap()),
+            xdg_toplevel::State::Fullscreen as u32
+        );
+        assert_eq!(
+            u32::from_le_bytes(fs[4..8].try_into().unwrap()),
             xdg_toplevel::State::Activated as u32
         );
     }

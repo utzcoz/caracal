@@ -25,4 +25,4 @@ caracal-proto.workspace = true
 libc.workspace = true
 wayland-server = "0.31"
 wayland-client = "0.31"
-wayland-protocols = { version = "0.32", features = ["server", "client", "unstable"] }
+wayland-protocols = { version = "0.32", features = ["server", "client", "unstable", "staging"] }

@@ -18,7 +18,9 @@ use wayland_client::{Connection, Dispatch, QueueHandle, WEnum};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
     zwp_linux_buffer_params_v1, zwp_linux_dmabuf_v1,
 };
-use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+use wayland_protocols::xdg::shell::client::{
+    xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
+};
 
 const DRM_FORMAT_ABGR8888: u32 = 0x3432_4241;
 const ZC_SLOTS: usize = 3;
@@ -418,6 +420,8 @@ struct ClientState {
     dmabuf: Option<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1>,
     wm_base: Option<xdg_wm_base::XdgWmBase>,
     seat: Option<wl_seat::WlSeat>,
+    ext_globals_seen: u32,
+    popup_configured: bool,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<wl_pointer::WlPointer>,
     touch: Option<wl_touch::WlTouch>,
@@ -727,6 +731,26 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
                     let v = version.min(5);
                     state.seat = Some(reg.bind::<wl_seat::WlSeat, _, _>(name, v, qh, ()));
                 }
+                "zxdg_decoration_manager_v1"
+                | "wp_viewporter"
+                | "wp_fractional_scale_manager_v1"
+                | "wp_cursor_shape_manager_v1"
+                | "zwp_primary_selection_device_manager_v1"
+                | "zwp_relative_pointer_manager_v1"
+                | "zwp_pointer_constraints_v1"
+                | "xdg_activation_v1" => {
+                    state.ext_globals_seen |= match interface.as_str() {
+                        "zxdg_decoration_manager_v1" => 1 << 0,
+                        "wp_viewporter" => 1 << 1,
+                        "wp_fractional_scale_manager_v1" => 1 << 2,
+                        "wp_cursor_shape_manager_v1" => 1 << 3,
+                        "zwp_primary_selection_device_manager_v1" => 1 << 4,
+                        "zwp_relative_pointer_manager_v1" => 1 << 5,
+                        "zwp_pointer_constraints_v1" => 1 << 6,
+                        "xdg_activation_v1" => 1 << 7,
+                        _ => 0,
+                    };
+                }
                 _ => {}
             }
         }
@@ -877,6 +901,33 @@ impl Dispatch<xdg_wm_base::XdgWmBase, ()> for ClientState {
     ) {
         if let xdg_wm_base::Event::Ping { serial } = event {
             wm.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<xdg_positioner::XdgPositioner, ()> for ClientState {
+    fn event(
+        _: &mut Self,
+        _: &xdg_positioner::XdgPositioner,
+        _: xdg_positioner::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<xdg_popup::XdgPopup, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &xdg_popup::XdgPopup,
+        event: xdg_popup::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_popup::Event::Configure { .. } = event {
+            state.popup_configured = true;
         }
     }
 }
@@ -1102,6 +1153,8 @@ fn main() {
         dmabuf: None,
         wm_base: None,
         seat: None,
+        ext_globals_seen: 0,
+        popup_configured: false,
         keyboard: None,
         pointer: None,
         touch: None,
@@ -1135,6 +1188,10 @@ fn main() {
         eprintln!("test_wl_client: initial roundtrip failed");
         std::process::exit(1);
     }
+    log_line(&format!(
+        "WL_CLIENT_EXT_GLOBALS count={}",
+        state.ext_globals_seen.count_ones()
+    ));
 
     let (Some(compositor), Some(_shm), Some(wm_base)) = (
         state.compositor.as_ref(),
@@ -1153,6 +1210,27 @@ fn main() {
     // Initial empty commit triggers compositor configure.
     surface.commit();
     let _ = conn.flush();
+
+    if std::env::var("CARACAL_DEMO_VERIFY_EXT").is_ok_and(|v| v == "1") {
+        let pos = wm_base.create_positioner(&qh, ());
+        pos.set_size(64, 48);
+        pos.set_anchor_rect(10, 10, 20, 20);
+        let p_surf = compositor.create_surface(&qh, ());
+        let p_xs = wm_base.get_xdg_surface(&p_surf, &qh, ());
+        let popup = p_xs.get_popup(Some(&xdg_surface), &pos, &qh, ());
+        p_surf.commit();
+        let _ = event_queue.roundtrip(&mut state);
+        log_line(&format!(
+            "WL_CLIENT_POPUP_CHECK configured={} ext={}",
+            state.popup_configured,
+            state.ext_globals_seen.count_ones()
+        ));
+        popup.destroy();
+        p_xs.destroy();
+        p_surf.destroy();
+        pos.destroy();
+        let _ = conn.flush();
+    }
 
     state.surface = Some(surface);
     state.xdg_surface = Some(xdg_surface);

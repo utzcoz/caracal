@@ -64,11 +64,10 @@ pub const QUIRK_PROFILES: &[AppQuirkProfile] = &[
         display_mode: DisplayMode::Wayland,
         scale_hint: 1.0,
         env_vars: &[
-            ("SAL_USE_VCLPLUGIN", "gtk3"),
-            ("GDK_BACKEND", "wayland"),
-            ("OOO_FORCE_DESKTOP", "gnome"),
+            ("SAL_USE_VCLPLUGIN", "qt6"),
+            ("QT_QPA_PLATFORM", "wayland;xcb"),
         ],
-        gpu_ozone_flags: &["--norestore"],
+        gpu_ozone_flags: &["--nologo", "--norestore"],
     },
     AppQuirkProfile {
         name: "jetbrains",
