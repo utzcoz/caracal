@@ -371,6 +371,10 @@ fn is_android_selinux_blocked_static_path(norm_path: &[u8]) -> bool {
         || norm_path == b"/proc/sys/fs/inotify/max_user_watches"
         || norm_path == b"/sys/devices/virtual/dmi"
         || norm_path.starts_with(b"/sys/devices/virtual/dmi/")
+        || norm_path == b"/sys/class/dmi"
+        || norm_path.starts_with(b"/sys/class/dmi/")
+        || norm_path == b"/sys/firmware/dmi"
+        || norm_path.starts_with(b"/sys/firmware/dmi/")
         || is_android_cgroup_norm_path(norm_path)
     {
         return true;
@@ -386,16 +390,43 @@ fn is_android_selinux_blocked_static_path(norm_path: &[u8]) -> bool {
     false
 }
 
-fn is_android_selinux_blocked_open(pid: libc::pid_t, guest_path: &[u8]) -> bool {
-    let Ok(norm) = path_translate::path_normalize(guest_path) else {
+fn is_android_selinux_blocked_open(
+    pid: libc::pid_t,
+    dirfd: libc::c_int,
+    guest_path: &[u8],
+) -> bool {
+    if guest_path.is_empty() {
         return false;
-    };
-    if is_android_selinux_blocked_static_path(&norm) {
-        return true;
     }
-    if let Some(fd) = parse_proc_fd_num(&norm) {
-        if let Some(target) = readlink_raw(&format!("/proc/{pid}/fd/{fd}")) {
-            return target.starts_with(b"/memfd:");
+    if guest_path[0] == b'/' {
+        let Ok(norm) = path_translate::path_normalize(guest_path) else {
+            return false;
+        };
+        if is_android_selinux_blocked_static_path(&norm) {
+            return true;
+        }
+        if let Some(fd) = parse_proc_fd_num(&norm) {
+            if let Some(target) = readlink_raw(&format!("/proc/{pid}/fd/{fd}")) {
+                return target.starts_with(b"/memfd:");
+            }
+        }
+        return false;
+    }
+    if dirfd >= 0 {
+        if let Some(base) = readlink_raw(&format!("/proc/{pid}/fd/{dirfd}")) {
+            let is_pseudo = matches!(base.as_slice(), b"/sys" | b"/proc" | b"/dev")
+                || base.starts_with(b"/sys/")
+                || base.starts_with(b"/proc/")
+                || base.starts_with(b"/dev/");
+            if is_pseudo {
+                let mut joined = Vec::with_capacity(base.len() + 1 + guest_path.len());
+                joined.extend_from_slice(&base);
+                joined.push(b'/');
+                joined.extend_from_slice(guest_path);
+                if let Ok(norm) = path_translate::path_normalize(&joined) {
+                    return is_android_selinux_blocked_static_path(&norm);
+                }
+            }
         }
     }
     false
@@ -1878,7 +1909,7 @@ fn handle_seccomp_stop_inner(
         };
         if cfg!(target_os = "android")
             && matches!(nr, libc::SYS_openat | SYS_OPENAT2)
-            && is_android_selinux_blocked_open(ps.pid, &guest_path)
+            && is_android_selinux_blocked_open(ps.pid, dirfd, &guest_path)
         {
             handle_emulate_ret(ps, &mut cr, -(libc::EACCES as i64));
             return;
@@ -2098,7 +2129,7 @@ fn handle_seccomp_stop_inner(
         let orig_ptr = regs_get_arg(&cr, 0);
         if orig_ptr != 0 {
             if let Ok(gp) = mem_read_cstr(ps.pid, orig_ptr, PATH_MAX) {
-                if is_android_selinux_blocked_open(ps.pid, &gp) {
+                if is_android_selinux_blocked_open(ps.pid, libc::AT_FDCWD, &gp) {
                     handle_emulate_ret(ps, &mut cr, -(libc::EACCES as i64));
                     return;
                 }
@@ -3899,6 +3930,14 @@ mod tests {
         ));
         assert!(is_android_selinux_blocked_static_path(
             b"/sys/devices/virtual/dmi/id/product_name"
+        ));
+        assert!(is_android_selinux_blocked_static_path(b"/sys/class/dmi"));
+        assert!(is_android_selinux_blocked_static_path(
+            b"/sys/class/dmi/id/bios_date"
+        ));
+        assert!(is_android_selinux_blocked_static_path(b"/sys/firmware/dmi"));
+        assert!(is_android_selinux_blocked_static_path(
+            b"/sys/firmware/dmi/tables/DMI"
         ));
         assert!(is_android_selinux_blocked_static_path(
             b"/sys/fs/cgroup/memory.max"
