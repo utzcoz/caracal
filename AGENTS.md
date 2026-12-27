@@ -57,11 +57,11 @@ Caracal is a clean-room, open-source Linux desktop runtime that runs GPU-acceler
 
 ## Pre-Commit CI Gate (Mandatory)
 
-Before making or pushing commits, run the matching local checks from `.github/workflows/ci.yml`:
+Before making or pushing commits, run the matching local checks from `.github/workflows/ci.yml` and `.github/workflows/release.yml`:
 
 1. **`commit-message-check`:** Validate every commit with `./scripts/check-commit-msg.sh --commit HEAD` (and `--range origin/main..HEAD` before finishing).
-2. **`rust-host-and-tests` (any Rust, catalog, or prebuilt change):** Using the latest installed stable toolchain (`+<latest>`, e.g. `+1.99.1`), run `cargo +<latest> fmt --all -- --check`, all three `cargo +<latest> clippy ... -D warnings` commands, all six `cargo +<latest> test -p ...` crates, `./scripts/build-native.sh --host`, `./build/host/caracal-fuzz-proto --seconds 15`, `LD_PRELOAD=./build/host/libcaracal_shim.so ./build/host/test_shim`, `./build/host/test_compositor_host`, `./build/host/test_gpu_host`, `bash -n prebuilts/*.sh`, `LD_PRELOAD=./build/host/libcaracal_shim.so ./build/host/test_v4l2_bridge`, and `./catalog/verify-catalog.sh`.
-3. **`android-build` (any Android, native, or catalog change):** Run `./scripts/build-native.sh --android`, `./catalog/verify-catalog.sh`, and in `android/` run `gradle spotlessCheck detekt :core-protocol:testDebugUnitTest :backend-tracebox:testDebugUnitTest :bridge-template:testDebugUnitTest :backend-shizuku:testDebugUnitTest :backend-avf:testDebugUnitTest :backend-root:testDebugUnitTest :app:testPlayDebugUnitTest :app:assemblePlayDebug :app:assembleFossDebug --no-daemon`.
+2. **`rust-host-and-tests` (any Rust, catalog, or prebuilt change):** Using the latest installed stable toolchain (`+<latest>`, e.g. `+1.99.1`), run `cargo +<latest> fmt --all -- --check`, all three `cargo +<latest> clippy ... -D warnings` commands, all six `cargo +<latest> test -p ...` crates, `./scripts/build-native.sh --host`, `./build/host/caracal-fuzz-proto --seconds 15`, `LD_PRELOAD=./build/host/libcaracal_shim.so ./build/host/test_shim`, `./build/host/test_compositor_host`, `./build/host/test_gpu_host`, `bash -n prebuilts/*.sh scripts/*.sh`, `LD_PRELOAD=./build/host/libcaracal_shim.so ./build/host/test_v4l2_bridge`, and `./catalog/verify-catalog.sh`.
+3. **`android-build` & release lint (any Android, native, or catalog change):** Run `./scripts/build-native.sh --android`, `./catalog/verify-catalog.sh`, and in `android/` run `gradle spotlessCheck detekt :core-protocol:testDebugUnitTest :backend-tracebox:testDebugUnitTest :bridge-template:testDebugUnitTest :backend-shizuku:testDebugUnitTest :backend-avf:testDebugUnitTest :backend-root:testDebugUnitTest :app:testPlayDebugUnitTest :app:lintPlayDebug :app:lintFossDebug :app:lintVitalPlayRelease :app:lintVitalFossRelease :app:assemblePlayDebug :app:assembleFossDebug --no-daemon`.
 
 ## Build, Lint & Test Commands
 
@@ -89,7 +89,10 @@ gradle spotlessApply spotlessCheck detekt \
   :core-protocol:testDebugUnitTest :backend-tracebox:testDebugUnitTest \
   :bridge-template:testDebugUnitTest :backend-shizuku:testDebugUnitTest \
   :backend-avf:testDebugUnitTest :backend-root:testDebugUnitTest \
-  :app:testPlayDebugUnitTest :app:assemblePlayDebug :app:assembleFossDebug --no-daemon
+  :app:testPlayDebugUnitTest \
+  :app:lintPlayDebug :app:lintFossDebug \
+  :app:lintVitalPlayRelease :app:lintVitalFossRelease \
+  :app:assemblePlayDebug :app:assembleFossDebug --no-daemon
 ```
 
 ### Catalog Verification
@@ -116,3 +119,4 @@ Device rules:
 - **Wireless ADB instrumentation:** `connectedAndroidTest` can drop split installs over Wi-Fi ADB; `scripts/test-device.sh` installs APKs with `adb install --no-streaming` and runs `am instrument`.
 - **Android 17 `linker64` SELinux noise:** Benign `avc: denied { search }` logs occur for `tcontext=u:object_r:shell_test_data_file:s0` under `/data/local/tests/*`; device scripts filter only that exact context.
 - **Local vs. CI Rust versions:** CI uses `dtolnay/rust-toolchain@stable`, which may be newer than the default local `rustc` (e.g., `1.90.0` vs `1.99.1`). Always check `rustup toolchain list` and run `cargo +<latest>` against the newest installed stable toolchain (e.g., `+1.99.1`) before committing any Rust change.
+- **Release Android lint (`lintVitalPlayRelease` / `lintVitalFossRelease`):** Release APK/AAB jobs fail on `[ExtraTranslation]`, `[MissingTranslation]`, and manifest/API lint errors that debug builds skip. Keep `strings.xml` and `catalog_strings.xml` synchronized across `values`, `values-zh`, `values-zh-rCN`, `values-zh-rHK`, and `values-zh-rTW`, and always run `:app:lintPlayDebug :app:lintFossDebug :app:lintVitalPlayRelease :app:lintVitalFossRelease` before committing Android or catalog changes.

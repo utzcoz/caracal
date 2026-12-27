@@ -58,8 +58,8 @@ jobs:
         run: ./build/host/test_compositor_host
       - name: Run GPU host 14-opcode test
         run: ./build/host/test_gpu_host
-      - name: Check prebuilts shell syntax
-        run: bash -n prebuilts/*.sh
+      - name: Check shell script syntax
+        run: bash -n prebuilts/*.sh scripts/*.sh
       - name: Run V4L2 bridge test
         run: LD_PRELOAD=./build/host/libcaracal_shim.so ./build/host/test_v4l2_bridge
       - name: Verify signed app catalog
@@ -96,6 +96,9 @@ jobs:
       - name: Run Detekt static analysis
         working-directory: android
         run: gradle detekt --no-daemon
+      - name: Run Android lint (debug and release vital)
+        working-directory: android
+        run: gradle :app:lintPlayDebug :app:lintFossDebug :app:lintVitalPlayRelease :app:lintVitalFossRelease --no-daemon
       - name: Run library module unit tests
         working-directory: android
         run: gradle :core-protocol:testDebugUnitTest :backend-tracebox:testDebugUnitTest :bridge-template:testDebugUnitTest :backend-shizuku:testDebugUnitTest :backend-avf:testDebugUnitTest :backend-root:testDebugUnitTest --no-daemon
