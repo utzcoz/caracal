@@ -5,7 +5,6 @@ import android.content.Context
 import android.os.Build
 import android.os.LocaleList
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import java.util.Locale
 
@@ -185,15 +184,14 @@ internal fun localizedMigrationMessage(context: Context, raw: String): String {
 
 @Composable
 internal fun localizedPhantomSummary(status: PhantomProcessDetector.Status): String {
-    val context = LocalContext.current
     val raw = status.summary
     return when {
         raw.contains("active by default") ->
-            context.getString(R.string.phantom_status_default, Build.VERSION.RELEASE)
-        raw.contains("disabled") -> context.getString(R.string.phantom_status_disabled)
-        raw.contains("enabled") -> context.getString(R.string.phantom_status_enabled)
-        raw.contains("unknown") -> context.getString(R.string.phantom_status_unknown)
-        raw.contains("unavailable") -> context.getString(R.string.phantom_status_unavailable)
+            stringResource(R.string.phantom_status_default, Build.VERSION.RELEASE)
+        raw.contains("disabled") -> stringResource(R.string.phantom_status_disabled)
+        raw.contains("enabled") -> stringResource(R.string.phantom_status_enabled)
+        raw.contains("unknown") -> stringResource(R.string.phantom_status_unknown)
+        raw.contains("unavailable") -> stringResource(R.string.phantom_status_unavailable)
         else -> raw
     }
 }

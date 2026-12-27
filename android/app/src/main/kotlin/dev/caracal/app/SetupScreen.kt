@@ -47,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,6 +64,7 @@ internal fun SetupScreen(
     onConfigureMirror: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val adaptiveState = rememberCaracalAdaptiveState()
     val phantomStatus = rememberPhantomProcessStatus()
     var localError by remember { mutableStateOf<String?>(null) }
@@ -75,9 +77,9 @@ internal fun SetupScreen(
         try {
             context.startActivity(PhantomProcessDetector.devOptionsIntent())
         } catch (_: ActivityNotFoundException) {
-            localError = context.getString(R.string.setup_err_dev_unavailable)
+            localError = resources.getString(R.string.setup_err_dev_unavailable)
         } catch (_: SecurityException) {
-            localError = context.getString(R.string.setup_err_dev_denied)
+            localError = resources.getString(R.string.setup_err_dev_denied)
         }
     }
 
