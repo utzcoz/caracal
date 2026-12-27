@@ -221,6 +221,8 @@ internal object PhoneWindowChrome {
     private const val COMPACT_WIDTH_LIMIT_DP = 600
     private const val BAR_HEIGHT_DP = 44
     private const val BAR_PAD_H_DP = 10
+    private const val BAR_PAD_V_DP = 6
+    private const val TITLE_MIN_WIDTH_DP = 48
     private const val BUTTON_GAP_DP = 6
     private const val BUTTON_PAD_H_DP = 10
     private const val BUTTON_HEIGHT_DP = 32
@@ -282,6 +284,8 @@ internal object PhoneWindowChrome {
                 typeface = Typeface.DEFAULT_BOLD
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
+                minimumWidth = dpToPx(TITLE_MIN_WIDTH_DP, density)
+                textAlignment = View.TEXT_ALIGNMENT_VIEW_START
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
         val keysButton =
@@ -300,16 +304,18 @@ internal object PhoneWindowChrome {
                 activity.finish()
             }
         val padH = dpToPx(BAR_PAD_H_DP, density)
+        val padV = dpToPx(BAR_PAD_V_DP, density)
         return LinearLayout(activity).apply {
             tag = PHONE_BAR_TAG
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.parseColor(COLOR_BAR))
-            setPadding(padH, 0, padH, 0)
+            setPaddingRelative(padH, padV, padH, padV)
+            minimumHeight = dpToPx(BAR_HEIGHT_DP, density)
             layoutParams =
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
-                    dpToPx(BAR_HEIGHT_DP, density),
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
                 )
             addView(titleView)
             addView(keysButton, buttonLp(density))
@@ -328,12 +334,14 @@ internal object PhoneWindowChrome {
             text = label
             isAllCaps = false
             textSize = BUTTON_SP
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
             minWidth = 0
             minimumWidth = 0
-            minHeight = 0
-            minimumHeight = 0
+            minHeight = dpToPx(BUTTON_HEIGHT_DP, density)
+            minimumHeight = dpToPx(BUTTON_HEIGHT_DP, density)
             val padH = dpToPx(BUTTON_PAD_H_DP, density)
-            setPadding(padH, 0, padH, 0)
+            setPaddingRelative(padH, 0, padH, 0)
             styleActionButton(this, density, active = false)
             setOnClickListener { onClick() }
         }
@@ -351,7 +359,7 @@ internal object PhoneWindowChrome {
     private fun buttonLp(density: Float): LinearLayout.LayoutParams =
         LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-                dpToPx(BUTTON_HEIGHT_DP, density),
+                LinearLayout.LayoutParams.WRAP_CONTENT,
             )
             .apply { marginStart = dpToPx(BUTTON_GAP_DP, density) }
 

@@ -95,7 +95,7 @@ internal object AppStoreViews {
         val metaCol =
             LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(MARGIN_HEADER_LEFT, 0, 0, 0)
+                setPaddingRelative(MARGIN_HEADER_LEFT, 0, 0, 0)
                 addView(title)
                 addView(archPill, wrapWithTopMargin(MARGIN_HEADER_TOP))
                 addView(summaryView, wrapWithTopMargin(MARGIN_HEADER_TOP))
@@ -142,7 +142,7 @@ internal object AppStoreViews {
                         LinearLayout.LayoutParams.WRAP_CONTENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT,
                     )
-                    .apply { rightMargin = MARGIN_CAT_GAP }
+                    .apply { marginEnd = MARGIN_CAT_GAP }
             row.addView(btn, lp)
         }
         return HorizontalScrollView(context).apply {
@@ -241,7 +241,7 @@ internal object AppStoreViews {
                         LinearLayout.LayoutParams.WRAP_CONTENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT,
                     )
-                    .apply { leftMargin = MARGIN_BADGE_LEFT },
+                    .apply { marginStart = MARGIN_BADGE_LEFT },
             )
         }
 
@@ -251,42 +251,53 @@ internal object AppStoreViews {
         installed: Boolean,
         busy: Boolean,
         callbacks: CardCallbacks,
-    ): LinearLayout =
-        LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            if (installed) {
-                val gap = {
-                    LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.WRAP_CONTENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT,
-                        )
-                        .apply { leftMargin = MARGIN_GAP }
+    ): HorizontalScrollView {
+        val row =
+            LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                if (installed) {
+                    val gap = {
+                        LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                            )
+                            .apply { marginStart = MARGIN_GAP }
+                    }
+                    addView(
+                        actionBtn(context, context.getString(R.string.action_launch), COLOR_ACCENT, !busy) {
+                            callbacks.onLaunch(app)
+                        },
+                    )
+                    addView(
+                        actionBtn(context, context.getString(R.string.action_pin), COLOR_SURFACE, !busy) {
+                            callbacks.onPin(app)
+                        },
+                        gap(),
+                    )
+                    addView(
+                        actionBtn(
+                            context,
+                            context.getString(R.string.action_uninstall),
+                            COLOR_SURFACE,
+                            !busy,
+                        ) {
+                            callbacks.onUninstall(app)
+                        },
+                        gap(),
+                    )
+                } else {
+                    addView(
+                        actionBtn(context, context.getString(R.string.action_install), COLOR_ACCENT, !busy) {
+                            callbacks.onInstall(app)
+                        },
+                    )
                 }
-                addView(
-                    actionBtn(context, context.getString(R.string.action_launch), COLOR_ACCENT, !busy) {
-                        callbacks.onLaunch(app)
-                    },
-                )
-                addView(
-                    actionBtn(context, context.getString(R.string.action_pin), COLOR_SURFACE, !busy) {
-                        callbacks.onPin(app)
-                    },
-                    gap(),
-                )
-                addView(
-                    actionBtn(context, context.getString(R.string.action_uninstall), COLOR_SURFACE, !busy) {
-                        callbacks.onUninstall(app)
-                    },
-                    gap(),
-                )
-            } else {
-                addView(
-                    actionBtn(context, context.getString(R.string.action_install), COLOR_ACCENT, !busy) {
-                        callbacks.onInstall(app)
-                    },
-                )
             }
+        return HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(row)
         }
+    }
 
     private fun actionBtn(
         context: Context,

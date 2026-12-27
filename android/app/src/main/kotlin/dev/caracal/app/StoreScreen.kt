@@ -65,7 +65,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -270,7 +269,7 @@ internal fun StoreScreen(
             } else {
                 val columns =
                     if (adaptiveState.widthClass == AdaptiveWidthClass.MEDIUM) {
-                        GridCells.Fixed(2)
+                        GridCells.Adaptive(minSize = 300.dp)
                     } else {
                         GridCells.Fixed(1)
                     }
@@ -363,11 +362,16 @@ private fun StoreHeader(
             ) {
                 CaracalBrandIcon(modifier = Modifier.padding(6.dp).size(40.dp))
             }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 Text(
                     text = stringResource(R.string.store_title),
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = subtitle,
@@ -406,7 +410,13 @@ private fun StoreSearchField(
         modifier = Modifier.fillMaxWidth(),
         singleLine = true,
         shape = CircleShape,
-        placeholder = { Text(text = stringResource(R.string.store_search_placeholder)) },
+        placeholder = {
+            Text(
+                text = stringResource(R.string.store_search_placeholder),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
         leadingIcon = { Icon(imageVector = Icons.Rounded.Search, contentDescription = null) },
         trailingIcon = {
             if (query.isNotEmpty()) {
@@ -432,7 +442,13 @@ private fun StoreCategoryStrip(
             FilterChip(
                 selected = rawCategory == selectedCategory,
                 onClick = { onSelectCategory(rawCategory) },
-                label = { Text(text = label) },
+                label = {
+                    Text(
+                        text = label,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 shape = CircleShape,
             )
         }
@@ -448,11 +464,14 @@ private fun StoreResultMetaRow(
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
             text = localizedAppCount(count),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
         AssistChip(
@@ -463,6 +482,8 @@ private fun StoreResultMetaRow(
                         stringResource(
                             if (showLog) R.string.store_log_hide else R.string.store_log_activity,
                         ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             },
             trailingIcon = {
@@ -539,37 +560,36 @@ private fun StoreAppDetailPane(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
                     text = app.name,
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                if (installed) {
-                    StatusPill(
-                        label = stringResource(R.string.badge_installed),
-                        icon = Icons.Rounded.CheckCircle,
-                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                    )
-                }
-            }
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                app.categories.forEach { rawCat ->
-                    StatusPill(
-                        label = localizedCategoryLabel(rawCat),
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (installed) {
+                        StatusPill(
+                            label = stringResource(R.string.badge_installed),
+                            icon = Icons.Rounded.CheckCircle,
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        )
+                    }
+                    app.categories.forEach { rawCat ->
+                        StatusPill(
+                            label = localizedCategoryLabel(rawCat),
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
                 }
             }
 
@@ -605,24 +625,28 @@ private fun StoreAppDetailPane(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    DetailRow(
+                    ResponsiveKeyValueRow(
                         label = stringResource(R.string.store_detail_arch),
                         value = hostArch.displayLabel,
+                        labelStyle = MaterialTheme.typography.bodySmall,
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    DetailRow(
+                    ResponsiveKeyValueRow(
                         label = stringResource(R.string.store_detail_source),
                         value = localizedPackageSourceLabel(spec),
+                        labelStyle = MaterialTheme.typography.bodySmall,
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    DetailRow(
+                    ResponsiveKeyValueRow(
                         label = stringResource(R.string.store_detail_packages),
                         value = spec.packages.joinToString(", "),
+                        labelStyle = MaterialTheme.typography.bodySmall,
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    DetailRow(
+                    ResponsiveKeyValueRow(
                         label = stringResource(R.string.store_detail_profile),
                         value = app.quirkProfile.ifEmpty { "wayland-native" },
+                        labelStyle = MaterialTheme.typography.bodySmall,
                     )
                 }
             }
@@ -646,6 +670,8 @@ private fun StoreAppDetailPane(
                             Text(
                                 text =
                                     activeAppOp.buttonLabel.ifBlank { stringResource(R.string.op_working) },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         } else {
                             Icon(
@@ -654,7 +680,11 @@ private fun StoreAppDetailPane(
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(text = stringResource(R.string.action_launch))
+                            Text(
+                                text = stringResource(R.string.action_launch),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                     FilledTonalButton(
@@ -668,7 +698,11 @@ private fun StoreAppDetailPane(
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(text = stringResource(R.string.action_add_to_home))
+                        Text(
+                            text = stringResource(R.string.action_add_to_home),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     OutlinedButton(
                         onClick = { onUninstall(app) },
@@ -681,7 +715,11 @@ private fun StoreAppDetailPane(
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(text = stringResource(R.string.action_uninstall))
+                        Text(
+                            text = stringResource(R.string.action_uninstall),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 } else {
                     Button(
@@ -698,6 +736,8 @@ private fun StoreAppDetailPane(
                             Text(
                                 text =
                                     activeAppOp.buttonLabel.ifBlank { stringResource(R.string.op_working) },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         } else {
                             Icon(
@@ -706,7 +746,11 @@ private fun StoreAppDetailPane(
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(text = stringResource(R.string.action_install))
+                            Text(
+                                text = stringResource(R.string.action_install),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
@@ -731,28 +775,35 @@ private fun StoreAppDetailDialog(
         shape = RoundedCornerShape(28.dp),
         title = { Text(text = app.name) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
                     text = app.summary,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                DetailRow(
+                ResponsiveKeyValueRow(
                     label = stringResource(R.string.store_detail_arch),
                     value = hostArch.displayLabel,
+                    labelStyle = MaterialTheme.typography.bodySmall,
                 )
-                DetailRow(
+                ResponsiveKeyValueRow(
                     label = stringResource(R.string.store_detail_source),
                     value = localizedPackageSourceLabel(spec),
+                    labelStyle = MaterialTheme.typography.bodySmall,
                 )
-                DetailRow(
+                ResponsiveKeyValueRow(
                     label = stringResource(R.string.store_detail_packages),
                     value = spec.packages.joinToString(", "),
+                    labelStyle = MaterialTheme.typography.bodySmall,
                 )
-                DetailRow(
+                ResponsiveKeyValueRow(
                     label = stringResource(R.string.store_detail_profile),
                     value = app.quirkProfile.ifEmpty { "wayland-native" },
+                    labelStyle = MaterialTheme.typography.bodySmall,
                 )
             }
         },
@@ -783,31 +834,6 @@ private fun StoreAppDetailDialog(
             }
         },
     )
-}
-
-@Composable
-private fun DetailRow(
-    label: String,
-    value: String,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(0.4f),
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(0.6f),
-        )
-    }
 }
 
 @Composable

@@ -53,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.util.Locale
 
 @Composable
 internal fun AppsScreen(
@@ -197,6 +198,8 @@ private fun AppsHeader(
                 text = stringResource(R.string.apps_title),
                 style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
             StatusPill(
                 label = stringResource(R.string.apps_debian_badge, debianVersion, archBadge),
@@ -304,7 +307,11 @@ private fun EmptyDesktopCard(onOpenStore: () -> Unit) {
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(text = stringResource(R.string.apps_open_store))
+                Text(
+                    text = stringResource(R.string.apps_open_store),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -322,9 +329,12 @@ internal fun SectionHeader(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = title.uppercase(),
+            text = title.uppercase(Locale.getDefault()),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.primary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
         )
         if (count != null) {
             StatusPill(
@@ -375,29 +385,34 @@ internal fun CatalogAppCard(
             modifier = Modifier.padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
                     text = app.name,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                StatusPill(
-                    label = formatArchBadge(hostArch),
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (installed) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     StatusPill(
-                        label = stringResource(R.string.badge_installed),
-                        icon = Icons.Rounded.CheckCircle,
-                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        label = formatArchBadge(hostArch),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (installed) {
+                        StatusPill(
+                            label = stringResource(R.string.badge_installed),
+                            icon = Icons.Rounded.CheckCircle,
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        )
+                    }
                 }
             }
 
@@ -450,6 +465,8 @@ internal fun CatalogAppCard(
                             Text(
                                 text =
                                     activeAppOp.buttonLabel.ifBlank { stringResource(R.string.op_working) },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         } else {
                             Icon(
@@ -458,7 +475,11 @@ internal fun CatalogAppCard(
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(text = stringResource(R.string.action_launch))
+                            Text(
+                                text = stringResource(R.string.action_launch),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                     FilledTonalButton(
@@ -472,7 +493,11 @@ internal fun CatalogAppCard(
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(text = stringResource(R.string.action_pin))
+                        Text(
+                            text = stringResource(R.string.action_pin),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     OutlinedButton(
                         onClick = { onUninstall(app) },
@@ -485,7 +510,11 @@ internal fun CatalogAppCard(
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(text = stringResource(R.string.action_uninstall))
+                        Text(
+                            text = stringResource(R.string.action_uninstall),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 } else {
                     Button(
@@ -502,6 +531,8 @@ internal fun CatalogAppCard(
                             Text(
                                 text =
                                     activeAppOp.buttonLabel.ifBlank { stringResource(R.string.op_working) },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         } else {
                             Icon(
@@ -510,7 +541,11 @@ internal fun CatalogAppCard(
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(text = stringResource(R.string.action_install))
+                            Text(
+                                text = stringResource(R.string.action_install),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }

@@ -24,8 +24,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -63,7 +63,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.caracal.backend.tracebox.SubsystemMigrator
 
@@ -135,7 +135,11 @@ internal fun SettingsScreen(
                 )
             },
             title = { Text(text = stringResource(R.string.settings_reset_title)) },
-            text = { Text(text = stringResource(R.string.settings_reset_body)) },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(text = stringResource(R.string.settings_reset_body))
+                }
+            },
             dismissButton = {
                 TextButton(onClick = { showResetDialog = false }) {
                     Text(text = stringResource(R.string.action_cancel))
@@ -183,7 +187,8 @@ internal fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
                     Column(
-                        modifier = Modifier.width(272.dp).fillMaxHeight(),
+                        modifier =
+                            Modifier.width(272.dp).fillMaxHeight().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
@@ -349,11 +354,15 @@ private fun SettingsCategoryItem(
                     text = stringResource(section.titleRes),
                     style = MaterialTheme.typography.titleSmall,
                     color = titleColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = stringResource(section.subtitleRes),
                     style = MaterialTheme.typography.bodySmall,
                     color = subtitleColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             if (hasUpdateBadge) {
@@ -385,10 +394,11 @@ private fun SoftwareUpdatesCard(
             modifier = Modifier.padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = stringResource(R.string.settings_updates_header),
@@ -597,7 +607,13 @@ private fun AppearanceCard(
                         FilterChip(
                             selected = selectedLanguage == lang,
                             onClick = { onSelectLanguage(lang) },
-                            label = { Text(text = stringResource(labelRes)) },
+                            label = {
+                                Text(
+                                    text = stringResource(labelRes),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
                             shape = CircleShape,
                         )
                     }
@@ -820,7 +836,7 @@ private fun ActionLinkRow(
                 )
             }
             Icon(
-                imageVector = Icons.Rounded.ChevronRight,
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -883,29 +899,5 @@ private fun KeyValueRow(
     value: String,
     icon: ImageVector? = null,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        if (icon != null) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f),
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-    }
+    ResponsiveKeyValueRow(label = label, value = value, icon = icon)
 }

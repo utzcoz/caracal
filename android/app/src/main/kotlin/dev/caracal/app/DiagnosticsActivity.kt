@@ -54,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.caracal.backend.tracebox.TraceboxBackend
 import dev.caracal.protocol.GuestPtyNative
@@ -295,26 +296,50 @@ private fun DiagnosticsScreen(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(text = stringResource(R.string.diag_btn_full))
+                    Text(
+                        text = stringResource(R.string.diag_btn_full),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     FilledTonalButton(onClick = onRunSelfTest, shape = CircleShape) {
-                        Text(text = stringResource(R.string.diag_btn_selftest))
+                        Text(
+                            text = stringResource(R.string.diag_btn_selftest),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     FilledTonalButton(onClick = onRunCompositor, shape = CircleShape) {
-                        Text(text = stringResource(R.string.diag_btn_compositor))
+                        Text(
+                            text = stringResource(R.string.diag_btn_compositor),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     FilledTonalButton(onClick = onRunGpu, shape = CircleShape) {
-                        Text(text = stringResource(R.string.diag_btn_gpu))
+                        Text(
+                            text = stringResource(R.string.diag_btn_gpu),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     FilledTonalButton(onClick = onRunBridges, shape = CircleShape) {
-                        Text(text = stringResource(R.string.diag_btn_bridges))
+                        Text(
+                            text = stringResource(R.string.diag_btn_bridges),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     FilledTonalButton(onClick = onRunBackends, shape = CircleShape) {
-                        Text(text = stringResource(R.string.diag_btn_backends))
+                        Text(
+                            text = stringResource(R.string.diag_btn_backends),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -333,7 +358,13 @@ private fun DiagnosticsScreen(
                 modifier = Modifier.weight(1f),
                 singleLine = true,
                 shape = CircleShape,
-                placeholder = { Text(text = stringResource(R.string.diag_cmd_placeholder)) },
+                placeholder = {
+                    Text(
+                        text = stringResource(R.string.diag_cmd_placeholder),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 leadingIcon = {
                     Icon(imageVector = Icons.Rounded.Terminal, contentDescription = null)
                 },
@@ -351,7 +382,11 @@ private fun DiagnosticsScreen(
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(text = stringResource(R.string.action_run))
+                Text(
+                    text = stringResource(R.string.action_run),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -405,6 +440,8 @@ private fun DiagnosticsScreen(
                     text = stringResource(R.string.diag_title),
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 FilledTonalIconButton(onClick = onClearLog) {
@@ -421,7 +458,9 @@ private fun DiagnosticsScreen(
                         Modifier.fillMaxSize().widthIn(max = 1240.dp).align(Alignment.CenterHorizontally),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    controlsCard(Modifier.weight(0.42f))
+                    controlsCard(
+                        Modifier.weight(0.42f).fillMaxHeight().verticalScroll(rememberScrollState()),
+                    )
                     Column(
                         modifier = Modifier.weight(0.58f).fillMaxHeight(),
                         verticalArrangement = Arrangement.spacedBy(12.dp),

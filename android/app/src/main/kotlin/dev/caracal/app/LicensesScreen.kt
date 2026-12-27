@@ -3,6 +3,7 @@ package dev.caracal.app
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -26,7 +28,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Search
@@ -217,7 +219,13 @@ private fun LicenseListPane(
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             shape = CircleShape,
-            placeholder = { Text(text = stringResource(R.string.licenses_search_placeholder)) },
+            placeholder = {
+                Text(
+                    text = stringResource(R.string.licenses_search_placeholder),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
             leadingIcon = { Icon(imageVector = Icons.Rounded.Search, contentDescription = null) },
             trailingIcon = {
                 if (searchQuery.isNotEmpty()) {
@@ -236,7 +244,13 @@ private fun LicenseListPane(
                 FilterChip(
                     selected = category == selectedCategory,
                     onClick = { onCategoryChange(category) },
-                    label = { Text(text = localizedLicenseCategoryLabel(category)) },
+                    label = {
+                        Text(
+                            text = localizedLicenseCategoryLabel(category),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                     shape = CircleShape,
                 )
             }
@@ -352,7 +366,7 @@ private fun LicenseEntryRow(
             }
             if (showChevron) {
                 Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                     contentDescription = null,
                     tint = bodyColor,
                 )
@@ -397,73 +411,97 @@ private fun LicenseDetailPane(
         shape = RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
     ) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = entry.name,
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = entry.componentSummary,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val scrollEntirePane = maxHeight < COMPACT_DETAIL_HEIGHT_DP.dp
+            val columnModifier =
+                if (scrollEntirePane) {
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)
+                } else {
+                    Modifier.fillMaxSize().padding(20.dp)
+                }
+            Column(
+                modifier = columnModifier,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                StatusPill(
-                    label = entry.spdxId,
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                val textBoxModifier =
+                    if (scrollEntirePane) {
+                        Modifier.fillMaxWidth().heightIn(min = COMPACT_LICENSE_MIN_HEIGHT_DP.dp)
+                    } else {
+                        Modifier.fillMaxWidth().weight(1f)
+                    }
+                Text(
+                    text = entry.name,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
-                StatusPill(
-                    label = localizedLicenseCategoryLabel(entry.category),
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                Text(
+                    text = entry.componentSummary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            }
-            Text(
-                text = stringResource(R.string.licenses_copyright, entry.copyright),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Link,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(16.dp),
-                )
-                SelectionContainer {
-                    Text(
-                        text = entry.homepageUrl,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    StatusPill(
+                        label = entry.spdxId,
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    StatusPill(
+                        label = localizedLicenseCategoryLabel(entry.category),
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     )
                 }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Surface(
-                modifier = Modifier.fillMaxWidth().weight(1f),
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLowest,
-            ) {
-                SelectionContainer {
-                    Text(
-                        text = licenseText,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+                Text(
+                    text = stringResource(R.string.licenses_copyright, entry.copyright),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Link,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
                     )
+                    SelectionContainer {
+                        Text(
+                            text = entry.homepageUrl,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Surface(
+                    modifier = textBoxModifier,
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = licenseText,
+                            style =
+                                MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier =
+                                if (scrollEntirePane) {
+                                    Modifier.padding(16.dp)
+                                } else {
+                                    Modifier.verticalScroll(rememberScrollState()).padding(16.dp)
+                                },
+                        )
+                    }
                 }
             }
         }
     }
 }
+
+private const val COMPACT_DETAIL_HEIGHT_DP = 460
+private const val COMPACT_LICENSE_MIN_HEIGHT_DP = 220

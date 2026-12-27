@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -61,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.caracal.backend.tracebox.HostDnsResolver
 import dev.caracal.backend.tracebox.RootfsProvisioner
@@ -686,7 +686,14 @@ internal fun AdaptiveShell(
                                     hasUpdates = hasUpdates,
                                 )
                             },
-                            label = { Text(text = stringResource(tab.labelRes)) },
+                            label = {
+                                Text(
+                                    text = stringResource(tab.labelRes),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
                         )
                     }
                 }
@@ -721,7 +728,14 @@ internal fun AdaptiveShell(
                                         hasUpdates = hasUpdates,
                                     )
                                 },
-                                label = { Text(text = stringResource(tab.labelRes)) },
+                                label = {
+                                    Text(
+                                        text = stringResource(tab.labelRes),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
                             )
                         }
                     }
@@ -763,41 +777,55 @@ private fun CaracalPermanentDrawer(
                 ) {
                     CaracalBrandIcon(modifier = Modifier.padding(6.dp).size(36.dp))
                 }
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = stringResource(R.string.app_name),
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = stringResource(R.string.drawer_subtitle),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
 
-            MainActivity.Tab.entries.forEach { tab ->
-                NavigationDrawerItem(
-                    label = { Text(text = stringResource(tab.labelRes)) },
-                    selected = tab == activeTab,
-                    onClick = { onSelectTab(tab) },
-                    icon = { Icon(imageVector = tab.icon, contentDescription = null) },
-                    badge = {
-                        when {
-                            tab == MainActivity.Tab.APPS && installedAppCount > 0 ->
-                                Text(
-                                    text = installedAppCount.toString(),
-                                    style = MaterialTheme.typography.labelMedium,
-                                )
-                            tab == MainActivity.Tab.SETTINGS && hasUpdates -> Badge()
-                        }
-                    },
-                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
-                )
+            Column(
+                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                MainActivity.Tab.entries.forEach { tab ->
+                    NavigationDrawerItem(
+                        label = {
+                            Text(
+                                text = stringResource(tab.labelRes),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        selected = tab == activeTab,
+                        onClick = { onSelectTab(tab) },
+                        icon = { Icon(imageVector = tab.icon, contentDescription = null) },
+                        badge = {
+                            when {
+                                tab == MainActivity.Tab.APPS && installedAppCount > 0 ->
+                                    Text(
+                                        text = installedAppCount.toString(),
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                tab == MainActivity.Tab.SETTINGS && hasUpdates -> Badge()
+                            }
+                        },
+                        modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+                    )
+                }
             }
 
-            Spacer(modifier = Modifier.weight(1f))
             HorizontalDivider(
                 color = MaterialTheme.colorScheme.outlineVariant,
                 modifier = Modifier.padding(horizontal = 8.dp),
