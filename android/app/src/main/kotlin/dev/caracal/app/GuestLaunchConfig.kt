@@ -36,6 +36,9 @@ internal fun resolveQuirkLaunchEnv(quirkProfile: String, rootfsDir: File): Map<S
             put("DISPLAY", ":1")
         }
     }
+    if (File(rootfsDir, "usr/bin/Xwayland").isFile && "DISPLAY" !in this) {
+        put("DISPLAY", ":1")
+    }
     if (!File(rootfsDir, "usr/share/vulkan/icd.d/virtio_icd.json").isFile) {
         put("LIBGL_ALWAYS_SOFTWARE", "1")
     }
@@ -51,6 +54,9 @@ internal fun resolveExtraRuntimePackages(spec: CatalogManager.ResolvedAppSpec): 
     if (spec.app.quirkProfile == "qt-wayland") {
         if ("qt6-wayland" !in existing) extras.add("qt6-wayland")
         if ("qtwayland5" !in existing) extras.add("qtwayland5")
+    }
+    if (spec.app.quirkProfile in setOf("gtk-xwayland", "x11-xwayland", "gl-wayland")) {
+        if ("xwayland" !in existing) extras.add("xwayland")
     }
     return extras.toList()
 }

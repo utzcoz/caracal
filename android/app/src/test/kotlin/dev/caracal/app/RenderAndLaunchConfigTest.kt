@@ -107,6 +107,13 @@ class RenderAndLaunchConfigTest {
             assertEquals("x11", x11Env["GDK_BACKEND"])
             assertEquals(":1", x11Env["DISPLAY"])
 
+            assertNull(resolveQuirkLaunchEnv("gl-wayland", rootfs)["DISPLAY"])
+            val xwBin = File(rootfs, "usr/bin/Xwayland")
+            xwBin.parentFile?.mkdirs()
+            xwBin.writeText("")
+            assertEquals(":1", resolveQuirkLaunchEnv("gl-wayland", rootfs)["DISPLAY"])
+            assertEquals(":1", resolveQuirkLaunchEnv("wayland-native", rootfs)["DISPLAY"])
+
             val icdFile = File(rootfs, "usr/share/vulkan/icd.d/virtio_icd.json")
             icdFile.parentFile?.mkdirs()
             icdFile.writeText("{}")
@@ -161,6 +168,41 @@ class RenderAndLaunchConfigTest {
         assertEquals(
             listOf("qt6-wayland", "qtwayland5"),
             resolveExtraRuntimePackages(kcalcApp.resolveFor(HostArchitecture.X86_64)),
+        )
+    }
+
+    @Test
+    fun resolveExtraRuntimePackagesIncludesXwaylandDeps() {
+        val blenderApp =
+            CatalogManager.CatalogApp(
+                id = "blender",
+                name = "Blender",
+                summary = "3D",
+                packageName = "blender",
+                version = "4",
+                exec = "blender",
+                packages = listOf("blender"),
+                quirkProfile = "gl-wayland",
+            )
+        assertEquals(
+            listOf("xwayland"),
+            resolveExtraRuntimePackages(blenderApp.resolveFor(HostArchitecture.X86_64)),
+        )
+
+        val gitkApp =
+            CatalogManager.CatalogApp(
+                id = "gitk",
+                name = "Gitk",
+                summary = "Git viewer",
+                packageName = "gitk",
+                version = "2",
+                exec = "gitk",
+                packages = listOf("gitk"),
+                quirkProfile = "x11-xwayland",
+            )
+        assertEquals(
+            listOf("xwayland"),
+            resolveExtraRuntimePackages(gitkApp.resolveFor(HostArchitecture.X86_64)),
         )
     }
 }

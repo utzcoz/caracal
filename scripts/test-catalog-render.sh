@@ -524,7 +524,7 @@ try:
         optional_pkgs = []
         if quirk == "qt-wayland":
             optional_pkgs.extend(["qt6-wayland", "qtwayland5"])
-        if quirk.endswith("xwayland"):
+        if quirk.endswith("xwayland") or quirk == "gl-wayland":
             optional_pkgs.append("xwayland")
         if quirk == "gl-wayland":
             optional_pkgs.append("libgl1-mesa-dri")

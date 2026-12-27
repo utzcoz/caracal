@@ -310,6 +310,7 @@ private object StoreRuntime {
     private const val OP_TIMEOUT_SECONDS = 1800L
     private const val FAILURE_TAIL_LINES = 12
     private const val COMPOSITOR_TIMEOUT_MS = 5_000L
+    private const val XWAYLAND_TIMEOUT_MS = 2_500L
     private const val POLL_MS = 50L
     private const val GUEST_PULSE_SERVER = "unix:/run/user/1000/pulse/native"
     private const val GUEST_SHIM_SO = "/usr/local/lib/libcaracal_shim.so"
@@ -363,14 +364,16 @@ private object StoreRuntime {
                     false
                 }
                 else -> {
+                    ensureGuestRuntimeDirs(env.rootfsDir)
                     CompositorLifecycle.stop(sessionDir, xdgDir)
+                    val xwaylandPresent = File(env.rootfsDir, "usr/bin/Xwayland").isFile
                     val pidPath = "${AppStoreManager.GUEST_SESSION_DIR}/${CompositorLifecycle.PID_FILE}"
                     val compositorEnv = buildMap {
                         put("CARACAL_HOST_DIR", AppStoreManager.GUEST_SESSION_DIR)
                         put("XDG_RUNTIME_DIR", AppStoreManager.GUEST_XDG_DIR)
                         put("WAYLAND_DISPLAY", "wayland-0")
                         put("PULSE_SERVER", GUEST_PULSE_SERVER)
-                        if (File(env.rootfsDir, "usr/bin/Xwayland").isFile) {
+                        if (xwaylandPresent) {
                             put("CARACAL_XWAYLAND", "1")
                         }
                     }
@@ -387,7 +390,14 @@ private object StoreRuntime {
                             persona = TraceboxPersona.COMPOSITOR,
                         )
                     CompositorLifecycle.process = startDetachedShell(env, spec, onOutput, "compositor")
-                    awaitCondition(COMPOSITOR_TIMEOUT_MS) { CaracalHostNative.nativeIsCtrlConnected() }
+                    val connected =
+                        awaitCondition(COMPOSITOR_TIMEOUT_MS) { CaracalHostNative.nativeIsCtrlConnected() }
+                    if (connected && xwaylandPresent) {
+                        awaitCondition(XWAYLAND_TIMEOUT_MS) {
+                            File(env.rootfsDir, "tmp/.X11-unix/X1").exists()
+                        }
+                    }
+                    connected
                 }
             }
         }
@@ -400,9 +410,7 @@ private object StoreRuntime {
         hostArch: HostArchitecture,
         onOutput: (String) -> Unit,
     ): StoreOpResult {
-        File(env.rootfsDir, SubsystemMigrator.DEFAULT_HOME.removePrefix("/")).mkdirs()
-        File(env.rootfsDir, "tmp").mkdirs()
-        File(env.rootfsDir, "usr/local/share/fonts/android").mkdirs()
+        ensureGuestRuntimeDirs(env.rootfsDir)
         val resolved = app.resolveFor(hostArch)
         val effectiveExec = resolveEffectiveLaunchExec(resolved.exec)
         val shimPresent = File(env.rootfsDir, GUEST_SHIM_SO.removePrefix("/")).isFile
@@ -496,6 +504,16 @@ private object StoreRuntime {
         if (existing != null) return existing
         runCatching { RootfsProvisioner.applyGuestOverlay(env.appContext, env.rootfsDir) }
         return candidates.firstOrNull { File(env.rootfsDir, it.removePrefix("/")).exists() }
+    }
+
+    private fun ensureGuestRuntimeDirs(rootfsDir: File) {
+        File(rootfsDir, SubsystemMigrator.DEFAULT_HOME.removePrefix("/")).mkdirs()
+        File(rootfsDir, "tmp/.X11-unix").mkdirs()
+        File(rootfsDir, "dev/shm").mkdirs()
+        if (File(rootfsDir, "var/lib").isDirectory) {
+            File(rootfsDir, "var/lib/xkb").mkdirs()
+        }
+        File(rootfsDir, "usr/local/share/fonts/android").mkdirs()
     }
 
     private fun awaitCondition(timeoutMs: Long, predicate: () -> Boolean): Boolean {
