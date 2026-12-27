@@ -80,6 +80,7 @@ if [[ "${SKIP_BUILD}" -eq 0 ]]; then
     "${DOCKER_IMAGE}" \
     bash -lc '
       set -euo pipefail
+      export PATH="/usr/local/cargo/bin:${PATH}"
       rustup target add aarch64-unknown-linux-gnu >/dev/null 2>&1 || true
       if [ "$(uname -m)" != "aarch64" ]; then
         if ! command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
