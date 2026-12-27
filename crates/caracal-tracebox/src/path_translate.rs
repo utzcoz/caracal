@@ -86,6 +86,7 @@ pub struct PathCtx {
     bind_first_bytes: [bool; 256],
     has_root_bind: bool,
     symlink_cache: RefCell<SymlinkCache>,
+    cwd_cache: RefCell<HashMap<libc::pid_t, Vec<u8>>>,
     scratch: RefCell<PathScratch>,
 }
 
@@ -319,6 +320,7 @@ impl PathCtx {
             bind_first_bytes: [false; 256],
             has_root_bind: false,
             symlink_cache: RefCell::new(SymlinkCache::new()),
+            cwd_cache: RefCell::new(HashMap::new()),
             scratch: RefCell::new(PathScratch::new()),
         })
     }
@@ -339,6 +341,23 @@ impl PathCtx {
 
     pub fn invalidate_symlink_cache(&self) {
         self.symlink_cache.borrow_mut().clear();
+    }
+
+    pub fn invalidate_all_cwds(&self) {
+        self.cwd_cache.borrow_mut().clear();
+    }
+
+    pub fn remove_pid_cwd(&self, pid: libc::pid_t) {
+        self.cwd_cache.borrow_mut().remove(&pid);
+    }
+
+    fn get_or_read_proc_cwd(&self, pid: libc::pid_t) -> Result<Vec<u8>, i32> {
+        if let Some(cached) = self.cwd_cache.borrow().get(&pid) {
+            return Ok(cached.clone());
+        }
+        let cwd = read_proc_cwd(pid)?;
+        self.cwd_cache.borrow_mut().insert(pid, cwd.clone());
+        Ok(cwd)
     }
 
     pub fn has_override_bind(&self, norm_guest: &[u8]) -> bool {
@@ -565,7 +584,7 @@ impl PathCtx {
             pending.extend_from_slice(guest_path);
         } else {
             let base_host = if dirfd == libc::AT_FDCWD {
-                read_proc_cwd(pid)?
+                self.get_or_read_proc_cwd(pid)?
             } else {
                 read_proc_fd(pid, dirfd)?
             };
@@ -1077,5 +1096,29 @@ mod tests {
         assert!(!ctx.has_override_bind(b"/proc/bus/pci/devices"));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cwd_cache_hit_invalidate_and_remove() {
+        let ctx = PathCtx::new(b"/tmp").expect("PathCtx::new(/tmp)");
+        let pid = unsafe { libc::getpid() };
+        let initial = ctx.get_or_read_proc_cwd(pid).expect("read cwd");
+        assert!(!initial.is_empty());
+
+        // Overwrite cached entry to verify subsequent lookup hits cache without reading /proc.
+        let sentinel = b"/caracal-cached-cwd-sentinel".to_vec();
+        ctx.cwd_cache.borrow_mut().insert(pid, sentinel.clone());
+        assert_eq!(ctx.get_or_read_proc_cwd(pid), Ok(sentinel.clone()));
+
+        // remove_pid_cwd evicts only that pid.
+        ctx.remove_pid_cwd(pid + 1);
+        assert_eq!(ctx.get_or_read_proc_cwd(pid), Ok(sentinel.clone()));
+        ctx.remove_pid_cwd(pid);
+        assert_eq!(ctx.get_or_read_proc_cwd(pid), Ok(initial.clone()));
+
+        // invalidate_all_cwds clears cached entries globally.
+        ctx.cwd_cache.borrow_mut().insert(pid, sentinel);
+        ctx.invalidate_all_cwds();
+        assert_eq!(ctx.get_or_read_proc_cwd(pid), Ok(initial));
     }
 }

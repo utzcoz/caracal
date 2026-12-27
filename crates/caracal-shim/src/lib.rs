@@ -14,15 +14,16 @@ mod v4l2;
 use core::ffi::{c_char, c_int, c_long, c_ushort, c_void};
 use core::mem::{size_of, MaybeUninit};
 use core::ptr;
-use core::sync::atomic::{AtomicI32, AtomicU16, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU16, AtomicU32, Ordering};
 use libc::{
-    access, close, fstat, ftruncate, getenv, getgid, getpid, getuid, key_t, mmap, munmap, open,
-    sembuf, semid_ds, shmid_ds, size_t, stat, timespec, unlink, SYS_futex, EAGAIN, EEXIST, EFAULT,
-    EFBIG, EINTR, EINVAL, ENOSPC, ETIMEDOUT, FUTEX_WAIT, FUTEX_WAKE, IPC_CREAT, IPC_EXCL,
-    IPC_NOWAIT, IPC_PRIVATE, IPC_RMID, IPC_STAT, LOCK_EX, LOCK_UN, MAP_FAILED, MAP_FIXED,
-    MAP_SHARED, O_CLOEXEC, O_CREAT, O_EXCL, O_RDWR, PROT_READ, PROT_WRITE, SHM_RDONLY, S_IFDIR,
-    S_IFMT, W_OK, X_OK,
+    access, close, fstat, ftruncate, getenv, getpid, key_t, mmap, munmap, open, sembuf, semid_ds,
+    shmid_ds, size_t, stat, timespec, unlink, SYS_futex, EAGAIN, EEXIST, EFAULT, EFBIG, EINTR,
+    EINVAL, ENOSPC, ETIMEDOUT, FUTEX_WAIT, FUTEX_WAKE, IPC_CREAT, IPC_EXCL, IPC_NOWAIT,
+    IPC_PRIVATE, IPC_RMID, IPC_STAT, LOCK_EX, LOCK_UN, MAP_FAILED, MAP_FIXED, MAP_SHARED,
+    O_CLOEXEC, O_CREAT, O_EXCL, O_RDWR, PROT_READ, PROT_WRITE, SHM_RDONLY, S_IFDIR, S_IFMT, W_OK,
+    X_OK,
 };
+use std::sync::OnceLock;
 
 const MAX_SHM_SLOTS: usize = 256;
 const MAX_SEM_SETS: usize = 256;
@@ -996,6 +997,124 @@ pub unsafe extern "C" fn semctl(semid: c_int, semnum: c_int, cmd: c_int, arg: us
     ret
 }
 
+fn parse_virt_id_bytes(raw: &[u8]) -> Option<u32> {
+    if raw.is_empty() || !raw.iter().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut val = 0u64;
+    for &b in raw {
+        val = val.checked_mul(10)?.checked_add(u64::from(b - b'0'))?;
+        if val > u64::from(u32::MAX) {
+            return None;
+        }
+    }
+    Some(val as u32)
+}
+
+unsafe fn read_virt_id_env(name: *const c_char) -> Option<u32> {
+    let ptr = getenv(name);
+    if ptr.is_null() {
+        return None;
+    }
+    let len = c_strlen(ptr);
+    let bytes = core::slice::from_raw_parts(ptr.cast::<u8>(), len);
+    parse_virt_id_bytes(bytes)
+}
+
+type IdFn = unsafe extern "C" fn() -> libc::uid_t;
+
+static VIRT_UID_CACHE: OnceLock<Option<u32>> = OnceLock::new();
+static VIRT_GID_CACHE: OnceLock<Option<u32>> = OnceLock::new();
+static REAL_GETUID: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+static REAL_GETEUID: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+static REAL_GETGID: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+static REAL_GETEGID: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+
+unsafe fn resolve_id_fn(cache: &AtomicPtr<c_void>, sym: *const c_char) -> Option<IdFn> {
+    let cur = cache.load(Ordering::Acquire);
+    if !cur.is_null() {
+        return Some(core::mem::transmute::<*mut c_void, IdFn>(cur));
+    }
+    let resolved = libc::dlsym(libc::RTLD_NEXT, sym);
+    if resolved.is_null() {
+        return None;
+    }
+    cache.store(resolved, Ordering::Release);
+    Some(core::mem::transmute::<*mut c_void, IdFn>(resolved))
+}
+
+/// Fast-path `getuid(2)` returning cached `CARACAL_VIRT_UID` when configured.
+///
+/// # Safety
+/// Matches the standard C `getuid(2)` contract.
+#[no_mangle]
+pub unsafe extern "C" fn getuid() -> libc::uid_t {
+    if let Some(uid) =
+        *VIRT_UID_CACHE.get_or_init(|| read_virt_id_env(c"CARACAL_VIRT_UID".as_ptr()))
+    {
+        return uid;
+    }
+    if let Some(f) = resolve_id_fn(&REAL_GETUID, c"getuid".as_ptr()) {
+        f()
+    } else {
+        libc::syscall(libc::SYS_getuid) as libc::uid_t
+    }
+}
+
+/// Fast-path `geteuid(2)` returning cached `CARACAL_VIRT_UID` when configured.
+///
+/// # Safety
+/// Matches the standard C `geteuid(2)` contract.
+#[no_mangle]
+pub unsafe extern "C" fn geteuid() -> libc::uid_t {
+    if let Some(uid) =
+        *VIRT_UID_CACHE.get_or_init(|| read_virt_id_env(c"CARACAL_VIRT_UID".as_ptr()))
+    {
+        return uid;
+    }
+    if let Some(f) = resolve_id_fn(&REAL_GETEUID, c"geteuid".as_ptr()) {
+        f()
+    } else {
+        libc::syscall(libc::SYS_geteuid) as libc::uid_t
+    }
+}
+
+/// Fast-path `getgid(2)` returning cached `CARACAL_VIRT_GID` when configured.
+///
+/// # Safety
+/// Matches the standard C `getgid(2)` contract.
+#[no_mangle]
+pub unsafe extern "C" fn getgid() -> libc::gid_t {
+    if let Some(gid) =
+        *VIRT_GID_CACHE.get_or_init(|| read_virt_id_env(c"CARACAL_VIRT_GID".as_ptr()))
+    {
+        return gid;
+    }
+    if let Some(f) = resolve_id_fn(&REAL_GETGID, c"getgid".as_ptr()) {
+        f()
+    } else {
+        libc::syscall(libc::SYS_getgid) as libc::gid_t
+    }
+}
+
+/// Fast-path `getegid(2)` returning cached `CARACAL_VIRT_GID` when configured.
+///
+/// # Safety
+/// Matches the standard C `getegid(2)` contract.
+#[no_mangle]
+pub unsafe extern "C" fn getegid() -> libc::gid_t {
+    if let Some(gid) =
+        *VIRT_GID_CACHE.get_or_init(|| read_virt_id_env(c"CARACAL_VIRT_GID".as_ptr()))
+    {
+        return gid;
+    }
+    if let Some(f) = resolve_id_fn(&REAL_GETEGID, c"getegid".as_ptr()) {
+        f()
+    } else {
+        libc::syscall(libc::SYS_getegid) as libc::gid_t
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1038,5 +1157,16 @@ mod tests {
             assert_eq!(c_strlen(c"caracal".as_ptr()), 7);
             assert_eq!(c_strlen(c"".as_ptr()), 0);
         }
+    }
+
+    #[test]
+    fn parse_virt_id_bytes_validates_u32() {
+        assert_eq!(parse_virt_id_bytes(b"1000"), Some(1000));
+        assert_eq!(parse_virt_id_bytes(b"0"), Some(0));
+        assert_eq!(parse_virt_id_bytes(b"4294967295"), Some(u32::MAX));
+        assert_eq!(parse_virt_id_bytes(b""), None);
+        assert_eq!(parse_virt_id_bytes(b"-1"), None);
+        assert_eq!(parse_virt_id_bytes(b"1000a"), None);
+        assert_eq!(parse_virt_id_bytes(b"4294967296"), None);
     }
 }

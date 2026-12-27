@@ -754,6 +754,7 @@ impl ExecMmapCache {
 
 struct RunnerCfg {
     paths: Arc<Mutex<PathCtx>>,
+    rootfs_bytes: Vec<u8>,
     vlinks: Mutex<VirtualLinks>,
     vlinks_nonempty: AtomicBool,
     exec_mmap_cache: Mutex<ExecMmapCache>,
@@ -961,6 +962,72 @@ fn format_proc_fd_cstr(pid: libc::pid_t, fd: libc::c_int, out: &mut [u8; 48]) ->
     }
     out[pos] = 0;
     Some(pos + 1)
+}
+
+fn readlink_proc_fd_into(pid: libc::pid_t, fd: libc::c_int, out: &mut Vec<u8>) -> bool {
+    out.clear();
+    let mut p = [0u8; 48];
+    let Some(len) = format_proc_fd_cstr(pid, fd, &mut p) else {
+        return false;
+    };
+    if out.capacity() < PATH_MAX {
+        out.reserve(PATH_MAX - out.capacity());
+    }
+    let buf_len = out.capacity().min(PATH_MAX);
+    let n = unsafe {
+        libc::readlink(
+            p[..len].as_ptr().cast(),
+            out.as_mut_ptr().cast(),
+            buf_len - 1,
+        )
+    };
+    if n > 0 {
+        unsafe {
+            out.set_len(n as usize);
+        }
+        true
+    } else {
+        false
+    }
+}
+
+fn virtual_owner_for_host_fd_path(
+    cred: &VirtCred,
+    rootfs_bytes: &[u8],
+    host_path: Option<&[u8]>,
+) -> (u32, u32) {
+    if cred.uid == 0 {
+        return (0, 0);
+    }
+    let Some(host) = host_path else {
+        return (cred.uid, cred.gid);
+    };
+    let Some(rest) = host.strip_prefix(rootfs_bytes) else {
+        return (cred.uid, cred.gid);
+    };
+    let guest_rel = if rest.is_empty() {
+        b"/".as_slice()
+    } else if rest[0] == b'/' {
+        rest
+    } else {
+        return (cred.uid, cred.gid);
+    };
+    if matches!(guest_rel, b"/" | b"/tmp" | b"/tmp/.X11-unix" | b"/var/tmp") {
+        return (0, 0);
+    }
+    let sys_roots: &[&[u8]] = &[
+        b"/usr", b"/bin", b"/sbin", b"/lib", b"/lib64", b"/etc", b"/opt",
+    ];
+    let has_prefix = |path: &[u8], prefix: &[u8]| {
+        path.starts_with(prefix)
+            && (path.len() == prefix.len() || path.get(prefix.len()) == Some(&b'/'))
+    };
+    if sys_roots.iter().any(|p| has_prefix(guest_rel, p))
+        || (has_prefix(guest_rel, b"/var") && !guest_rel.starts_with(b"/var/tmp/"))
+    {
+        return (0, 0);
+    }
+    (cred.uid, cred.gid)
 }
 
 fn readlink_proc_fd(pid: libc::pid_t, fd: libc::c_int) -> Option<Vec<u8>> {
@@ -2132,9 +2199,15 @@ fn handle_seccomp_stop_inner(
                     (0, 0)
                 } else {
                     let fd = regs_get_arg(&cr, 0) as libc::c_int;
-                    let guest_path =
-                        readlink_proc_fd(ps.pid, fd).map(|h| cfg.lock_paths().host_to_guest(&h));
-                    virtual_owner_for_guest_path(&cfg.cred, guest_path.as_deref())
+                    let mut host_buf = std::mem::take(&mut ps.host_path_buf);
+                    let got = readlink_proc_fd_into(ps.pid, fd, &mut host_buf);
+                    let owner = virtual_owner_for_host_fd_path(
+                        &cfg.cred,
+                        &cfg.rootfs_bytes,
+                        got.then_some(host_buf.as_slice()),
+                    );
+                    ps.host_path_buf = host_buf;
+                    owner
                 };
                 ps.restore_arg0_idx = None;
                 ps.restore_arg0_val = 0;
@@ -2143,6 +2216,12 @@ fn handle_seccomp_stop_inner(
                 ps.stat_nlink = None;
                 ps.stat_owner = Some(owner);
                 ps.pend = Pend::StatFixup;
+                return;
+            }
+            libc::SYS_fchdir => {
+                ps.restore_arg0_idx = None;
+                ps.restore_arg0_val = 0;
+                ps.pend = Pend::ChdirInvalidate;
                 return;
             }
             libc::SYS_getsockopt => {
@@ -2834,7 +2913,9 @@ fn handle_seccomp_stop_inner(
                     let _ = regs_set(ps.pid, &cr);
                     ps.restore_arg0_idx = Some(0);
                     ps.restore_arg0_val = orig0;
-                    ps.pend = if chown_fallback {
+                    ps.pend = if nr == libc::SYS_chdir {
+                        Pend::ChdirInvalidate
+                    } else if chown_fallback {
                         Pend::ChownFallback
                     } else if stat_nlink.is_some() || stat_owner.is_some() {
                         ps.stat_buf_addr = regs_get_arg(&cr, 1);
@@ -2845,6 +2926,10 @@ fn handle_seccomp_stop_inner(
                     } else {
                         Pend::RestoreOne
                     };
+                } else if nr == libc::SYS_chdir {
+                    ps.restore_arg0_idx = None;
+                    ps.restore_arg0_val = 0;
+                    ps.pend = Pend::ChdirInvalidate;
                 } else if chown_fallback {
                     ps.restore_arg0_idx = None;
                     ps.restore_arg0_val = 0;
@@ -3152,6 +3237,19 @@ fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
             }
             if dirty {
                 let _ = regs_set(ps.pid, &cr);
+            }
+            false
+        }
+        Pend::ChdirInvalidate => {
+            if let Some(idx) = ps.restore_arg0_idx.take() {
+                if !(cfg!(target_arch = "aarch64") && idx == 0) {
+                    regs_set_arg(&mut cr, idx, ps.restore_arg0_val);
+                    let _ = regs_set(ps.pid, &cr);
+                }
+                ps.restore_arg0_val = 0;
+            }
+            if regs_get_ret(&cr) == 0 {
+                cfg.lock_paths().invalidate_all_cwds();
             }
             false
         }
@@ -3492,9 +3590,11 @@ fn main() -> ExitCode {
         }
     }
 
+    let rootfs_bytes = paths.rootfs.clone();
     let paths = Arc::new(Mutex::new(paths));
     let cfg = RunnerCfg {
         paths,
+        rootfs_bytes,
         vlinks: Mutex::new(VirtualLinks::default()),
         vlinks_nonempty: AtomicBool::new(false),
         exec_mmap_cache: Mutex::new(ExecMmapCache::new()),
@@ -3760,6 +3860,7 @@ fn main() -> ExitCode {
                 };
             }
             reconcile_exit_event(&mut procs, &mut early_exited, &mut alive, child, pid);
+            cfg.lock_paths().remove_pid_cwd(pid);
             if let Some(prof) = profiler.as_mut() {
                 prof.last_nr.remove(&pid);
             }
@@ -4857,11 +4958,92 @@ mod tests {
     }
 
     #[test]
+    fn virtual_owner_for_host_fd_path_classifies_paths() {
+        let cred = VirtCred {
+            enabled: true,
+            uid: 1000,
+            gid: 1000,
+            groups: vec![1000],
+        };
+        let rootfs = b"/data/user/0/dev.caracal.app.play/files/rootfs";
+        assert_eq!(
+            virtual_owner_for_host_fd_path(&cred, rootfs, Some(rootfs)),
+            (0, 0)
+        );
+        assert_eq!(
+            virtual_owner_for_host_fd_path(
+                &cred,
+                rootfs,
+                Some(b"/data/user/0/dev.caracal.app.play/files/rootfs/usr/lib/libc.so.6")
+            ),
+            (0, 0)
+        );
+        assert_eq!(
+            virtual_owner_for_host_fd_path(
+                &cred,
+                rootfs,
+                Some(b"/data/user/0/dev.caracal.app.play/files/rootfs/etc/hosts")
+            ),
+            (0, 0)
+        );
+        assert_eq!(
+            virtual_owner_for_host_fd_path(
+                &cred,
+                rootfs,
+                Some(b"/data/user/0/dev.caracal.app.play/files/rootfs/var/lib/dpkg/status")
+            ),
+            (0, 0)
+        );
+        assert_eq!(
+            virtual_owner_for_host_fd_path(
+                &cred,
+                rootfs,
+                Some(b"/data/user/0/dev.caracal.app.play/files/rootfs/var/tmp/foo")
+            ),
+            (1000, 1000)
+        );
+        assert_eq!(
+            virtual_owner_for_host_fd_path(
+                &cred,
+                rootfs,
+                Some(b"/data/user/0/dev.caracal.app.play/files/rootfs/home/caracal/doc.txt")
+            ),
+            (1000, 1000)
+        );
+        assert_eq!(
+            virtual_owner_for_host_fd_path(&cred, rootfs, Some(b"pipe:[12345]")),
+            (1000, 1000)
+        );
+        assert_eq!(
+            virtual_owner_for_host_fd_path(&cred, rootfs, Some(b"socket:[999]")),
+            (1000, 1000)
+        );
+        assert_eq!(
+            virtual_owner_for_host_fd_path(&cred, rootfs, Some(b"/memfd:wayland-shm")),
+            (1000, 1000)
+        );
+        assert_eq!(
+            virtual_owner_for_host_fd_path(&cred, rootfs, None),
+            (1000, 1000)
+        );
+        assert_eq!(
+            virtual_owner_for_host_fd_path(
+                &VirtCred::fake_root(),
+                rootfs,
+                Some(b"/data/user/0/dev.caracal.app.play/files/rootfs/home/caracal/a")
+            ),
+            (0, 0)
+        );
+    }
+
+    #[test]
     fn android_override_bind_unblocks_synthetic_proc_file() {
         let mut paths = PathCtx::new(b"/tmp").expect("PathCtx::new(/tmp)");
         paths.add_default_binds();
+        let rootfs_bytes = paths.rootfs.clone();
         let cfg = RunnerCfg {
             paths: Arc::new(Mutex::new(paths)),
+            rootfs_bytes,
             vlinks: Mutex::new(VirtualLinks::default()),
             vlinks_nonempty: AtomicBool::new(false),
             exec_mmap_cache: Mutex::new(ExecMmapCache::new()),

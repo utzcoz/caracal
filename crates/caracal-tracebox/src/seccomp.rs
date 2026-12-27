@@ -250,6 +250,7 @@ fn collect_rules(
     push_trace(libc::SYS_statfs as u32);
     push_trace(libc::SYS_inotify_add_watch as u32);
     push_trace(libc::SYS_chdir as u32);
+    push_trace(libc::SYS_fchdir as u32);
     push_trace(libc::SYS_getcwd as u32);
     push_trace(libc::SYS_truncate as u32);
     push_trace(libc::SYS_getxattr as u32);

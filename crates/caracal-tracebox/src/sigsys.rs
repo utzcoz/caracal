@@ -24,6 +24,7 @@ pub enum Pend {
     StatFixup,
     PeerCred,
     BindAlias,
+    ChdirInvalidate,
 }
 
 impl Pend {
