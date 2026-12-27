@@ -10,7 +10,9 @@ use arch::{
     regs_get, regs_get_arg, regs_get_nr, regs_get_ret, regs_get_sp, regs_rewind_syscall, regs_set,
     regs_set_arg, regs_set_nr, regs_set_ret, regs_skip_syscall, CaracalRegs,
 };
-use mem_io::{mem_read, mem_read_cstr, mem_write, mem_write_cstr, used_ptrace_fallback};
+use mem_io::{
+    mem_read, mem_read_cstr, mem_read_cstr_into, mem_write, mem_write_cstr, used_ptrace_fallback,
+};
 use path_translate::{PathCtx, MAX_BINDS, PATH_MAX};
 use sigsys::{handle_sigsys, Pend, ProcState};
 
@@ -1263,6 +1265,56 @@ fn rewrite_path_arg(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn rewrite_guest_path_arg_into(
+    cfg: &RunnerCfg,
+    pid: libc::pid_t,
+    cr: &mut CaracalRegs,
+    arg_idx: usize,
+    orig_ptr: u64,
+    guest_path: &[u8],
+    dirfd: libc::c_int,
+    follow_last: bool,
+    scratch_addr: u64,
+    deny_readonly: bool,
+    host_out: &mut Vec<u8>,
+) -> Result<(Option<u64>, bool), i32> {
+    if guest_path.is_empty() {
+        host_out.clear();
+        return Ok((None, false));
+    }
+    let check_protected = deny_readonly && cfg.cred.is_virt_user();
+    let (is_ro, resolved_guest) = {
+        let paths = cfg.lock_paths();
+        let Ok(ro) = paths.guest_to_host_into(pid, dirfd, guest_path, follow_last, host_out) else {
+            host_out.clear();
+            return Ok((None, false));
+        };
+        let rg = if check_protected {
+            Some(paths.host_to_guest(host_out))
+        } else {
+            None
+        };
+        (ro, rg)
+    };
+    if deny_readonly && is_ro {
+        return Err(-libc::EROFS);
+    }
+    if let Some(rg) = resolved_guest {
+        if is_protected_system_path(&rg) {
+            return Err(-libc::EACCES);
+        }
+    }
+    if guest_path == host_out.as_slice() {
+        return Ok((None, true));
+    }
+    if mem_write_cstr(pid, scratch_addr, host_out).is_err() {
+        return Ok((None, true));
+    }
+    regs_set_arg(cr, arg_idx, scratch_addr);
+    Ok((Some(orig_ptr), true))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn rewrite_guest_path_arg(
     cfg: &RunnerCfg,
     pid: libc::pid_t,
@@ -1275,38 +1327,21 @@ fn rewrite_guest_path_arg(
     scratch_addr: u64,
     deny_readonly: bool,
 ) -> Result<(Option<u64>, Option<Vec<u8>>), i32> {
-    if guest_path.is_empty() {
-        return Ok((None, None));
-    }
-    let check_protected = deny_readonly && cfg.cred.is_virt_user();
-    let (host_path, is_ro, resolved_guest) = {
-        let paths = cfg.lock_paths();
-        let Ok((hp, ro)) = paths.guest_to_host_ex(pid, dirfd, guest_path, follow_last) else {
-            return Ok((None, None));
-        };
-        let rg = if check_protected {
-            Some(paths.host_to_guest(&hp))
-        } else {
-            None
-        };
-        (hp, ro, rg)
-    };
-    if deny_readonly && is_ro {
-        return Err(-libc::EROFS);
-    }
-    if let Some(rg) = resolved_guest {
-        if is_protected_system_path(&rg) {
-            return Err(-libc::EACCES);
-        }
-    }
-    if guest_path == host_path.as_slice() {
-        return Ok((None, Some(host_path)));
-    }
-    if mem_write_cstr(pid, scratch_addr, &host_path).is_err() {
-        return Ok((None, Some(host_path)));
-    }
-    regs_set_arg(cr, arg_idx, scratch_addr);
-    Ok((Some(orig_ptr), Some(host_path)))
+    let mut host_path = Vec::new();
+    let (orig_opt, has_host) = rewrite_guest_path_arg_into(
+        cfg,
+        pid,
+        cr,
+        arg_idx,
+        orig_ptr,
+        guest_path,
+        dirfd,
+        follow_last,
+        scratch_addr,
+        deny_readonly,
+        &mut host_path,
+    )?;
+    Ok((orig_opt, has_host.then_some(host_path)))
 }
 
 fn fnv1a_64_bytes(seed: u64, bytes: &[u8]) -> u64 {
@@ -2353,13 +2388,15 @@ fn handle_seccomp_stop_inner(
             _ => false,
         };
         let orig_ptr = regs_get_arg(&cr, 1);
-        let guest_path = if orig_ptr == 0 {
-            Vec::new()
-        } else if let Ok(p) = mem_read_cstr(ps.pid, orig_ptr, PATH_MAX) {
-            p
-        } else {
+        let mut guest_buf = std::mem::take(&mut ps.guest_path_buf);
+        let mut host_buf = std::mem::take(&mut ps.host_path_buf);
+        if orig_ptr == 0 {
+            guest_buf.clear();
+        } else if mem_read_cstr_into(ps.pid, orig_ptr, PATH_MAX, &mut guest_buf).is_err() {
+            ps.guest_path_buf = guest_buf;
+            ps.host_path_buf = host_buf;
             return;
-        };
+        }
         if cfg!(target_os = "android")
             && matches!(
                 nr,
@@ -2368,17 +2405,21 @@ fn handle_seccomp_stop_inner(
             && is_android_devpts_target(
                 ps.pid,
                 dirfd,
-                &guest_path,
+                &guest_buf,
                 allow_empty_path || (nr == libc::SYS_utimensat && orig_ptr == 0),
             )
         {
+            ps.guest_path_buf = guest_buf;
+            ps.host_path_buf = host_buf;
             handle_emulate_ret(ps, &mut cr, 0);
             return;
         }
         if cfg!(target_os = "android")
             && matches!(nr, libc::SYS_openat | SYS_OPENAT2)
-            && is_android_selinux_blocked_open(cfg, ps.pid, dirfd, &guest_path)
+            && is_android_selinux_blocked_open(cfg, ps.pid, dirfd, &guest_buf)
         {
+            ps.guest_path_buf = guest_buf;
+            ps.host_path_buf = host_buf;
             handle_emulate_ret(ps, &mut cr, -(libc::EACCES as i64));
             return;
         }
@@ -2387,18 +2428,20 @@ fn handle_seccomp_stop_inner(
                 nr,
                 libc::SYS_newfstatat | SYS_STATX | libc::SYS_faccessat | SYS_FACCESSAT2
             )
-            && is_android_selinux_blocked_stat_path(cfg, ps.pid, dirfd, &guest_path)
+            && is_android_selinux_blocked_stat_path(cfg, ps.pid, dirfd, &guest_buf)
         {
+            ps.guest_path_buf = guest_buf;
+            ps.host_path_buf = host_buf;
             handle_emulate_ret(ps, &mut cr, -(libc::ENOENT as i64));
             return;
         }
         let need_nlink = matches!(nr, libc::SYS_newfstatat | SYS_STATX) && !cfg.vlinks_is_empty();
         let need_owner = cfg.cred.enabled && matches!(nr, libc::SYS_newfstatat | SYS_STATX);
-        let skip_rewrite = orig_ptr == 0 || (allow_empty_path && guest_path.is_empty());
+        let skip_rewrite = orig_ptr == 0 || (allow_empty_path && guest_buf.is_empty());
         if skip_rewrite {
             let empty_host = if (need_nlink || (need_owner && !cfg.cred.is_fake_root()))
                 && allow_empty_path
-                && guest_path.is_empty()
+                && guest_buf.is_empty()
             {
                 readlink_proc_fd(ps.pid, dirfd)
             } else {
@@ -2409,7 +2452,7 @@ fn handle_seccomp_stop_inner(
             } else {
                 None
             };
-            let stat_owner = if need_owner && allow_empty_path && guest_path.is_empty() {
+            let stat_owner = if need_owner && allow_empty_path && guest_buf.is_empty() {
                 if cfg.cred.is_fake_root() {
                     Some((0, 0))
                 } else {
@@ -2434,38 +2477,41 @@ fn handle_seccomp_stop_inner(
                 ps.stat_owner = stat_owner;
                 ps.pend = Pend::StatFixup;
             }
+            ps.guest_path_buf = guest_buf;
+            ps.host_path_buf = host_buf;
             return;
         }
         if nr == libc::SYS_unlinkat {
             cfg.lock_paths().invalidate_symlink_cache();
         }
-        match rewrite_guest_path_arg(
+        let rw_res = rewrite_guest_path_arg_into(
             cfg,
             ps.pid,
             &mut cr,
             1,
             orig_ptr,
-            &guest_path,
+            &guest_buf,
             dirfd,
             follow,
             scratch,
             deny_ro,
-        ) {
-            Ok((orig_opt, host_opt)) => {
-                let stat_nlink = if need_nlink {
-                    host_opt.as_deref().and_then(|h| cfg.vlinks_live_nlink(h))
+            &mut host_buf,
+        );
+        match rw_res {
+            Ok((orig_opt, has_host)) => {
+                let stat_nlink = if need_nlink && has_host {
+                    cfg.vlinks_live_nlink(&host_buf)
                 } else {
                     None
                 };
                 let stat_owner = if need_owner {
                     if cfg.cred.is_fake_root() {
                         Some((0, 0))
-                    } else {
-                        let gp = host_opt
-                            .as_deref()
-                            .map(|h| cfg.lock_paths().host_to_guest(h))
-                            .unwrap_or_else(|| guest_path.clone());
+                    } else if has_host {
+                        let gp = cfg.lock_paths().host_to_guest(&host_buf);
                         Some(virtual_owner_for_guest_path(&cfg.cred, Some(&gp)))
+                    } else {
+                        Some(virtual_owner_for_guest_path(&cfg.cred, Some(&guest_buf)))
                     }
                 } else {
                     None
@@ -2501,6 +2547,8 @@ fn handle_seccomp_stop_inner(
             }
             Err(e) => handle_emulate_ret(ps, &mut cr, e as i64),
         }
+        ps.guest_path_buf = guest_buf;
+        ps.host_path_buf = host_buf;
         return;
     }
 
@@ -2720,41 +2768,43 @@ fn handle_seccomp_stop_inner(
         #[cfg(not(target_arch = "x86_64"))]
         let is_legacy_stat = false;
         let orig_ptr = regs_get_arg(&cr, 0);
+        let mut guest_buf = std::mem::take(&mut ps.guest_path_buf);
+        let mut host_buf = std::mem::take(&mut ps.host_path_buf);
         let rewrite_res = if orig_ptr == 0 {
-            Ok((None, None))
+            Ok((None, false))
+        } else if mem_read_cstr_into(ps.pid, orig_ptr, PATH_MAX, &mut guest_buf).is_ok() {
+            rewrite_guest_path_arg_into(
+                cfg,
+                ps.pid,
+                &mut cr,
+                0,
+                orig_ptr,
+                &guest_buf,
+                libc::AT_FDCWD,
+                follow_arg0,
+                scratch,
+                deny_ro0,
+                &mut host_buf,
+            )
         } else {
-            match mem_read_cstr(ps.pid, orig_ptr, PATH_MAX) {
-                Ok(gp) => rewrite_guest_path_arg(
-                    cfg,
-                    ps.pid,
-                    &mut cr,
-                    0,
-                    orig_ptr,
-                    &gp,
-                    libc::AT_FDCWD,
-                    follow_arg0,
-                    scratch,
-                    deny_ro0,
-                ),
-                Err(_) => Ok((None, None)),
-            }
+            Ok((None, false))
         };
         match rewrite_res {
-            Ok((orig_opt, host_opt)) => {
+            Ok((orig_opt, has_host)) => {
                 let (stat_nlink, stat_owner) = if is_legacy_stat {
-                    let nlink = if !cfg.vlinks_is_empty() {
-                        host_opt.as_deref().and_then(|h| cfg.vlinks_live_nlink(h))
+                    let nlink = if !cfg.vlinks_is_empty() && has_host {
+                        cfg.vlinks_live_nlink(&host_buf)
                     } else {
                         None
                     };
                     let owner = if cfg.cred.enabled {
                         if cfg.cred.is_fake_root() {
                             Some((0, 0))
+                        } else if has_host {
+                            let gp = cfg.lock_paths().host_to_guest(&host_buf);
+                            Some(virtual_owner_for_guest_path(&cfg.cred, Some(&gp)))
                         } else {
-                            let gp = host_opt
-                                .as_deref()
-                                .map(|h| cfg.lock_paths().host_to_guest(h));
-                            Some(virtual_owner_for_guest_path(&cfg.cred, gp.as_deref()))
+                            Some(virtual_owner_for_guest_path(&cfg.cred, None))
                         }
                     } else {
                         None
@@ -2794,6 +2844,8 @@ fn handle_seccomp_stop_inner(
             }
             Err(e) => handle_emulate_ret(ps, &mut cr, e as i64),
         }
+        ps.guest_path_buf = guest_buf;
+        ps.host_path_buf = host_buf;
         return;
     }
 

@@ -62,12 +62,31 @@ impl SymlinkCache {
     }
 }
 
+struct PathScratch {
+    pending: Vec<u8>,
+    next_pending: Vec<u8>,
+    resolved_guest: Vec<u8>,
+    candidate_host: Vec<u8>,
+}
+
+impl PathScratch {
+    fn new() -> Self {
+        Self {
+            pending: Vec::with_capacity(256),
+            next_pending: Vec::with_capacity(256),
+            resolved_guest: Vec::with_capacity(256),
+            candidate_host: Vec::with_capacity(256),
+        }
+    }
+}
+
 pub struct PathCtx {
     pub rootfs: Vec<u8>,
     binds: Vec<BindEntry>,
     bind_first_bytes: [bool; 256],
     has_root_bind: bool,
     symlink_cache: RefCell<SymlinkCache>,
+    scratch: RefCell<PathScratch>,
 }
 
 enum ReadlinkRes {
@@ -300,6 +319,7 @@ impl PathCtx {
             bind_first_bytes: [false; 256],
             has_root_bind: false,
             symlink_cache: RefCell::new(SymlinkCache::new()),
+            scratch: RefCell::new(PathScratch::new()),
         })
     }
 
@@ -513,12 +533,36 @@ impl PathCtx {
         guest_path: &[u8],
         follow_last_symlink: bool,
     ) -> Result<(Vec<u8>, bool), i32> {
+        let mut out = Vec::new();
+        let ro = self.guest_to_host_into(pid, dirfd, guest_path, follow_last_symlink, &mut out)?;
+        Ok((out, ro))
+    }
+
+    /// Translates a guest path into `out`, returning `is_readonly_bind` while
+    /// reusing internal scratch buffers to avoid per-syscall heap allocations.
+    pub fn guest_to_host_into(
+        &self,
+        pid: libc::pid_t,
+        dirfd: libc::c_int,
+        guest_path: &[u8],
+        follow_last_symlink: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<bool, i32> {
         if guest_path.is_empty() {
             return Err(-libc::ENOENT);
         }
 
-        let mut pending = if guest_path[0] == b'/' {
-            guest_path.to_vec()
+        let mut sc = self.scratch.borrow_mut();
+        let PathScratch {
+            pending,
+            next_pending,
+            resolved_guest,
+            candidate_host,
+        } = &mut *sc;
+
+        pending.clear();
+        if guest_path[0] == b'/' {
+            pending.extend_from_slice(guest_path);
         } else {
             let base_host = if dirfd == libc::AT_FDCWD {
                 read_proc_cwd(pid)?
@@ -529,17 +573,14 @@ impl PathCtx {
             if base_guest.len() + 1 + guest_path.len() >= PATH_MAX {
                 return Err(-libc::ENAMETOOLONG);
             }
-            let mut joined = Vec::with_capacity(base_guest.len() + 1 + guest_path.len());
-            joined.extend_from_slice(&base_guest);
-            joined.push(b'/');
-            joined.extend_from_slice(guest_path);
-            joined
-        };
+            pending.extend_from_slice(&base_guest);
+            pending.push(b'/');
+            pending.extend_from_slice(guest_path);
+        }
 
         // Walk components resolving guest symlinks inside rootfs, reusing buffers.
-        let mut resolved_guest: Vec<u8> = Vec::with_capacity(pending.len().max(64) + 16);
+        resolved_guest.clear();
         resolved_guest.push(b'/');
-        let mut candidate_host: Vec<u8> = Vec::with_capacity(self.rootfs.len() + pending.len() + 2);
         let mut sym_depth = 0usize;
         let mut pos = 0usize;
         let mut ancestor_missing = false;
@@ -567,7 +608,7 @@ impl PathCtx {
                 continue;
             }
             if comp == b".." {
-                if resolved_guest != b"/" {
+                if resolved_guest.as_slice() != b"/" {
                     if let Some(sl) = resolved_guest.iter().rposition(|&b| b == b'/') {
                         if sl == 0 {
                             resolved_guest.truncate(1);
@@ -596,72 +637,88 @@ impl PathCtx {
             }
 
             let (is_bind, readonly) =
-                self.map_abs_guest_to_host_into(&resolved_guest, &mut candidate_host)?;
+                self.map_abs_guest_to_host_into(resolved_guest, candidate_host)?;
 
             // Do not rewrite symlinks inside bind mounts (/proc, /dev, /sys).
             if is_bind {
                 if is_last {
-                    return Ok((candidate_host, readonly));
+                    out.clear();
+                    out.extend_from_slice(candidate_host);
+                    return Ok(readonly);
                 }
                 ancestor_missing = false;
                 continue;
             }
 
             if (!is_last || follow_last_symlink) && !ancestor_missing {
-                let cached = self
-                    .symlink_cache
-                    .borrow_mut()
-                    .get(&resolved_guest)
-                    .map(|opt| opt.map(|slice| slice.to_vec()));
-                let link_opt = match cached {
-                    Some(opt) => opt,
+                let mut cache = self.symlink_cache.borrow_mut();
+                let link_hit = match cache.get(resolved_guest) {
+                    Some(Some(target)) => {
+                        next_pending.clear();
+                        let rem = &pending[pos..];
+                        if target.len() + rem.len() >= PATH_MAX {
+                            return Err(-libc::ENAMETOOLONG);
+                        }
+                        if target.first() == Some(&b'/') {
+                            resolved_guest.clear();
+                            resolved_guest.push(b'/');
+                        } else {
+                            resolved_guest.truncate(prev_len);
+                        }
+                        next_pending.extend_from_slice(target);
+                        next_pending.extend_from_slice(rem);
+                        Some(true)
+                    }
+                    Some(None) => Some(false),
+                    None => None,
+                };
+                drop(cache);
+
+                let followed = match link_hit {
+                    Some(v) => v,
                     None => {
                         candidate_host.push(0);
-                        let res = readlink_host_cstr(&candidate_host);
+                        let res = readlink_host_cstr(candidate_host);
                         candidate_host.pop();
                         match res {
                             ReadlinkRes::Link(target) => {
+                                let rem = &pending[pos..];
+                                if target.len() + rem.len() >= PATH_MAX {
+                                    return Err(-libc::ENAMETOOLONG);
+                                }
+                                next_pending.clear();
+                                next_pending.extend_from_slice(&target);
+                                next_pending.extend_from_slice(rem);
                                 self.symlink_cache
                                     .borrow_mut()
-                                    .insert(&resolved_guest, Some(target.clone()));
-                                Some(target)
+                                    .insert(resolved_guest, Some(target));
+                                if next_pending.first() == Some(&b'/') {
+                                    resolved_guest.clear();
+                                    resolved_guest.push(b'/');
+                                } else {
+                                    resolved_guest.truncate(prev_len);
+                                }
+                                true
                             }
                             ReadlinkRes::NotLink => {
-                                self.symlink_cache
-                                    .borrow_mut()
-                                    .insert(&resolved_guest, None);
-                                None
+                                self.symlink_cache.borrow_mut().insert(resolved_guest, None);
+                                false
                             }
                             ReadlinkRes::Missing => {
-                                // Do not cache missing paths so newly created files/symlinks
-                                // are immediately visible. Skip deeper readlinks unless a bind
-                                // could still exist underneath this guest prefix.
-                                if !self.has_bind_under(&resolved_guest) {
+                                if !self.has_bind_under(resolved_guest) {
                                     ancestor_missing = true;
                                 }
-                                None
+                                false
                             }
                         }
                     }
                 };
-                if let Some(link_target) = link_opt {
-                    resolved_guest.truncate(prev_len);
+                if followed {
                     sym_depth += 1;
                     if sym_depth > MAX_SYMLINK_DEPTH {
                         return Err(-libc::ELOOP);
                     }
-                    let rem = &pending[pos..];
-                    if link_target.len() + rem.len() >= PATH_MAX {
-                        return Err(-libc::ENAMETOOLONG);
-                    }
-                    if link_target.first() == Some(&b'/') {
-                        resolved_guest.clear();
-                        resolved_guest.push(b'/');
-                    }
-                    let mut new_pending = Vec::with_capacity(link_target.len() + rem.len());
-                    new_pending.extend_from_slice(&link_target);
-                    new_pending.extend_from_slice(rem);
-                    pending = new_pending;
+                    std::mem::swap(pending, next_pending);
                     pos = 0;
                     ancestor_missing = false;
                     continue;
@@ -669,9 +726,10 @@ impl PathCtx {
             }
         }
 
-        let (_, readonly) =
-            self.map_abs_guest_to_host_into(&resolved_guest, &mut candidate_host)?;
-        Ok((candidate_host, readonly))
+        let (_, readonly) = self.map_abs_guest_to_host_into(resolved_guest, candidate_host)?;
+        out.clear();
+        out.extend_from_slice(candidate_host);
+        Ok(readonly)
     }
 }
 

@@ -76,6 +76,10 @@ pub struct ProcState {
     pub bind_alias_link_host: Vec<u8>,
     pub bind_alias_target_guest: Vec<u8>,
     pub bind_alias_sock_host: Vec<u8>,
+
+    // Reusable scratch buffers for hot-path syscall path translation.
+    pub guest_path_buf: Vec<u8>,
+    pub host_path_buf: Vec<u8>,
 }
 
 impl ProcState {
@@ -114,6 +118,8 @@ impl ProcState {
             bind_alias_link_host: Vec::new(),
             bind_alias_target_guest: Vec::new(),
             bind_alias_sock_host: Vec::new(),
+            guest_path_buf: Vec::with_capacity(256),
+            host_path_buf: Vec::with_capacity(256),
         }
     }
 
