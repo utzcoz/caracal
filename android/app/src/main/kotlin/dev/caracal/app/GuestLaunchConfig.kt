@@ -45,6 +45,7 @@ internal fun resolveEffectiveLaunchExec(exec: String, quirkProfile: String = "")
                 "printf '[Behavior]\\nOpenAfterStart=true\\n\\n[Dialogs]\\nFirstRun=false\\n' " +
                 "> \"\$CFG\"; " +
                 "fi; exec $trimmed"
+        basename == "libreoffice" && "--nologo" !in trimmed -> "$trimmed --nologo"
         else -> trimmed
     }
 }

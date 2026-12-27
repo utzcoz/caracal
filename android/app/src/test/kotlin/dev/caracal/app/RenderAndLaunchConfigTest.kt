@@ -72,7 +72,9 @@ class RenderAndLaunchConfigTest {
         assertEquals("foot --hold -e git --version", resolveEffectiveLaunchExec("foot -e git --version"))
         assertEquals("foot --hold -e tool --help", resolveEffectiveLaunchExec("foot -e tool --help"))
         assertEquals("foot -e vim", resolveEffectiveLaunchExec("foot -e vim"))
-        assertEquals("libreoffice", resolveEffectiveLaunchExec("libreoffice"))
+        assertEquals("libreoffice --nologo", resolveEffectiveLaunchExec("libreoffice"))
+        assertEquals("libreoffice --nologo", resolveEffectiveLaunchExec("libreoffice --nologo"))
+        assertEquals("kate", resolveEffectiveLaunchExec("kate"))
         assertEquals(
             "chromium --ozone-platform=wayland --no-sandbox --no-zygote --disable-gpu-sandbox",
             resolveEffectiveLaunchExec("chromium"),
