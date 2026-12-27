@@ -110,6 +110,19 @@ class RenderAndLaunchConfigTest {
     }
 
     @Test
+    fun resolveEffectiveLaunchExecInitializesAndRecoversWinePrefix() {
+        for (cmd in listOf("winecfg", "wine notepad")) {
+            val wrapped = resolveEffectiveLaunchExec(cmd)
+            assertTrue(wrapped.contains("WINEDLLOVERRIDES=\"\${WINEDLLOVERRIDES:-mscoree,mshtml=}\""))
+            assertTrue(wrapped.contains("WP=\"\${WINEPREFIX:-\$HOME/.wine}\""))
+            assertTrue(wrapped.contains("[ ! -f \"\$WP/system.reg\" ]"))
+            assertTrue(wrapped.contains("[ ! -f \"\$WP/drive_c/windows/system32/kernel32.dll\" ]"))
+            assertTrue(wrapped.contains("DISPLAY= wineboot --init"))
+            assertTrue(wrapped.endsWith("exec $cmd"))
+        }
+    }
+
+    @Test
     fun resolveQuirkLaunchEnvHandlesProfilesAndSoftwareGlFallback() {
         val rootfs = Files.createTempDirectory("caracal-launch-env-").toFile()
         try {

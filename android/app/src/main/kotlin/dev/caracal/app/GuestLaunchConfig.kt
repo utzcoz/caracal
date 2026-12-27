@@ -17,6 +17,8 @@ private val CHROMIUM_FAMILY_EXECUTABLES =
 
 private val CHROMIUM_QUIRK_PROFILES = setOf("chromium-ozone", "electron-ozone")
 
+private val WINE_EXECUTABLES = setOf("wine", "winecfg")
+
 internal const val QTWEBENGINE_CHROMIUM_FLAGS_DEFAULT = "--no-sandbox --no-zygote --disable-gpu-sandbox"
 
 internal fun resolveEffectiveLaunchExec(exec: String, quirkProfile: String = ""): String {
@@ -35,6 +37,14 @@ internal fun resolveEffectiveLaunchExec(exec: String, quirkProfile: String = "")
         }
         trimmed.startsWith("foot -e ") && (trimmed.contains(" --version") || trimmed.contains(" --help")) ->
             "foot --hold -e " + trimmed.removePrefix("foot -e ")
+        basename in WINE_EXECUTABLES ->
+            "export WINEDLLOVERRIDES=\"\${WINEDLLOVERRIDES:-mscoree,mshtml=}\"; " +
+                "WP=\"\${WINEPREFIX:-\$HOME/.wine}\"; " +
+                "if [ ! -f \"\$WP/system.reg\" ] || " +
+                "[ ! -f \"\$WP/drive_c/windows/system32/kernel32.dll\" ]; then " +
+                "rm -rf \"\$WP\"; DISPLAY= wineboot --init && " +
+                "(wineserver -w 2>/dev/null || /usr/lib/wine/wineserver64 -w 2>/dev/null || true); " +
+                "fi; exec $trimmed"
         else -> trimmed
     }
 }
