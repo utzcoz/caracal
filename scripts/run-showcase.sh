@@ -124,8 +124,9 @@ else
 fi
 
 adb -s "${SERIAL}" shell "am force-stop ${PKG}"
+sleep 1
 adb -s "${SERIAL}" logcat -c
-adb -s "${SERIAL}" shell "am start -W -n ${PKG}/dev.caracal.app.MainActivity --ez autostart_showcase_test true" >/dev/null
+adb -s "${SERIAL}" shell "am start -S -W -f 0x10008000 -n ${PKG}/dev.caracal.app.MainActivity --ez autostart_showcase_test true" >/dev/null
 
 TIMEOUT_S=180
 ELAPSED=0
