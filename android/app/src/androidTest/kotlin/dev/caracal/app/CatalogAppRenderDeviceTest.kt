@@ -17,7 +17,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -109,23 +108,29 @@ class CatalogAppRenderDeviceTest {
         initial: RenderedCandidate,
         deadlineMs: Long,
     ): CaptureResult {
-        var last: CaptureResult
+        var last: CaptureResult? = null
+        var lastCopyResult = PixelCopy.ERROR_UNKNOWN
         do {
             val candidate = selectBestRenderedWindow() ?: initial
             val packed = CaracalHostNative.nativeGetWindowContentSize(candidate.window.token)
             val contentW = (packed ushr CONTENT_SIZE_SHIFT).toInt()
             val contentH = (packed and CONTENT_SIZE_MASK).toInt()
-            assertTrue(
-                "Expected positive content size for '$appId', got ${contentW}x$contentH",
-                contentW > 0 && contentH > 0,
-            )
-            val frames = CaracalHostNative.nativeGetFrameCount(candidate.window.token)
-            val metrics = captureAndSaveSurface(context, appId, candidate.surfaceView)
-            last = CaptureResult(candidate, contentW, contentH, frames, metrics)
-            if (metrics.isValidRender()) return last
+            if (contentW > 0 && contentH > 0) {
+                val frames = CaracalHostNative.nativeGetFrameCount(candidate.window.token)
+                val attempt = captureAndSaveSurface(context, appId, candidate.surfaceView)
+                lastCopyResult = attempt.copyResult
+                val metrics = attempt.metrics
+                if (metrics != null) {
+                    val result = CaptureResult(candidate, contentW, contentH, frames, metrics)
+                    last = result
+                    if (metrics.isValidRender()) return result
+                }
+            }
             Thread.sleep(CAPTURE_RETRY_MS)
         } while (System.currentTimeMillis() < deadlineMs)
-        return last
+        return checkNotNull(last) {
+            "PixelCopy failed for '$appId' until timeout (last code=$lastCopyResult)"
+        }
     }
 
     private fun resolveTargetApp(
@@ -193,7 +198,7 @@ class CatalogAppRenderDeviceTest {
         context: Context,
         appId: String,
         surfaceView: SurfaceView,
-    ): RenderMetrics {
+    ): PixelCopyAttempt {
         val width = surfaceView.width
         val height = surfaceView.height
         assertTrue(
@@ -216,15 +221,21 @@ class CatalogAppRenderDeviceTest {
             "PixelCopy timed out for '$appId'",
             latch.await(PIXEL_COPY_TIMEOUT_SECONDS, TimeUnit.SECONDS),
         )
-        assertEquals("PixelCopy failed for '$appId' with code $copyResult", PixelCopy.SUCCESS, copyResult)
-
-        val outDir = File(context.cacheDir, RENDER_CACHE_DIR).apply { mkdirs() }
-        val outFile = File(outDir, "$appId.png")
-        FileOutputStream(outFile).use { fos ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, PNG_QUALITY, fos)
-        }
-        return RenderSurfaceVerifier.analyzeBitmap(bitmap)
+        val metrics =
+            if (copyResult == PixelCopy.SUCCESS) {
+                val outDir = File(context.cacheDir, RENDER_CACHE_DIR).apply { mkdirs() }
+                val outFile = File(outDir, "$appId.png")
+                FileOutputStream(outFile).use { fos ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, PNG_QUALITY, fos)
+                }
+                RenderSurfaceVerifier.analyzeBitmap(bitmap)
+            } else {
+                null
+            }
+        return PixelCopyAttempt(copyResult, metrics)
     }
+
+    private data class PixelCopyAttempt(val copyResult: Int, val metrics: RenderMetrics?)
 
     private data class RenderedCandidate(
         val window: CaracalHostService.WindowInfo,
