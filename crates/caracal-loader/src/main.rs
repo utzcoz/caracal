@@ -46,6 +46,7 @@ const PF_R: u32 = 0x4;
 const MAX_PHDRS: usize = 32;
 const MAX_AUXV: usize = 64;
 const FALLBACK_STACK_SIZE: usize = 8 * 1024 * 1024;
+const CARACAL_ANON_MPROTECT_MAGIC: i64 = 0x4341_5241;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -327,7 +328,13 @@ unsafe fn load_elf_image(path: *const u8, page_size: u64) -> Result<LoadedElf, i
             prot |= PROT_EXEC;
         }
         if prot != (PROT_READ | PROT_WRITE)
-            && syscall3(SYS_MPROTECT, seg_start as i64, seg_len as i64, prot) != 0
+            && syscall4(
+                SYS_MPROTECT,
+                seg_start as i64,
+                seg_len as i64,
+                prot,
+                CARACAL_ANON_MPROTECT_MAGIC,
+            ) != 0
         {
             close_fd(fd);
             return Err(-10);

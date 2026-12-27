@@ -24,6 +24,7 @@ const OFF_ARGS_2: u32 = 16 + 2 * 8;
 const OFF_ARGS_3: u32 = 16 + 3 * 8;
 
 const NETLINK_AUDIT: u32 = 9;
+pub(crate) const CARACAL_ANON_MPROTECT_MAGIC: u32 = 0x4341_5241;
 
 // 64-bit Linux VFAT/MSDOS ioctl commands (<linux/msdos_fs.h>) probed by Wine.
 // Android SELinux denies ioctl xperm on app_data_file dirs, so reject them with ENOTTY.
@@ -415,15 +416,23 @@ fn build_seccomp_filter_inner(
         );
     }
 
-    // Trap mprotect(..., PROT_EXEC) only.
+    // Trap mprotect(..., PROT_EXEC) unless tagged as already-anonymous by
+    // caracal-loader or tracebox's own --anon-exec rewind (kernel ignores arg3).
     if let Some(lbl) = special_lbls[SpecialRule::MprotectAnonExec as usize] {
         b.bind(lbl);
         b.ld_abs(OFF_ARGS_2);
         b.jmp(
             BPF_JSET,
             libc::PROT_EXEC as u32,
-            Target::Label(trace_lbl),
+            Target::Next,
             Target::Label(allow_lbl),
+        );
+        b.ld_abs(OFF_ARGS_3);
+        b.jmp(
+            BPF_JEQ,
+            CARACAL_ANON_MPROTECT_MAGIC,
+            Target::Label(allow_lbl),
+            Target::Label(trace_lbl),
         );
     }
 
@@ -619,7 +628,9 @@ mod tests {
                 }
             }
             RuleKind::Special(SpecialRule::MprotectAnonExec) => {
-                if (args[2] as u32 & libc::PROT_EXEC as u32) != 0 {
+                if (args[2] as u32 & libc::PROT_EXEC as u32) != 0
+                    && args[3] as u32 != CARACAL_ANON_MPROTECT_MAGIC
+                {
                     SECCOMP_RET_TRACE
                 } else {
                     SECCOMP_RET_ALLOW
@@ -673,6 +684,14 @@ mod tests {
             ],
             [0, libc::SOL_SOCKET as u64, libc::SO_ERROR as u64, 0, 0, 0],
             [0, 0, (libc::PROT_READ | libc::PROT_EXEC) as u64, 0, 0, 0],
+            [
+                0,
+                0,
+                (libc::PROT_READ | libc::PROT_EXEC) as u64,
+                u64::from(CARACAL_ANON_MPROTECT_MAGIC),
+                0,
+                0,
+            ],
             [
                 0,
                 0,
@@ -839,6 +858,18 @@ mod tests {
         assert_eq!(
             eval_bpf(&ae, libc::SYS_mprotect as u32, exec_file),
             SECCOMP_RET_TRACE
+        );
+        let exec_anon_tagged = [
+            0,
+            0,
+            (libc::PROT_READ | libc::PROT_EXEC) as u64,
+            u64::from(CARACAL_ANON_MPROTECT_MAGIC),
+            0,
+            0,
+        ];
+        assert_eq!(
+            eval_bpf(&ae, libc::SYS_mprotect as u32, exec_anon_tagged),
+            SECCOMP_RET_ALLOW
         );
         assert_eq!(
             eval_bpf(&ae, libc::SYS_mprotect as u32, rw),

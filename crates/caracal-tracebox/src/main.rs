@@ -1773,6 +1773,7 @@ fn populate_and_protect_mmap(cfg: &RunnerCfg, ps: &mut ProcState, cr: &mut Carac
     regs_set_arg(cr, 0, mapped as u64);
     regs_set_arg(cr, 1, aligned_len);
     regs_set_arg(cr, 2, ps.mmap_orig_prot);
+    regs_set_arg(cr, 3, u64::from(seccomp::CARACAL_ANON_MPROTECT_MAGIC));
     let _ = regs_set(ps.pid, cr);
     true // resume with PTRACE_SYSCALL (will stop at mprotect entry, then exit)
 }
@@ -1920,6 +1921,7 @@ fn finish_mprotect_anon_copy(ps: &mut ProcState, cr: &mut CaracalRegs) -> bool {
     regs_set_arg(cr, 0, ps.mmap_off);
     regs_set_arg(cr, 1, ps.mmap_len);
     regs_set_arg(cr, 2, ps.mmap_orig_prot);
+    regs_set_arg(cr, 3, u64::from(seccomp::CARACAL_ANON_MPROTECT_MAGIC));
     ps.pend = Pend::MprotectAnonFinalEnter;
     let _ = regs_set(ps.pid, cr);
     true
