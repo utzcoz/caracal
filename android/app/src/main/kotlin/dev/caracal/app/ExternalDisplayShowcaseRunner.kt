@@ -92,7 +92,14 @@ internal class ExternalDisplayShowcaseRunner(
         CaracalHostService.setAutoLaunchWindowActivity(false)
         check(startBroker(sessionDir)) { "Host broker failed to start" }
 
-        session.compProc = startGuest(rootfs, sessionDir, xdgDir, "caracal-compositor", emptyMap())
+        session.compProc =
+            startGuest(
+                rootfs,
+                sessionDir,
+                xdgDir,
+                "caracal-compositor",
+                mapOf("CARACAL_PRESENT_SWAPCHAIN" to "1"),
+            )
         check(
             ExternalDisplayHelpers.awaitCondition(BROKER_TIMEOUT_MS) {
                 CaracalHostNative.nativeIsCtrlConnected()
@@ -114,7 +121,7 @@ internal class ExternalDisplayShowcaseRunner(
                 sessionDir,
                 xdgDir,
                 "test_wl_client",
-                mapOf("CARACAL_DEMO_MAX_FRAMES" to "180"),
+                mapOf("CARACAL_DEMO_MAX_FRAMES" to "5000"),
             )
 
         val token = ExternalDisplayHelpers.awaitWindowToken(FRAME_WAIT_MS)
