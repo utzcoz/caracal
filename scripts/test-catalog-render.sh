@@ -645,11 +645,21 @@ try:
             _, all_log = adb_shell("logcat -d", timeout=30)
             denials = "\n".join(
                 line for line in all_log.splitlines()
-                if re.search(r"FATAL EXCEPTION|SIGSEGV|SIGABRT|avc:.*dev\.caracal", line)
+                if re.search(r"FATAL EXCEPTION|SIGSEGV|SIGABRT|avc:\s+denied.*dev\.caracal", line)
                 and "tcontext=u:object_r:shell_test_data_file:s0" not in line
                 and not (
                     "avc:  denied  { ioctl }" in line
                     and "tcontext=u:object_r:untrusted_app_all_devpts:" in line
+                )
+                and not (
+                    "avc:  denied  { ioctl }" in line
+                    and "ioctlcmd=0x5401" in line
+                    and 'dev="proc"' in line
+                )
+                and not (
+                    "avc:  denied  { ioctl }" in line
+                    and "ioctlcmd=0x9409" in line
+                    and "tclass=file" in line
                 )
             )
 

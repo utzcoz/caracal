@@ -570,6 +570,7 @@ private object StoreProcessBuilder {
             ProcessBuilder(args)
                 .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
                 .redirectErrorStream(true)
+        pb.environment().clear()
         pb.environment().putAll(personaBaseEnv(spec.persona) + spec.extraEnv)
         return pb
     }
@@ -632,6 +633,9 @@ private object StoreProcessBuilder {
                 mapOf(
                     "PATH" to MainActivity.GUEST_PATH,
                     "HOME" to "/root",
+                    "TMPDIR" to "/tmp",
+                    "TEMP" to "/tmp",
+                    "TMP" to "/tmp",
                     "XZ_OPT" to "-T1",
                     "ZSTD_NBTHREADS" to "1",
                 )
@@ -642,6 +646,9 @@ private object StoreProcessBuilder {
                     "USER" to SubsystemMigrator.DEFAULT_USER,
                     "LOGNAME" to SubsystemMigrator.DEFAULT_USER,
                     "HOME" to SubsystemMigrator.DEFAULT_HOME,
+                    "TMPDIR" to "/tmp",
+                    "TEMP" to "/tmp",
+                    "TMP" to "/tmp",
                 )
         }
 }

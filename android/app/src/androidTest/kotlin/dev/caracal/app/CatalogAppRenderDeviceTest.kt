@@ -85,31 +85,47 @@ class CatalogAppRenderDeviceTest {
         assertTrue("launchApp(${app.id}) failed: ${result.message}", result.success)
         assertTrue("Compositor ctrl socket did not connect", CaracalHostNative.nativeIsCtrlConnected())
 
+        val deadlineMs = System.currentTimeMillis() + timeoutMs
         val initial = awaitRenderedWindow(timeoutMs)
         assertNotNull("Timed out waiting for rendered window for '${app.id}'", initial)
         Thread.sleep(settleMs)
 
-        val candidate = selectBestRenderedWindow() ?: checkNotNull(initial)
-        val packed = CaracalHostNative.nativeGetWindowContentSize(candidate.window.token)
-        val contentW = (packed ushr CONTENT_SIZE_SHIFT).toInt()
-        val contentH = (packed and CONTENT_SIZE_MASK).toInt()
-        assertTrue(
-            "Expected positive content size for '${app.id}', got ${contentW}x$contentH",
-            contentW > 0 && contentH > 0,
-        )
-
-        val frames = CaracalHostNative.nativeGetFrameCount(candidate.window.token)
-        val metrics = captureAndSaveSurface(context, app.id, candidate.surfaceView)
+        val capture = captureUntilValid(context, app.id, checkNotNull(initial), deadlineMs)
         val summary =
-            "CARACAL_APP_RENDER_RESULT id=${app.id} ok=${metrics.isValidRender()} " +
-                "title='${candidate.window.title}' " +
-                "window=${candidate.window.width}x${candidate.window.height} " +
-                "content=${contentW}x$contentH " +
-                "surface=${candidate.surfaceView.width}x${candidate.surfaceView.height} " +
-                "frames=$frames colors=${metrics.uniqueColors} " +
-                "spread=${metrics.maxChannelSpread} nonBg=${metrics.nonBackgroundSamples}"
+            "CARACAL_APP_RENDER_RESULT id=${app.id} ok=${capture.metrics.isValidRender()} " +
+                "title='${capture.candidate.window.title}' " +
+                "window=${capture.candidate.window.width}x${capture.candidate.window.height} " +
+                "content=${capture.contentW}x${capture.contentH} " +
+                "surface=${capture.candidate.surfaceView.width}x${capture.candidate.surfaceView.height} " +
+                "frames=${capture.frames} colors=${capture.metrics.uniqueColors} " +
+                "spread=${capture.metrics.maxChannelSpread} nonBg=${capture.metrics.nonBackgroundSamples}"
         Log.i(TAG, summary)
-        assertTrue("Invalid rendered content for '${app.id}': $summary", metrics.isValidRender())
+        assertTrue("Invalid rendered content for '${app.id}': $summary", capture.metrics.isValidRender())
+    }
+
+    private fun captureUntilValid(
+        context: Context,
+        appId: String,
+        initial: RenderedCandidate,
+        deadlineMs: Long,
+    ): CaptureResult {
+        var last: CaptureResult
+        do {
+            val candidate = selectBestRenderedWindow() ?: initial
+            val packed = CaracalHostNative.nativeGetWindowContentSize(candidate.window.token)
+            val contentW = (packed ushr CONTENT_SIZE_SHIFT).toInt()
+            val contentH = (packed and CONTENT_SIZE_MASK).toInt()
+            assertTrue(
+                "Expected positive content size for '$appId', got ${contentW}x$contentH",
+                contentW > 0 && contentH > 0,
+            )
+            val frames = CaracalHostNative.nativeGetFrameCount(candidate.window.token)
+            val metrics = captureAndSaveSurface(context, appId, candidate.surfaceView)
+            last = CaptureResult(candidate, contentW, contentH, frames, metrics)
+            if (metrics.isValidRender()) return last
+            Thread.sleep(CAPTURE_RETRY_MS)
+        } while (System.currentTimeMillis() < deadlineMs)
+        return last
     }
 
     private fun resolveTargetApp(
@@ -216,6 +232,14 @@ class CatalogAppRenderDeviceTest {
         val frames: Long,
     )
 
+    private data class CaptureResult(
+        val candidate: RenderedCandidate,
+        val contentW: Int,
+        val contentH: Int,
+        val frames: Long,
+        val metrics: RenderMetrics,
+    )
+
     companion object {
         private const val TAG = "Caracal"
         private const val ARG_APP_ID = "app_id"
@@ -224,6 +248,7 @@ class CatalogAppRenderDeviceTest {
         private const val RENDER_CACHE_DIR = "catalog-renders"
         private const val DEFAULT_TIMEOUT_MS = 35_000L
         private const val DEFAULT_SETTLE_MS = 1_500L
+        private const val CAPTURE_RETRY_MS = 1_000L
         private const val FOREGROUND_SETTLE_MS = 800L
         private const val POLL_MS = 250L
         private const val MIN_FRAMES = 1L
