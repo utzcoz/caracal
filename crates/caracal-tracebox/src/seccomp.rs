@@ -307,15 +307,15 @@ fn build_seccomp_filter_inner(
     }
 
     // Android SELinux denies NETLINK_AUDIT with EACCES (causing libaudit in
-    // groupadd/useradd to abort) and also denies netlink_route_socket bind.
-    // On Android return EPROTONOSUPPORT for all AF_NETLINK sockets; on Linux
-    // hosts block only NETLINK_AUDIT.
+    // groupadd/useradd to abort), denies netlink_route_socket bind, and denies
+    // packet_socket creation. On Android return EPROTONOSUPPORT for AF_NETLINK
+    // and EPERM for AF_PACKET; on Linux hosts block only NETLINK_AUDIT.
     if android_restrictions {
         emit(
             &mut f,
             BPF_JMP | BPF_JEQ | BPF_K,
             0,
-            3,
+            5,
             libc::SYS_socket as u32,
         );
         emit(&mut f, BPF_LD | BPF_W | BPF_ABS, 0, 0, OFF_ARGS_0);
@@ -332,6 +332,20 @@ fn build_seccomp_filter_inner(
             0,
             0,
             SECCOMP_RET_ERRNO | (libc::EPROTONOSUPPORT as u32),
+        );
+        emit(
+            &mut f,
+            BPF_JMP | BPF_JEQ | BPF_K,
+            0,
+            1,
+            libc::AF_PACKET as u32,
+        );
+        emit(
+            &mut f,
+            BPF_RET | BPF_K,
+            0,
+            0,
+            SECCOMP_RET_ERRNO | (libc::EPERM as u32),
         );
     } else {
         emit(
@@ -565,8 +579,10 @@ mod tests {
             0,
         ];
         let route_args = [libc::AF_NETLINK as u64, libc::SOCK_RAW as u64, 0, 0, 0, 0];
+        let packet_args = [libc::AF_PACKET as u64, libc::SOCK_RAW as u64, 0, 0, 0, 0];
         let inet_args = [libc::AF_INET as u64, libc::SOCK_STREAM as u64, 0, 0, 0, 0];
         let audit_ret = SECCOMP_RET_ERRNO | (libc::EPROTONOSUPPORT as u32);
+        let packet_ret = SECCOMP_RET_ERRNO | (libc::EPERM as u32);
         let android_nl = build_seccomp_filter_inner(true, true, true);
         for (idx, insn) in android_nl.iter().enumerate() {
             if (insn.code & 0x07) == BPF_JMP {
@@ -581,6 +597,10 @@ mod tests {
         assert_eq!(
             eval_bpf(&android_nl, libc::SYS_socket as u32, route_args),
             audit_ret
+        );
+        assert_eq!(
+            eval_bpf(&android_nl, libc::SYS_socket as u32, packet_args),
+            packet_ret
         );
         assert_eq!(
             eval_bpf(&android_nl, libc::SYS_socket as u32, inet_args),
@@ -682,6 +702,10 @@ mod tests {
             );
             assert_eq!(
                 eval_bpf(filter, libc::SYS_socket as u32, route_args),
+                SECCOMP_RET_ALLOW
+            );
+            assert_eq!(
+                eval_bpf(filter, libc::SYS_socket as u32, packet_args),
                 SECCOMP_RET_ALLOW
             );
             assert_eq!(

@@ -347,12 +347,50 @@ fn is_android_cgroup_norm_path(norm: &[u8]) -> bool {
         || norm.starts_with(b"/dev/stune/")
 }
 
+fn is_android_proc_net_path(norm: &[u8]) -> bool {
+    if norm == b"/proc/net"
+        || norm.starts_with(b"/proc/net/")
+        || norm == b"/proc/self/net"
+        || norm.starts_with(b"/proc/self/net/")
+        || norm == b"/proc/thread-self/net"
+        || norm.starts_with(b"/proc/thread-self/net/")
+    {
+        return true;
+    }
+    let Some(rest) = norm.strip_prefix(b"/proc/") else {
+        return false;
+    };
+    let Some(slash) = rest.iter().position(|&b| b == b'/') else {
+        return false;
+    };
+    let pid_part = &rest[..slash];
+    if pid_part.is_empty() || !pid_part.iter().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let after = &rest[slash..];
+    after == b"/net" || after.starts_with(b"/net/")
+}
+
 fn is_android_selinux_blocked_stat_norm_path(norm: &[u8]) -> bool {
     is_android_cgroup_norm_path(norm)
+        || is_android_proc_net_path(norm)
+        || norm == b"/proc/asound"
+        || norm.starts_with(b"/proc/asound/")
+        || norm == b"/proc/modules"
+        || norm == b"/dev/bus/usb"
+        || norm.starts_with(b"/dev/bus/usb/")
+        || norm == b"/dev/usb"
+        || norm.starts_with(b"/dev/usb/")
         || norm == b"/sys/devices/system/clocksource"
         || norm.starts_with(b"/sys/devices/system/clocksource/")
         || norm == b"/sys/bus/clocksource"
         || norm.starts_with(b"/sys/bus/clocksource/")
+        || norm == b"/sys/bus/i2c"
+        || norm.starts_with(b"/sys/bus/i2c/")
+        || norm == b"/sys/bus/pci"
+        || norm.starts_with(b"/sys/bus/pci/")
+        || norm == b"/sys/bus/usb"
+        || norm.starts_with(b"/sys/bus/usb/")
         || norm == b"/dev/snd"
         || norm.starts_with(b"/dev/snd/")
 }
@@ -4085,6 +4123,38 @@ mod tests {
         assert!(is_android_selinux_blocked_stat_norm_path(
             b"/dev/snd/controlC0"
         ));
+        assert!(is_android_selinux_blocked_stat_norm_path(b"/proc/net/unix"));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/proc/self/net/unix"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/proc/thread-self/net/tcp"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/proc/1234/net/tcp"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/proc/asound/cards"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(b"/proc/modules"));
+        assert!(is_android_selinux_blocked_stat_norm_path(b"/dev/bus/usb"));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/dev/bus/usb/001/001"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(b"/dev/usb"));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/sys/bus/i2c/devices"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/sys/bus/pci/devices"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/sys/bus/usb/devices"
+        ));
+        assert!(!is_android_selinux_blocked_stat_norm_path(
+            b"/proc/1234/status"
+        ));
+        assert!(!is_android_selinux_blocked_stat_norm_path(b"/dev/bus"));
         assert!(is_android_selinux_blocked_static_path(
             b"/sys/fs/cgroup/memory.max"
         ));
