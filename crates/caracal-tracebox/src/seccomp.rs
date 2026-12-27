@@ -24,6 +24,16 @@ const OFF_ARGS_3: u32 = 16 + 3 * 8;
 
 const NETLINK_AUDIT: u32 = 9;
 
+// 64-bit Linux VFAT/MSDOS ioctl commands (<linux/msdos_fs.h>) probed by Wine.
+// Android SELinux denies ioctl xperm on app_data_file dirs, so reject them with ENOTTY.
+const VFAT_IOCTL_CMDS: [u32; 5] = [
+    0x8230_7201, // VFAT_IOCTL_READDIR_BOTH
+    0x8230_7202, // VFAT_IOCTL_READDIR_SHORT
+    0x8004_7210, // FAT_IOCTL_GET_ATTRIBUTES
+    0x4004_7211, // FAT_IOCTL_SET_ATTRIBUTES
+    0x8004_7213, // FAT_IOCTL_GET_VOLUME_ID
+];
+
 // Syscall numbers that older NDK/libc headers may omit.
 #[cfg(target_arch = "x86_64")]
 const SYS_OPENAT2: u32 = 437;
@@ -76,7 +86,7 @@ fn build_seccomp_filter(cred_enabled: bool, anon_exec: bool) -> Vec<SockFilter> 
 fn build_seccomp_filter_inner(
     cred_enabled: bool,
     anon_exec: bool,
-    block_all_netlink: bool,
+    android_restrictions: bool,
 ) -> Vec<SockFilter> {
     let mut f = Vec::with_capacity(128);
 
@@ -237,11 +247,37 @@ fn build_seccomp_filter_inner(
         emit(&mut f, BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW);
     }
 
+    // On Android, reject VFAT/MSDOS ioctl probes (used by Wine) with ENOTTY so they
+    // do not hit SELinux ioctl xperm denials on ext4 app_data_file directories.
+    if android_restrictions {
+        emit(
+            &mut f,
+            BPF_JMP | BPF_JEQ | BPF_K,
+            0,
+            (VFAT_IOCTL_CMDS.len() + 3) as u8,
+            libc::SYS_ioctl as u32,
+        );
+        emit(&mut f, BPF_LD | BPF_W | BPF_ABS, 0, 0, OFF_ARGS_1);
+        for (i, &cmd) in VFAT_IOCTL_CMDS.iter().enumerate() {
+            let remaining = (VFAT_IOCTL_CMDS.len() - 1 - i) as u8;
+            let jf = u8::from(remaining == 0);
+            emit(&mut f, BPF_JMP | BPF_JEQ | BPF_K, remaining, jf, cmd);
+        }
+        emit(
+            &mut f,
+            BPF_RET | BPF_K,
+            0,
+            0,
+            SECCOMP_RET_ERRNO | (libc::ENOTTY as u32),
+        );
+        emit(&mut f, BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW);
+    }
+
     // Android SELinux denies NETLINK_AUDIT with EACCES (causing libaudit in
     // groupadd/useradd to abort) and also denies netlink_route_socket bind.
     // On Android return EPROTONOSUPPORT for all AF_NETLINK sockets; on Linux
     // hosts block only NETLINK_AUDIT.
-    if block_all_netlink {
+    if android_restrictions {
         emit(
             &mut f,
             BPF_JMP | BPF_JEQ | BPF_K,
@@ -514,6 +550,33 @@ mod tests {
         );
         assert_eq!(
             eval_bpf(&android_nl, libc::SYS_socket as u32, inet_args),
+            SECCOMP_RET_ALLOW
+        );
+        let enotty_ret = SECCOMP_RET_ERRNO | (libc::ENOTTY as u32);
+        for &cmd in &VFAT_IOCTL_CMDS {
+            assert_eq!(
+                eval_bpf(
+                    &android_nl,
+                    libc::SYS_ioctl as u32,
+                    [3, u64::from(cmd), 0, 0, 0, 0],
+                ),
+                enotty_ret
+            );
+        }
+        assert_eq!(
+            eval_bpf(
+                &android_nl,
+                libc::SYS_ioctl as u32,
+                [0, libc::TIOCGWINSZ, 0, 0, 0, 0],
+            ),
+            SECCOMP_RET_ALLOW
+        );
+        assert_eq!(
+            eval_bpf(
+                &base,
+                libc::SYS_ioctl as u32,
+                [3, u64::from(VFAT_IOCTL_CMDS[0]), 0, 0, 0, 0],
+            ),
             SECCOMP_RET_ALLOW
         );
         assert_eq!(
