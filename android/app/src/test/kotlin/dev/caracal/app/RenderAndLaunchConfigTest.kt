@@ -73,6 +73,18 @@ class RenderAndLaunchConfigTest {
         assertEquals("foot --hold -e tool --help", resolveEffectiveLaunchExec("foot -e tool --help"))
         assertEquals("foot -e vim", resolveEffectiveLaunchExec("foot -e vim"))
         assertEquals("libreoffice", resolveEffectiveLaunchExec("libreoffice"))
+        assertEquals(
+            "chromium --no-zygote --disable-gpu-sandbox",
+            resolveEffectiveLaunchExec("chromium"),
+        )
+        assertEquals(
+            "chromium --ozone-platform=wayland --no-zygote --disable-gpu-sandbox",
+            resolveEffectiveLaunchExec("chromium --ozone-platform=wayland"),
+        )
+        assertEquals(
+            "chromium --no-zygote --disable-gpu-sandbox",
+            resolveEffectiveLaunchExec("chromium --no-zygote --disable-gpu-sandbox"),
+        )
     }
 
     @Test

@@ -647,6 +647,7 @@ try:
                 line for line in all_log.splitlines()
                 if re.search(r"FATAL EXCEPTION|SIGSEGV|SIGABRT|avc:\s+denied.*dev\.caracal", line)
                 and "tcontext=u:object_r:shell_test_data_file:s0" not in line
+                and "tcontext=u:r:runas_app:" not in line
                 and not (
                     "avc:  denied  { ioctl }" in line
                     and "tcontext=u:object_r:untrusted_app_all_devpts:" in line

@@ -6,6 +6,13 @@ internal fun resolveEffectiveLaunchExec(exec: String): String {
     val trimmed = exec.trim()
     return when {
         trimmed == "mpv" -> "mpv --player-operation-mode=pseudo-gui"
+        trimmed == "chromium" || trimmed.startsWith("chromium ") -> {
+            val extras = buildList {
+                if ("--no-zygote" !in trimmed) add("--no-zygote")
+                if ("--disable-gpu-sandbox" !in trimmed) add("--disable-gpu-sandbox")
+            }
+            if (extras.isEmpty()) trimmed else "$trimmed ${extras.joinToString(" ")}"
+        }
         trimmed.startsWith("foot -e ") && (trimmed.contains(" --version") || trimmed.contains(" --help")) ->
             "foot --hold -e " + trimmed.removePrefix("foot -e ")
         else -> trimmed
