@@ -12,19 +12,22 @@ use caracal_proto::{
     as_bytes, check_peercred, from_bytes_copy, recv_with_fds, send_with_fds, trailer_offset,
     trailer_read_lock, trailer_read_unlock, validate_hdr, CtrlClipboardHdr, CtrlDisplayMetrics,
     CtrlImeCommitHdr, CtrlWindowCreate, CtrlWindowId, CtrlWindowResize, InputMsg, MsgHdr,
-    PresentDamage, PresentFrame, PresentHello, PresentMeta, PresentRelease, PresentTrailer,
-    CTRL_CLIPBOARD_SET, CTRL_DISPLAY_METRICS, CTRL_IME_COMMIT, CTRL_MAX_CLIP_BYTES,
+    PresentDamage, PresentFrame, PresentGpuRef, PresentHello, PresentMeta, PresentRelease,
+    PresentTrailer, CTRL_CLIPBOARD_SET, CTRL_DISPLAY_METRICS, CTRL_IME_COMMIT, CTRL_MAX_CLIP_BYTES,
     CTRL_WINDOW_ACTIVATE, CTRL_WINDOW_CREATE, CTRL_WINDOW_DESTROY, CTRL_WINDOW_RESIZE,
-    CTRL_WINDOW_TITLE, MAGIC_CTRL, MAGIC_INPUT, MAGIC_META, MAGIC_TRLR, PRESENT_ACK,
-    PRESENT_FMT_BGRA_PASSTHROUGH, PRESENT_FMT_RGBA8888, PRESENT_FMT_SLOT_DAMAGE,
-    PRESENT_FMT_SWAPCHAIN, PRESENT_FRAME_HAS_DAMAGE, PRESENT_FRAME_HAS_FENCE, PRESENT_FRAME_MAGIC,
-    PRESENT_HELLO_SWAPCHAIN, PRESENT_RELEASE_MAGIC, PRESENT_REL_UNUSABLE, PRESENT_SWAPCHAIN_SLOTS,
-    PRESENT_TRAILER_BYTES, PROTO_VERSION,
+    CTRL_WINDOW_TITLE, MAGIC_CTRL, MAGIC_GPU, MAGIC_INPUT, MAGIC_META, MAGIC_TRLR, PRESENT_ACK,
+    PRESENT_FMT_AHB_ZERO_COPY, PRESENT_FMT_BGRA_PASSTHROUGH, PRESENT_FMT_RGBA8888,
+    PRESENT_FMT_SLOT_DAMAGE, PRESENT_FMT_SWAPCHAIN, PRESENT_FRAME_GPU_RES,
+    PRESENT_FRAME_HAS_DAMAGE, PRESENT_FRAME_HAS_FENCE, PRESENT_FRAME_MAGIC, PRESENT_FRAME_OPAQUE,
+    PRESENT_HELLO_SWAPCHAIN, PRESENT_RELEASE_MAGIC, PRESENT_REL_HAS_FENCE, PRESENT_REL_UNUSABLE,
+    PRESENT_SWAPCHAIN_SLOTS, PRESENT_TRAILER_BYTES, PROTO_VERSION,
 };
 
 use crate::gl_presenter::{
-    gl_present_available, pixel_to_rgba, swizzle_buffer_to_rgba, GlPresenter, PresentParams,
+    gl_ahb_import_available, gl_present_available, pixel_to_rgba, swizzle_buffer_to_rgba,
+    GlPresenter, PresentParams,
 };
+use crate::surface_control::{surface_control_available, AhbImportCache, SurfaceControlPresenter};
 
 use crate::{log_error, log_info, log_warn};
 
@@ -1157,18 +1160,6 @@ impl Drop for MmapSlotGuard {
     }
 }
 
-struct OwnedFd(RawFd);
-
-impl Drop for OwnedFd {
-    fn drop(&mut self) {
-        if self.0 >= 0 {
-            unsafe {
-                libc::close(self.0);
-            }
-        }
-    }
-}
-
 fn wait_fence_fd(fd: RawFd, timeout_ms: libc::c_int) {
     if fd < 0 {
         return;
@@ -1563,6 +1554,44 @@ fn detach_gl_if_win_changed(token: u64, gl_presenter: &mut GlPresenter) {
     }
 }
 
+fn detach_swapchain_presenters_if_win_changed(
+    token: u64,
+    gl_presenter: &mut GlPresenter,
+    sc_presenter: &mut SurfaceControlPresenter,
+    ahb_cache: &mut AhbImportCache,
+) {
+    if !gl_presenter.has_surface() && !sc_presenter.has_surface() {
+        return;
+    }
+    let slot_idx_opt = {
+        let wins = lock_unpoison(&WINDOWS);
+        wins.iter().position(|w| w.in_use && w.token == token)
+    };
+    let Some(slot_idx) = slot_idx_opt else {
+        gl_presenter.unbind_surface();
+        sc_presenter.unbind_surface();
+        ahb_cache.clear();
+        return;
+    };
+    let _geom = lock_unpoison(&SURFACE_BLIT_LOCKS[slot_idx]);
+    let current_win = {
+        let wins = lock_unpoison(&WINDOWS);
+        let wslot = &wins[slot_idx];
+        if wslot.in_use && wslot.token == token {
+            wslot.native_win
+        } else {
+            ptr::null_mut()
+        }
+    };
+    if gl_presenter.has_surface() && current_win != gl_presenter.bound_win() {
+        gl_presenter.unbind_surface();
+    }
+    if sc_presenter.has_surface() && current_win != sc_presenter.bound_win() {
+        sc_presenter.unbind_surface();
+        ahb_cache.clear();
+    }
+}
+
 fn present_swapchain_loop(cfd: RawFd, token: u64, width: u32, height: u32, session_dir: &str) {
     let _ = probe_android_surface_control();
 
@@ -1615,9 +1644,13 @@ fn present_swapchain_loop(cfd: RawFd, token: u64, width: u32, height: u32, sessi
     }
 
     let use_gl = gl_present_available();
+    let use_ahb_zc = surface_control_available() || gl_ahb_import_available();
     let mut meta_format = PRESENT_FMT_RGBA8888 | PRESENT_FMT_SWAPCHAIN | PRESENT_FMT_SLOT_DAMAGE;
     if use_gl {
         meta_format |= PRESENT_FMT_BGRA_PASSTHROUGH;
+    }
+    if use_ahb_zc {
+        meta_format |= PRESENT_FMT_AHB_ZERO_COPY;
     }
     let meta = PresentMeta {
         magic: MAGIC_META,
@@ -1644,25 +1677,50 @@ fn present_swapchain_loop(cfd: RawFd, token: u64, width: u32, height: u32, sessi
 
     set_window_present_mode(token, PRESENT_MODE_SWAPCHAIN);
     log_info(&format!(
-        "CaracalBroker: present.sock swapchain bound token=0x{token:x} {width}x{height} slots={SWAPCHAIN_SLOTS} slot_size={slot_size} gl={use_gl}"
+        "CaracalBroker: present.sock swapchain bound token=0x{token:x} {width}x{height} slots={SWAPCHAIN_SLOTS} slot_size={slot_size} gl={use_gl} ahb_zc={use_ahb_zc}"
     ));
 
     let mut upscale_scratch = Vec::new();
     let mut gl_presenter = GlPresenter::new();
+    let mut sc_presenter = SurfaceControlPresenter::new();
+    let mut ahb_cache = AhbImportCache::new();
+    let mut last_gpu_px00 = 0u32;
+    let mut sampled_gpu_px00 = false;
 
     while RUNNING.load(Ordering::Acquire) {
-        let poll_ms = if gl_presenter.has_surface() { 50 } else { 200 };
+        let poll_ms = if gl_presenter.has_surface() || sc_presenter.has_surface() {
+            50
+        } else {
+            200
+        };
         let (frame, fence_fd) = match recv_frame_with_fence_poll(cfd, &RUNNING, poll_ms) {
             Ok(Some(res)) => res,
             Ok(None) => {
-                detach_gl_if_win_changed(token, &mut gl_presenter);
+                detach_swapchain_presenters_if_win_changed(
+                    token,
+                    &mut gl_presenter,
+                    &mut sc_presenter,
+                    &mut ahb_cache,
+                );
                 continue;
             }
             Err(_) => break,
         };
-        let fence_guard = OwnedFd(fence_fd.unwrap_or(-1));
+        let mut acquire_fence_fd = if (frame.flags & PRESENT_FRAME_HAS_FENCE) != 0 {
+            fence_fd.unwrap_or(-1)
+        } else {
+            if let Some(f) = fence_fd {
+                if f >= 0 {
+                    unsafe { libc::close(f) };
+                }
+            }
+            -1
+        };
 
         if frame.magic != PRESENT_FRAME_MAGIC || (frame.slot as u32) >= PRESENT_SWAPCHAIN_SLOTS {
+            if acquire_fence_fd >= 0 {
+                unsafe { libc::close(acquire_fence_fd) };
+            }
             log_warn(&format!(
                 "CaracalBroker: present.sock swapchain invalid frame magic=0x{:x} slot={}",
                 frame.magic, frame.slot
@@ -1670,117 +1728,257 @@ fn present_swapchain_loop(cfd: RawFd, token: u64, width: u32, height: u32, sessi
             break;
         }
 
-        if (frame.flags & PRESENT_FRAME_HAS_FENCE) != 0 && fence_guard.0 >= 0 {
-            wait_fence_fd(fence_guard.0, FENCE_WAIT_TIMEOUT_MS);
-        }
-
         let slot_map = slots[frame.slot as usize].map;
         let slot_len = slots[frame.slot as usize].size;
-        let mut raw_px00 = 0u32;
-        unsafe {
-            ptr::copy_nonoverlapping(
-                slot_map,
-                (&mut raw_px00 as *mut u32).cast::<u8>(),
-                size_of::<u32>(),
-            );
-        }
-        let px00 = pixel_to_rgba(raw_px00, frame.flags);
-        let damage = if (frame.flags & PRESENT_FRAME_HAS_DAMAGE) != 0
-            && tr_off + size_of::<PresentDamage>() <= slot_len
-        {
-            let slice = unsafe {
-                std::slice::from_raw_parts(slot_map.add(tr_off), size_of::<PresentDamage>())
-            };
-            from_bytes_copy::<PresentDamage>(slice).filter(|d| d.magic == MAGIC_TRLR)
-        } else {
-            None
-        };
-
-        let slot_idx_opt = {
-            let mut wins = lock_unpoison(&WINDOWS);
-            wins.iter_mut()
-                .enumerate()
-                .find(|(_, w)| w.in_use && w.token == token)
-                .map(|(idx, wslot)| {
-                    wslot.frame_count = wslot.frame_count.wrapping_add(1);
-                    wslot.last_pixel_rgba = px00;
-                    idx
-                })
-        };
-
         let mut rel_flags = 0u16;
-        if let Some(slot_idx) = slot_idx_opt {
-            let mut geom = lock_unpoison(&SURFACE_BLIT_LOCKS[slot_idx]);
-            let (win, out_w, out_h) = {
-                let wins = lock_unpoison(&WINDOWS);
-                let wslot = &wins[slot_idx];
-                if wslot.in_use && wslot.token == token && !wslot.native_win.is_null() {
-                    unsafe {
-                        ANativeWindow_acquire(wslot.native_win);
-                    }
-                    (wslot.native_win, wslot.output_width, wslot.output_height)
-                } else {
-                    (ptr::null_mut(), 0, 0)
-                }
+        let mut release_fence_opt: Option<RawFd> = None;
+
+        if (frame.flags & PRESENT_FRAME_GPU_RES) != 0 {
+            let gpu_ref = if tr_off + size_of::<PresentGpuRef>() <= slot_len {
+                let slice = unsafe {
+                    std::slice::from_raw_parts(slot_map.add(tr_off), size_of::<PresentGpuRef>())
+                };
+                from_bytes_copy::<PresentGpuRef>(slice)
+                    .filter(|r| r.magic == MAGIC_GPU && r.ahb_token != 0)
+            } else {
+                None
             };
-            if !win.is_null() {
-                let upscale_on = UPSCALE_ENABLED.load(Ordering::Relaxed);
-                let cb = if upscale_on {
-                    *lock_unpoison(&FRAME_UPSCALER)
-                } else {
-                    None
-                };
-                let params = PresentParams {
-                    src_map: slot_map,
-                    src_w: width,
-                    src_h: height,
-                    src_stride_bytes: stride_bytes as usize,
-                    out_w,
-                    out_h,
-                    frame_flags: frame.flags,
-                    damage,
-                    upscale_enabled: upscale_on,
-                };
-                let ok = unsafe {
-                    if gl_presenter.present(win, &params, cb, &mut geom.packed_scratch) {
-                        true
+            let Some(gpu_ref) = gpu_ref else {
+                if acquire_fence_fd >= 0 {
+                    unsafe { libc::close(acquire_fence_fd) };
+                }
+                log_warn(&format!(
+                    "CaracalBroker: invalid PresentGpuRef for token=0x{token:x}"
+                ));
+                break;
+            };
+
+            let ahb = ahb_cache.get_or_import(gpu_ref.ahb_token, session_dir);
+            if !ahb.is_null() && !sampled_gpu_px00 {
+                sampled_gpu_px00 = true;
+                if let Some(raw_px) = AhbImportCache::sample_pixel00_rgba(ahb) {
+                    last_gpu_px00 = pixel_to_rgba(raw_px, frame.flags & PRESENT_FRAME_OPAQUE);
+                }
+            }
+
+            let slot_idx_opt = {
+                let mut wins = lock_unpoison(&WINDOWS);
+                wins.iter_mut()
+                    .enumerate()
+                    .find(|(_, w)| w.in_use && w.token == token)
+                    .map(|(idx, wslot)| {
+                        wslot.frame_count = wslot.frame_count.wrapping_add(1);
+                        if sampled_gpu_px00 {
+                            wslot.last_pixel_rgba = last_gpu_px00;
+                        }
+                        idx
+                    })
+            };
+
+            if let Some(slot_idx) = slot_idx_opt {
+                let _geom = lock_unpoison(&SURFACE_BLIT_LOCKS[slot_idx]);
+                let (win, out_w, out_h) = {
+                    let wins = lock_unpoison(&WINDOWS);
+                    let wslot = &wins[slot_idx];
+                    if wslot.in_use && wslot.token == token && !wslot.native_win.is_null() {
+                        unsafe { ANativeWindow_acquire(wslot.native_win) };
+                        (wslot.native_win, wslot.output_width, wslot.output_height)
                     } else {
-                        blit_rgba_to_native_window(
-                            win,
-                            slot_map,
-                            width,
-                            height,
-                            stride_bytes as usize,
-                            frame.flags,
-                            out_w,
-                            out_h,
-                            &mut upscale_scratch,
-                            &mut geom,
-                        )
+                        (ptr::null_mut(), 0, 0)
                     }
                 };
-                unsafe {
-                    ANativeWindow_release(win);
+                if !win.is_null() && !ahb.is_null() {
+                    let upscale_on = UPSCALE_ENABLED.load(Ordering::Relaxed);
+                    let opaque = (frame.flags & PRESENT_FRAME_OPAQUE) != 0;
+                    let mut presented = false;
+                    // Priority 1: Direct zero-copy SurfaceControl HWC scanout (when CAS is off).
+                    if !upscale_on {
+                        if let Ok(prev_rel) = unsafe {
+                            sc_presenter.present_ahb(
+                                win,
+                                ahb,
+                                gpu_ref.width,
+                                gpu_ref.height,
+                                out_w,
+                                out_h,
+                                opaque,
+                                acquire_fence_fd,
+                            )
+                        } {
+                            // ASurfaceTransaction_setBuffer took ownership of acquire_fence_fd.
+                            acquire_fence_fd = -1;
+                            release_fence_opt = prev_rel;
+                            if gl_presenter.has_surface() {
+                                gl_presenter.unbind_surface();
+                            }
+                            presented = true;
+                        }
+                    }
+                    // Priority 2: Zero-copy EGLImageKHR texture (for ImageReader or CAS sharpening).
+                    if !presented {
+                        if acquire_fence_fd >= 0 {
+                            wait_fence_fd(acquire_fence_fd, FENCE_WAIT_TIMEOUT_MS);
+                        }
+                        if sc_presenter.has_surface() {
+                            sc_presenter.unbind_surface();
+                        }
+                        presented = unsafe {
+                            gl_presenter.present_ahb(
+                                win,
+                                ahb,
+                                gpu_ref.width,
+                                gpu_ref.height,
+                                out_w,
+                                out_h,
+                                frame.flags,
+                                upscale_on,
+                            )
+                        };
+                    }
+                    unsafe { ANativeWindow_release(win) };
+                    if !presented {
+                        rel_flags |= PRESENT_REL_UNUSABLE;
+                    }
+                } else {
+                    if !win.is_null() {
+                        unsafe { ANativeWindow_release(win) };
+                    }
+                    if ahb.is_null() {
+                        rel_flags |= PRESENT_REL_UNUSABLE;
+                    }
+                    sc_presenter.unbind_surface();
+                    gl_presenter.unbind_surface();
                 }
-                if !ok {
-                    rel_flags |= PRESENT_REL_UNUSABLE;
-                }
-            } else if gl_presenter.has_surface() {
+            } else {
+                sc_presenter.unbind_surface();
                 gl_presenter.unbind_surface();
+                rel_flags |= PRESENT_REL_UNUSABLE;
             }
         } else {
-            gl_presenter.unbind_surface();
-            rel_flags |= PRESENT_REL_UNUSABLE;
+            if acquire_fence_fd >= 0 {
+                wait_fence_fd(acquire_fence_fd, FENCE_WAIT_TIMEOUT_MS);
+            }
+            if sc_presenter.has_surface() {
+                sc_presenter.unbind_surface();
+            }
+
+            let mut raw_px00 = 0u32;
+            unsafe {
+                ptr::copy_nonoverlapping(
+                    slot_map,
+                    (&mut raw_px00 as *mut u32).cast::<u8>(),
+                    size_of::<u32>(),
+                );
+            }
+            let px00 = pixel_to_rgba(raw_px00, frame.flags);
+            let damage = if (frame.flags & PRESENT_FRAME_HAS_DAMAGE) != 0
+                && tr_off + size_of::<PresentDamage>() <= slot_len
+            {
+                let slice = unsafe {
+                    std::slice::from_raw_parts(slot_map.add(tr_off), size_of::<PresentDamage>())
+                };
+                from_bytes_copy::<PresentDamage>(slice).filter(|d| d.magic == MAGIC_TRLR)
+            } else {
+                None
+            };
+
+            let slot_idx_opt = {
+                let mut wins = lock_unpoison(&WINDOWS);
+                wins.iter_mut()
+                    .enumerate()
+                    .find(|(_, w)| w.in_use && w.token == token)
+                    .map(|(idx, wslot)| {
+                        wslot.frame_count = wslot.frame_count.wrapping_add(1);
+                        wslot.last_pixel_rgba = px00;
+                        idx
+                    })
+            };
+
+            if let Some(slot_idx) = slot_idx_opt {
+                let mut geom = lock_unpoison(&SURFACE_BLIT_LOCKS[slot_idx]);
+                let (win, out_w, out_h) = {
+                    let wins = lock_unpoison(&WINDOWS);
+                    let wslot = &wins[slot_idx];
+                    if wslot.in_use && wslot.token == token && !wslot.native_win.is_null() {
+                        unsafe {
+                            ANativeWindow_acquire(wslot.native_win);
+                        }
+                        (wslot.native_win, wslot.output_width, wslot.output_height)
+                    } else {
+                        (ptr::null_mut(), 0, 0)
+                    }
+                };
+                if !win.is_null() {
+                    let upscale_on = UPSCALE_ENABLED.load(Ordering::Relaxed);
+                    let cb = if upscale_on {
+                        *lock_unpoison(&FRAME_UPSCALER)
+                    } else {
+                        None
+                    };
+                    let params = PresentParams {
+                        src_map: slot_map,
+                        src_w: width,
+                        src_h: height,
+                        src_stride_bytes: stride_bytes as usize,
+                        out_w,
+                        out_h,
+                        frame_flags: frame.flags,
+                        damage,
+                        upscale_enabled: upscale_on,
+                    };
+                    let ok = unsafe {
+                        if gl_presenter.present(win, &params, cb, &mut geom.packed_scratch) {
+                            true
+                        } else {
+                            blit_rgba_to_native_window(
+                                win,
+                                slot_map,
+                                width,
+                                height,
+                                stride_bytes as usize,
+                                frame.flags,
+                                out_w,
+                                out_h,
+                                &mut upscale_scratch,
+                                &mut geom,
+                            )
+                        }
+                    };
+                    unsafe {
+                        ANativeWindow_release(win);
+                    }
+                    if !ok {
+                        rel_flags |= PRESENT_REL_UNUSABLE;
+                    }
+                } else if gl_presenter.has_surface() {
+                    gl_presenter.unbind_surface();
+                }
+            } else {
+                gl_presenter.unbind_surface();
+                rel_flags |= PRESENT_REL_UNUSABLE;
+            }
         }
 
-        drop(fence_guard);
+        if acquire_fence_fd >= 0 {
+            unsafe { libc::close(acquire_fence_fd) };
+        }
 
+        if release_fence_opt.is_some_and(|f| f >= 0) {
+            rel_flags |= PRESENT_REL_HAS_FENCE;
+        }
         let release = PresentRelease {
             magic: PRESENT_RELEASE_MAGIC,
             slot: frame.slot,
             flags: rel_flags,
         };
-        if send_full(cfd, as_bytes(&release)).is_err() {
+        let send_ok = if let Some(rel_fd) = release_fence_opt.filter(|&f| f >= 0) {
+            let ok = send_with_fds(cfd, as_bytes(&release), &[rel_fd]).is_ok();
+            unsafe { libc::close(rel_fd) };
+            ok
+        } else {
+            send_full(cfd, as_bytes(&release)).is_ok()
+        };
+        if !send_ok {
             break;
         }
         if (rel_flags & PRESENT_REL_UNUSABLE) != 0 {
@@ -1791,6 +1989,8 @@ fn present_swapchain_loop(cfd: RawFd, token: u64, width: u32, height: u32, sessi
         }
     }
 
+    sc_presenter.unbind_surface();
+    ahb_cache.clear();
     gl_presenter.unbind_surface();
     log_info(&format!(
         "CaracalBroker: present.sock swapchain disconnected token=0x{token:x}"

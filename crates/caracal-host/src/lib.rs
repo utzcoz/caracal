@@ -4,6 +4,7 @@ mod audio_aaudio;
 mod bridges;
 mod broker;
 mod gl_presenter;
+mod surface_control;
 mod upscaler;
 
 use std::ffi::{CStr, CString};

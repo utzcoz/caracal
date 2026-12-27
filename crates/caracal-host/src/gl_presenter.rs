@@ -5,6 +5,7 @@
 //! and uploads only damaged sub-rectangles when sequential `PresentDamage` trailers
 //! are provided by the compositor.
 
+use crate::surface_control::AHardwareBuffer;
 use caracal_proto::{PresentDamage, MAGIC_TRLR, PRESENT_FRAME_BGRA, PRESENT_FRAME_OPAQUE};
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -218,10 +219,14 @@ mod android_gl {
 
     const WINDOW_FORMAT_RGBA_8888: i32 = 1;
     const EGL_FALSE: EGLBoolean = 0;
+    const EGL_TRUE: EGLBoolean = 1;
     const EGL_NO_DISPLAY: EGLDisplay = ptr::null_mut();
     const EGL_NO_CONTEXT: EGLContext = ptr::null_mut();
     const EGL_NO_SURFACE: EGLSurface = ptr::null_mut();
+    const EGL_NO_IMAGE_KHR: *mut c_void = ptr::null_mut();
     const EGL_DEFAULT_DISPLAY: *mut c_void = ptr::null_mut();
+    const EGL_IMAGE_PRESERVED_KHR: EGLint = 0x30D2;
+    const EGL_NATIVE_BUFFER_ANDROID: GLenum = 0x3140;
     const EGL_ALPHA_SIZE: EGLint = 0x3021;
     const EGL_BLUE_SIZE: EGLint = 0x3022;
     const EGL_GREEN_SIZE: EGLint = 0x3023;
@@ -312,6 +317,16 @@ void main() {\n\
 
     type EglSwapWithDamageFn =
         unsafe extern "C" fn(EGLDisplay, EGLSurface, *const EGLint, EGLint) -> EGLBoolean;
+    type EglGetNativeClientBufferAndroidFn = unsafe extern "C" fn(*const c_void) -> *mut c_void;
+    type EglCreateImageKhrFn = unsafe extern "C" fn(
+        EGLDisplay,
+        EGLContext,
+        GLenum,
+        *mut c_void,
+        *const EGLint,
+    ) -> *mut c_void;
+    type EglDestroyImageKhrFn = unsafe extern "C" fn(EGLDisplay, *mut c_void) -> EGLBoolean;
+    type GlEglImageTargetTexture2DOesFn = unsafe extern "C" fn(GLenum, *mut c_void);
 
     struct EglGlesApi {
         dpy: EGLDisplay,
@@ -330,6 +345,10 @@ void main() {\n\
             unsafe extern "C" fn(EGLDisplay, EGLSurface, EGLint, *mut EGLint) -> EGLBoolean,
         egl_get_error: unsafe extern "C" fn() -> EGLint,
         egl_swap_buffers_with_damage: Option<EglSwapWithDamageFn>,
+        egl_get_native_client_buffer_android: Option<EglGetNativeClientBufferAndroidFn>,
+        egl_create_image_khr: Option<EglCreateImageKhrFn>,
+        egl_destroy_image_khr: Option<EglDestroyImageKhrFn>,
+        gl_egl_image_target_texture_2d_oes: Option<GlEglImageTargetTexture2DOesFn>,
 
         gl_create_shader: unsafe extern "C" fn(GLenum) -> GLuint,
         gl_shader_source: unsafe extern "C" fn(GLuint, GLsizei, *const *const c_char, *const GLint),
@@ -439,6 +458,39 @@ void main() {\n\
                     ))
                 }
             });
+            let load_ext = |name: &CStr, lib: *mut c_void| -> *mut c_void {
+                if let Some(gpa) = egl_get_proc_address {
+                    let p = gpa(name.as_ptr());
+                    if !p.is_null() {
+                        return p;
+                    }
+                }
+                libc::dlsym(lib, name.as_ptr())
+            };
+            let p_get_ncb = load_ext(c"eglGetNativeClientBufferANDROID", egl);
+            let egl_get_native_client_buffer_android = (!p_get_ncb.is_null()).then(|| {
+                ptr::read_unaligned(
+                    (&p_get_ncb as *const *mut c_void).cast::<EglGetNativeClientBufferAndroidFn>(),
+                )
+            });
+            let p_create_img = load_ext(c"eglCreateImageKHR", egl);
+            let egl_create_image_khr = (!p_create_img.is_null()).then(|| {
+                ptr::read_unaligned(
+                    (&p_create_img as *const *mut c_void).cast::<EglCreateImageKhrFn>(),
+                )
+            });
+            let p_destroy_img = load_ext(c"eglDestroyImageKHR", egl);
+            let egl_destroy_image_khr = (!p_destroy_img.is_null()).then(|| {
+                ptr::read_unaligned(
+                    (&p_destroy_img as *const *mut c_void).cast::<EglDestroyImageKhrFn>(),
+                )
+            });
+            let p_img_tex = load_ext(c"glEGLImageTargetTexture2DOES", gles);
+            let gl_egl_image_target_texture_2d_oes = (!p_img_tex.is_null()).then(|| {
+                ptr::read_unaligned(
+                    (&p_img_tex as *const *mut c_void).cast::<GlEglImageTargetTexture2DOesFn>(),
+                )
+            });
 
             let gl_create_shader = load_sym(gles, c"glCreateShader")?;
             let gl_shader_source = load_sym(gles, c"glShaderSource")?;
@@ -512,8 +564,12 @@ void main() {\n\
                 return None;
             }
 
+            let ahb_import = egl_get_native_client_buffer_android.is_some()
+                && egl_create_image_khr.is_some()
+                && egl_destroy_image_khr.is_some()
+                && gl_egl_image_target_texture_2d_oes.is_some();
             log_info(&format!(
-                "GlPresenter: EGL {major}.{minor} GLES 3.0 ready (damage_ext={})",
+                "GlPresenter: EGL {major}.{minor} GLES 3.0 ready (damage_ext={}, ahb_image_ext={ahb_import})",
                 egl_swap_buffers_with_damage.is_some()
             ));
             Some(EglGlesApi {
@@ -529,6 +585,10 @@ void main() {\n\
                 egl_query_surface,
                 egl_get_error,
                 egl_swap_buffers_with_damage,
+                egl_get_native_client_buffer_android,
+                egl_create_image_khr,
+                egl_destroy_image_khr,
+                gl_egl_image_target_texture_2d_oes,
                 gl_create_shader,
                 gl_shader_source,
                 gl_compile_shader,
@@ -569,6 +629,15 @@ void main() {\n\
         api().is_some()
     }
 
+    pub(crate) fn gl_ahb_import_available() -> bool {
+        api().is_some_and(|a| {
+            a.egl_get_native_client_buffer_android.is_some()
+                && a.egl_create_image_khr.is_some()
+                && a.egl_destroy_image_khr.is_some()
+                && a.gl_egl_image_target_texture_2d_oes.is_some()
+        })
+    }
+
     pub(crate) struct GlPresenter {
         ctx: EGLContext,
         surface: EGLSurface,
@@ -576,6 +645,7 @@ void main() {\n\
         bound_geom: (u32, u32, bool),
         program: GLuint,
         tex: GLuint,
+        ahb_tex: GLuint,
         u_tex: GLint,
         u_swizzle: GLint,
         u_cas_enabled: GLint,
@@ -584,6 +654,7 @@ void main() {\n\
         last_viewport: (i32, i32, i32, i32),
         swizzle_scratch: Vec<u8>,
         failed: bool,
+        logged_ahb_active: bool,
     }
 
     impl GlPresenter {
@@ -595,6 +666,7 @@ void main() {\n\
                 bound_geom: (0, 0, false),
                 program: 0,
                 tex: 0,
+                ahb_tex: 0,
                 u_tex: -1,
                 u_swizzle: -1,
                 u_cas_enabled: -1,
@@ -603,6 +675,7 @@ void main() {\n\
                 last_viewport: (0, 0, 0, 0),
                 swizzle_scratch: Vec::new(),
                 failed: false,
+                logged_ahb_active: false,
             }
         }
 
@@ -661,17 +734,22 @@ void main() {\n\
                 return false;
             }
 
-            let mut tex = 0u32;
-            (a.gl_gen_textures)(1, &mut tex);
+            let mut texs = [0u32; 2];
+            (a.gl_gen_textures)(2, texs.as_mut_ptr());
+            let tex = texs[0];
+            let ahb_tex = texs[1];
             (a.gl_active_texture)(GL_TEXTURE0);
-            (a.gl_bind_texture)(GL_TEXTURE_2D, tex);
-            (a.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            (a.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            (a.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            (a.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            for t in [tex, ahb_tex] {
+                (a.gl_bind_texture)(GL_TEXTURE_2D, t);
+                (a.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                (a.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                (a.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                (a.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            }
 
             self.program = prog;
             self.tex = tex;
+            self.ahb_tex = ahb_tex;
             self.u_tex = (a.gl_get_uniform_location)(prog, c"u_tex".as_ptr());
             self.u_swizzle = (a.gl_get_uniform_location)(prog, c"u_swizzle".as_ptr());
             self.u_cas_enabled = (a.gl_get_uniform_location)(prog, c"u_cas_enabled".as_ptr());
@@ -774,6 +852,139 @@ void main() {\n\
                     self.failed = true;
                     return false;
                 }
+            }
+            true
+        }
+
+        /// Zero-copy binds an imported `AHardwareBuffer` as an `EGLImageKHR` texture.
+        #[allow(clippy::too_many_arguments)]
+        pub(crate) unsafe fn present_ahb(
+            &mut self,
+            win: *mut ANativeWindow,
+            ahb: *mut super::AHardwareBuffer,
+            src_w: u32,
+            src_h: u32,
+            out_w: u32,
+            out_h: u32,
+            frame_flags: u16,
+            upscale_enabled: bool,
+        ) -> bool {
+            if self.failed || win.is_null() || ahb.is_null() || src_w == 0 || src_h == 0 {
+                return false;
+            }
+            let Some(a) = api() else {
+                return false;
+            };
+            let (Some(get_ncb), Some(create_img), Some(destroy_img), Some(img_tex)) = (
+                a.egl_get_native_client_buffer_android,
+                a.egl_create_image_khr,
+                a.egl_destroy_image_khr,
+                a.gl_egl_image_target_texture_2d_oes,
+            ) else {
+                return false;
+            };
+
+            let use_native_out = out_w > 0 && out_h > 0;
+            let (target_w, target_h) = if use_native_out {
+                (out_w, out_h)
+            } else {
+                (src_w, src_h)
+            };
+            if !self.bind_surface(a, win, target_w, target_h, use_native_out) {
+                return false;
+            }
+
+            let client_buf = get_ncb(ahb.cast());
+            if client_buf.is_null() {
+                log_warn("GlPresenter: eglGetNativeClientBufferANDROID returned null");
+                return false;
+            }
+            let img_attribs = [EGL_IMAGE_PRESERVED_KHR, EGL_TRUE as EGLint, EGL_NONE];
+            let image = create_img(
+                a.dpy,
+                EGL_NO_CONTEXT,
+                EGL_NATIVE_BUFFER_ANDROID,
+                client_buf,
+                img_attribs.as_ptr(),
+            );
+            if image == EGL_NO_IMAGE_KHR {
+                log_warn(&format!(
+                    "GlPresenter: eglCreateImageKHR failed err=0x{:x}",
+                    (a.egl_get_error)()
+                ));
+                return false;
+            }
+
+            let mut qw = 0;
+            let mut qh = 0;
+            let _ = (a.egl_query_surface)(a.dpy, self.surface, EGL_WIDTH, &mut qw);
+            let _ = (a.egl_query_surface)(a.dpy, self.surface, EGL_HEIGHT, &mut qh);
+            let surf_w = if qw > 0 { qw as u32 } else { target_w };
+            let surf_h = if qh > 0 { qh as u32 } else { target_h };
+            let (off_x, off_y, fit_w, fit_h) = if use_native_out {
+                compute_contain_rect(src_w, src_h, surf_w, surf_h)
+            } else {
+                (0, 0, src_w.min(surf_w), src_h.min(surf_h))
+            };
+            let use_cas = upscale_enabled
+                && fit_w > src_w
+                && fit_h > src_h
+                && compute_upscale_dims(src_w, src_h, fit_w, fit_h) == Some((fit_w, fit_h));
+
+            (a.gl_active_texture)(GL_TEXTURE0);
+            (a.gl_bind_texture)(GL_TEXTURE_2D, self.ahb_tex);
+            img_tex(GL_TEXTURE_2D, image);
+            let filter = if fit_w == src_w && fit_h == src_h {
+                GL_NEAREST
+            } else {
+                GL_LINEAR
+            };
+            (a.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+            (a.gl_tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+
+            (a.gl_viewport)(0, 0, surf_w as GLsizei, surf_h as GLsizei);
+            (a.gl_clear_color)(
+                0x14 as GLfloat / 255.0,
+                0x1A as GLfloat / 255.0,
+                0x24 as GLfloat / 255.0,
+                1.0,
+            );
+            (a.gl_clear)(GL_COLOR_BUFFER_BIT);
+
+            let vp = compute_gl_viewport(off_x, off_y, fit_w, fit_h, surf_h);
+            self.last_viewport = vp;
+            (a.gl_viewport)(vp.0, vp.1, vp.2, vp.3);
+
+            (a.gl_use_program)(self.program);
+            (a.gl_uniform1i)(self.u_tex, 0);
+            (a.gl_uniform1i)(
+                self.u_swizzle,
+                swizzle_mode_from_flags(frame_flags) as GLint,
+            );
+            (a.gl_uniform1i)(self.u_cas_enabled, i32::from(use_cas));
+            (a.gl_uniform2f)(
+                self.u_texel_size,
+                1.0 / (src_w as GLfloat),
+                1.0 / (src_h as GLfloat),
+            );
+            (a.gl_draw_arrays)(GL_TRIANGLES, 0, 3);
+
+            let swap_ok = (a.egl_swap_buffers)(a.dpy, self.surface) != EGL_FALSE;
+            let gl_err = (a.gl_get_error)();
+            let _ = destroy_img(a.dpy, image);
+
+            if !swap_ok || gl_err != 0 {
+                log_warn(&format!(
+                    "GlPresenter: present_ahb failed swap_ok={swap_ok} gl_err=0x{gl_err:x} egl_err=0x{:x}",
+                    (a.egl_get_error)()
+                ));
+                self.unbind_surface();
+                self.failed = true;
+                return false;
+            }
+            if !self.logged_ahb_active {
+                self.logged_ahb_active = true;
+                log_info("GlPresenter: zero-copy EGLImageKHR AHardwareBuffer presentation active");
             }
             true
         }
@@ -993,7 +1204,7 @@ void main() {\n\
             if self.ctx != EGL_NO_CONTEXT {
                 if let Some(a) = api() {
                     unsafe {
-                        if self.tex != 0 || self.program != 0 {
+                        if self.tex != 0 || self.ahb_tex != 0 || self.program != 0 {
                             let _ = (a.egl_make_current)(
                                 a.dpy,
                                 EGL_NO_SURFACE,
@@ -1003,6 +1214,10 @@ void main() {\n\
                             if self.tex != 0 {
                                 (a.gl_delete_textures)(1, &self.tex);
                                 self.tex = 0;
+                            }
+                            if self.ahb_tex != 0 {
+                                (a.gl_delete_textures)(1, &self.ahb_tex);
+                                self.ahb_tex = 0;
                             }
                             if self.program != 0 {
                                 (a.gl_delete_program)(self.program);
@@ -1036,6 +1251,10 @@ mod host_stub {
         false
     }
 
+    pub(crate) fn gl_ahb_import_available() -> bool {
+        false
+    }
+
     pub(crate) struct GlPresenter;
 
     impl GlPresenter {
@@ -1054,6 +1273,21 @@ mod host_stub {
         pub(crate) fn unbind_surface(&mut self) {}
 
         #[allow(clippy::too_many_arguments)]
+        pub(crate) unsafe fn present_ahb(
+            &mut self,
+            _win: *mut ANativeWindow,
+            _ahb: *mut super::AHardwareBuffer,
+            _src_w: u32,
+            _src_h: u32,
+            _out_w: u32,
+            _out_h: u32,
+            _frame_flags: u16,
+            _upscale_enabled: bool,
+        ) -> bool {
+            false
+        }
+
+        #[allow(clippy::too_many_arguments)]
         pub(crate) unsafe fn present(
             &mut self,
             _win: *mut ANativeWindow,
@@ -1067,9 +1301,9 @@ mod host_stub {
 }
 
 #[cfg(target_os = "android")]
-pub(crate) use android_gl::{gl_present_available, GlPresenter};
+pub(crate) use android_gl::{gl_ahb_import_available, gl_present_available, GlPresenter};
 #[cfg(not(target_os = "android"))]
-pub(crate) use host_stub::{gl_present_available, GlPresenter};
+pub(crate) use host_stub::{gl_ahb_import_available, gl_present_available, GlPresenter};
 
 #[cfg(test)]
 mod tests {
