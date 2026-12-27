@@ -377,10 +377,20 @@ fn is_android_selinux_blocked_stat_norm_path(norm: &[u8]) -> bool {
         || norm == b"/proc/asound"
         || norm.starts_with(b"/proc/asound/")
         || norm == b"/proc/modules"
+        || norm == b"/proc/sys/kernel/pid_max"
+        || norm == b"/proc/tty/drivers"
         || norm == b"/dev/bus/usb"
         || norm.starts_with(b"/dev/bus/usb/")
         || norm == b"/dev/usb"
         || norm.starts_with(b"/dev/usb/")
+        || norm.starts_with(b"/sys/block/zram")
+        || norm.starts_with(b"/sys/devices/virtual/block/zram")
+        || norm == b"/sys/class/power_supply"
+        || norm.starts_with(b"/sys/class/power_supply/")
+        || norm == b"/sys/class/thermal"
+        || norm.starts_with(b"/sys/class/thermal/")
+        || norm == b"/sys/devices/virtual/thermal"
+        || norm.starts_with(b"/sys/devices/virtual/thermal/")
         || norm == b"/sys/devices/system/clocksource"
         || norm.starts_with(b"/sys/devices/system/clocksource/")
         || norm == b"/sys/bus/clocksource"
@@ -4137,6 +4147,33 @@ mod tests {
             b"/proc/asound/cards"
         ));
         assert!(is_android_selinux_blocked_stat_norm_path(b"/proc/modules"));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/proc/sys/kernel/pid_max"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/proc/tty/drivers"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/sys/block/zram0"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/sys/devices/virtual/block/zram0/mm_stat"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/sys/class/power_supply"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/sys/class/power_supply/battery"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/sys/class/thermal"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/sys/devices/virtual/thermal/thermal_zone0/temp"
+        ));
+        assert!(!is_android_selinux_blocked_stat_norm_path(
+            b"/sys/block/sda"
+        ));
         assert!(is_android_selinux_blocked_stat_norm_path(b"/dev/bus/usb"));
         assert!(is_android_selinux_blocked_stat_norm_path(
             b"/dev/bus/usb/001/001"
