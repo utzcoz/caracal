@@ -76,6 +76,10 @@ object CaracalHostNative {
 
     @JvmStatic external fun nativeSendImeCommit(text: String): Int
 
+    @JvmStatic external fun nativeSendImePreedit(text: String, cursorBegin: Int, cursorEnd: Int): Int
+
+    @JvmStatic external fun nativeSendImeDeleteSurrounding(beforeBytes: Int, afterBytes: Int): Int
+
     @JvmStatic external fun nativeGetPresentMode(token: Long): Int
 
     @JvmStatic external fun nativeSetUpscaleEnabled(enabled: Boolean)

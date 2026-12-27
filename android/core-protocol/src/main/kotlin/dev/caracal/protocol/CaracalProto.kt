@@ -24,12 +24,16 @@ object CaracalProto {
     const val CTRL_EXEC_COMMAND = 7
     const val CTRL_CLIPBOARD_SET = 8
     const val CTRL_IME_COMMIT = 9
+    const val CTRL_IME_PREEDIT = 10
+    const val CTRL_IME_DELETE_SURROUNDING = 11
+    const val IME_PREEDIT_HAS_CURSOR = 1
     const val CTRL_WINDOW_CREATE_BYTES = 152
     const val CTRL_WINDOW_RESIZE_BYTES = 24
     const val CTRL_WINDOW_ID_BYTES = 8
     const val CTRL_DISPLAY_METRICS_BYTES = 24
     const val CTRL_CLIPBOARD_HDR_BYTES = 16
     const val CTRL_IME_COMMIT_HDR_BYTES = 16
+    const val CTRL_IME_DELETE_SURROUNDING_BYTES = 16
     const val PRESENT_HELLO_BYTES = 16
     const val PRESENT_HELLO_SWAPCHAIN = 0x0001
 

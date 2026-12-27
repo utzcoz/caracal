@@ -16,10 +16,10 @@ use broker::{
     broker_get_present_mode, broker_get_window_content_size, broker_get_window_count,
     broker_get_window_stats, broker_is_ctrl_connected, broker_is_upscale_enabled,
     broker_send_activate, broker_send_clipboard, broker_send_display_metrics,
-    broker_send_ime_commit, broker_send_input, broker_send_resize, broker_set_frame_upscaler,
-    broker_set_upscale_enabled, broker_set_window_output_size, broker_set_window_surface,
-    broker_start, broker_stop, ANativeWindow_fromSurface, ANativeWindow_release, BrokerCallbacks,
-    CTRL_MAX_MIME_BYTES,
+    broker_send_ime_commit, broker_send_ime_delete_surrounding, broker_send_ime_preedit,
+    broker_send_input, broker_send_resize, broker_set_frame_upscaler, broker_set_upscale_enabled,
+    broker_set_window_output_size, broker_set_window_surface, broker_start, broker_stop,
+    ANativeWindow_fromSurface, ANativeWindow_release, BrokerCallbacks, CTRL_MAX_MIME_BYTES,
 };
 use caracal_proto::{CtrlDisplayMetrics, CTRL_MAX_CLIP_BYTES};
 
@@ -1187,6 +1187,40 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeSendI
         return -libc::EMSGSIZE;
     }
     broker_send_ime_commit(text_bytes)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeSendImePreedit(
+    env: *mut JNIEnv,
+    _clazz: JClass,
+    text_str: JString,
+    cursor_begin: JInt,
+    cursor_end: JInt,
+) -> JInt {
+    if text_str.is_null() {
+        return -libc::EINVAL;
+    }
+    let Some(text_cstr) = read_jstring_cstring(env, text_str) else {
+        return -libc::ENOMEM;
+    };
+    let text_bytes = text_cstr.as_bytes();
+    if text_bytes.len() > CTRL_MAX_CLIP_BYTES as usize {
+        return -libc::EMSGSIZE;
+    }
+    broker_send_ime_preedit(text_bytes, cursor_begin, cursor_end)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeSendImeDeleteSurrounding(
+    _env: *mut JNIEnv,
+    _clazz: JClass,
+    before_bytes: JInt,
+    after_bytes: JInt,
+) -> JInt {
+    if before_bytes < 0 || after_bytes < 0 {
+        return -libc::EINVAL;
+    }
+    broker_send_ime_delete_surrounding(before_bytes as u32, after_bytes as u32)
 }
 
 #[no_mangle]

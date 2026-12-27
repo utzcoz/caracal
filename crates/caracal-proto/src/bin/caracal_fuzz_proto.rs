@@ -59,7 +59,7 @@ fn fuzz_one(data: &[u8]) {
     if data.is_empty() {
         return;
     }
-    let mode = data[0] % 18;
+    let mode = data[0] % 19;
     let body = &data[1..];
     match mode {
         0 => {
@@ -164,6 +164,13 @@ fn fuzz_one(data: &[u8]) {
         12 => {
             if let Some(ime) = from_bytes_copy::<CtrlImeCommitHdr>(body) {
                 let ok = ime.text_len <= CTRL_MAX_CLIP_BYTES;
+                black_box(ok);
+            }
+        }
+        18 => {
+            if let Some(del) = from_bytes_copy::<CtrlImeDeleteSurrounding>(body) {
+                let ok = del.before_length <= CTRL_MAX_CLIP_BYTES
+                    && del.after_length <= CTRL_MAX_CLIP_BYTES;
                 black_box(ok);
             }
         }

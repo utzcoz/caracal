@@ -61,6 +61,9 @@ pub const CTRL_DISPLAY_METRICS: u16 = 6;
 pub const CTRL_EXEC_COMMAND: u16 = 7;
 pub const CTRL_CLIPBOARD_SET: u16 = 8;
 pub const CTRL_IME_COMMIT: u16 = 9;
+pub const CTRL_IME_PREEDIT: u16 = 10;
+pub const CTRL_IME_DELETE_SURROUNDING: u16 = 11;
+pub const IME_PREEDIT_HAS_CURSOR: u32 = 1;
 
 // Present plane constants.
 pub const PRESENT_FMT_RGBA8888: u32 = 1;
@@ -245,6 +248,15 @@ pub struct CtrlClipboardHdr {
 pub struct CtrlImeCommitHdr {
     pub text_len: u32,
     pub cursor_pos: i32,
+    pub flags: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct CtrlImeDeleteSurrounding {
+    pub before_length: u32,
+    pub after_length: u32,
     pub flags: u32,
     pub reserved: u32,
 }
@@ -442,6 +454,7 @@ const _: () = assert!(size_of::<CtrlWindowId>() == 8);
 const _: () = assert!(size_of::<CtrlDisplayMetrics>() == 24);
 const _: () = assert!(size_of::<CtrlClipboardHdr>() == 16);
 const _: () = assert!(size_of::<CtrlImeCommitHdr>() == 16);
+const _: () = assert!(size_of::<CtrlImeDeleteSurrounding>() == 16);
 const _: () = assert!(size_of::<InputMsg>() == 36);
 const _: () = assert!(size_of::<PresentHello>() == 16);
 const _: () = assert!(size_of::<PresentMeta>() == 28);
@@ -1022,6 +1035,16 @@ mod tests {
         assert_eq!(
             from_bytes_copy::<CtrlImeCommitHdr>(as_bytes(&ime)),
             Some(ime)
+        );
+        let del = CtrlImeDeleteSurrounding {
+            before_length: 3,
+            after_length: 1,
+            flags: 0,
+            reserved: 0,
+        };
+        assert_eq!(
+            from_bytes_copy::<CtrlImeDeleteSurrounding>(as_bytes(&del)),
+            Some(del)
         );
     }
 

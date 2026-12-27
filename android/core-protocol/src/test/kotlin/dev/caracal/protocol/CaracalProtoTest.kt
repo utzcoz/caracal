@@ -30,6 +30,8 @@ class CaracalProtoTest {
         assertEquals(24, CaracalProto.CTRL_DISPLAY_METRICS_BYTES)
         assertEquals(16, CaracalProto.CTRL_CLIPBOARD_HDR_BYTES)
         assertEquals(16, CaracalProto.CTRL_IME_COMMIT_HDR_BYTES)
+        assertEquals(16, CaracalProto.CTRL_IME_DELETE_SURROUNDING_BYTES)
+        assertEquals(1, CaracalProto.IME_PREEDIT_HAS_CURSOR)
         assertEquals(16, CaracalProto.PRESENT_HELLO_BYTES)
         assertEquals(36, CaracalProto.INPUT_MSG_BYTES)
         assertEquals(13, CaracalProto.INPUT_PTR_LEAVE)
@@ -77,8 +79,10 @@ class CaracalProtoTest {
                 CaracalProto.CTRL_EXEC_COMMAND,
                 CaracalProto.CTRL_CLIPBOARD_SET,
                 CaracalProto.CTRL_IME_COMMIT,
+                CaracalProto.CTRL_IME_PREEDIT,
+                CaracalProto.CTRL_IME_DELETE_SURROUNDING,
             )
-        assertEquals((1..9).toList(), ctrlOps)
+        assertEquals((1..11).toList(), ctrlOps)
 
         val usbOps =
             listOf(

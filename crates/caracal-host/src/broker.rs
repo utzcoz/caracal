@@ -11,12 +11,13 @@ use std::time::Duration;
 use caracal_proto::{
     as_bytes, check_peercred, from_bytes_copy, recv_with_fds, send_with_fds, trailer_offset,
     trailer_read_lock, trailer_read_unlock, validate_hdr, CtrlClipboardHdr, CtrlDisplayMetrics,
-    CtrlImeCommitHdr, CtrlWindowCreate, CtrlWindowId, CtrlWindowResize, InputMsg, MsgHdr,
-    PresentDamage, PresentFrame, PresentGpuRef, PresentHello, PresentMeta, PresentRelease,
-    PresentTrailer, CTRL_CLIPBOARD_SET, CTRL_DISPLAY_METRICS, CTRL_IME_COMMIT, CTRL_MAX_CLIP_BYTES,
-    CTRL_WINDOW_ACTIVATE, CTRL_WINDOW_CREATE, CTRL_WINDOW_DESTROY, CTRL_WINDOW_RESIZE,
-    CTRL_WINDOW_TITLE, MAGIC_CTRL, MAGIC_GPU, MAGIC_INPUT, MAGIC_META, MAGIC_TRLR, PRESENT_ACK,
-    PRESENT_FMT_AHB_ZERO_COPY, PRESENT_FMT_BGRA_PASSTHROUGH, PRESENT_FMT_RGBA8888,
+    CtrlImeCommitHdr, CtrlImeDeleteSurrounding, CtrlWindowCreate, CtrlWindowId, CtrlWindowResize,
+    InputMsg, MsgHdr, PresentDamage, PresentFrame, PresentGpuRef, PresentHello, PresentMeta,
+    PresentRelease, PresentTrailer, CTRL_CLIPBOARD_SET, CTRL_DISPLAY_METRICS, CTRL_IME_COMMIT,
+    CTRL_IME_DELETE_SURROUNDING, CTRL_IME_PREEDIT, CTRL_MAX_CLIP_BYTES, CTRL_WINDOW_ACTIVATE,
+    CTRL_WINDOW_CREATE, CTRL_WINDOW_DESTROY, CTRL_WINDOW_RESIZE, CTRL_WINDOW_TITLE,
+    IME_PREEDIT_HAS_CURSOR, MAGIC_CTRL, MAGIC_GPU, MAGIC_INPUT, MAGIC_META, MAGIC_TRLR,
+    PRESENT_ACK, PRESENT_FMT_AHB_ZERO_COPY, PRESENT_FMT_BGRA_PASSTHROUGH, PRESENT_FMT_RGBA8888,
     PRESENT_FMT_SLOT_DAMAGE, PRESENT_FMT_SWAPCHAIN, PRESENT_FRAME_BGRA, PRESENT_FRAME_GPU_RES,
     PRESENT_FRAME_HAS_DAMAGE, PRESENT_FRAME_HAS_FENCE, PRESENT_FRAME_MAGIC, PRESENT_FRAME_OPAQUE,
     PRESENT_HELLO_SWAPCHAIN, PRESENT_RELEASE_MAGIC, PRESENT_REL_HAS_FENCE, PRESENT_REL_UNUSABLE,
@@ -749,6 +750,59 @@ pub(crate) fn encode_clipboard_packet(
     packet.extend_from_slice(mime);
     packet.extend_from_slice(data);
     Ok(packet)
+}
+
+pub(crate) fn encode_ime_preedit_packet(
+    text: &[u8],
+    cursor_begin: i32,
+    cursor_end: i32,
+) -> Result<Vec<u8>, i32> {
+    if text.len() > CTRL_MAX_CLIP_BYTES as usize {
+        return Err(-libc::EMSGSIZE);
+    }
+    let max_pos = text.len() as i32;
+    let cbegin = cursor_begin.clamp(0, max_pos);
+    let cend = cursor_end.clamp(cbegin, max_pos);
+    let payload_len = size_of::<CtrlImeCommitHdr>() + text.len();
+    let hdr = MsgHdr {
+        magic: MAGIC_CTRL,
+        version: PROTO_VERSION,
+        msg_type: CTRL_IME_PREEDIT,
+        payload_len: payload_len as u32,
+        flags: 0,
+    };
+    let ime_hdr = CtrlImeCommitHdr {
+        text_len: text.len() as u32,
+        cursor_pos: cbegin,
+        flags: IME_PREEDIT_HAS_CURSOR,
+        reserved: cend as u32,
+    };
+    let mut packet = Vec::with_capacity(size_of::<MsgHdr>() + payload_len);
+    packet.extend_from_slice(as_bytes(&hdr));
+    packet.extend_from_slice(as_bytes(&ime_hdr));
+    packet.extend_from_slice(text);
+    Ok(packet)
+}
+
+pub(crate) fn encode_ime_delete_surrounding_packet(before_bytes: u32, after_bytes: u32) -> Vec<u8> {
+    let hdr = MsgHdr {
+        magic: MAGIC_CTRL,
+        version: PROTO_VERSION,
+        msg_type: CTRL_IME_DELETE_SURROUNDING,
+        payload_len: size_of::<CtrlImeDeleteSurrounding>() as u32,
+        flags: 0,
+    };
+    let body = CtrlImeDeleteSurrounding {
+        before_length: before_bytes,
+        after_length: after_bytes,
+        flags: 0,
+        reserved: 0,
+    };
+    let mut packet =
+        Vec::with_capacity(size_of::<MsgHdr>() + size_of::<CtrlImeDeleteSurrounding>());
+    packet.extend_from_slice(as_bytes(&hdr));
+    packet.extend_from_slice(as_bytes(&body));
+    packet
 }
 
 pub(crate) fn encode_ime_commit_packet(text: &[u8]) -> Result<Vec<u8>, i32> {
@@ -2719,6 +2773,33 @@ pub fn broker_send_ime_commit(text: &[u8]) -> i32 {
     }
 }
 
+pub fn broker_send_ime_preedit(text: &[u8], cursor_begin: i32, cursor_end: i32) -> i32 {
+    let packet = match encode_ime_preedit_packet(text, cursor_begin, cursor_end) {
+        Ok(p) => p,
+        Err(rc) => return rc,
+    };
+    let guard = lock_unpoison(&CTRL_SEND_FD);
+    if *guard < 0 {
+        return -libc::ENOTCONN;
+    }
+    match send_full(*guard, &packet) {
+        Ok(()) => 0,
+        Err(rc) => rc,
+    }
+}
+
+pub fn broker_send_ime_delete_surrounding(before_bytes: u32, after_bytes: u32) -> i32 {
+    let packet = encode_ime_delete_surrounding_packet(before_bytes, after_bytes);
+    let guard = lock_unpoison(&CTRL_SEND_FD);
+    if *guard < 0 {
+        return -libc::ENOTCONN;
+    }
+    match send_full(*guard, &packet) {
+        Ok(()) => 0,
+        Err(rc) => rc,
+    }
+}
+
 pub fn broker_set_upscale_enabled(enabled: bool) {
     UPSCALE_ENABLED.store(enabled, Ordering::Release);
 }
@@ -2962,6 +3043,23 @@ mod tests {
         let body = from_bytes_copy::<CtrlImeCommitHdr>(&empty_ime[size_of::<MsgHdr>()..]).unwrap();
         assert_eq!(body.text_len, 0);
         assert_eq!(body.cursor_pos, 0);
+
+        let pre = encode_ime_preedit_packet("中文".as_bytes(), 3, 99).unwrap();
+        let pre_hdr = from_bytes_copy::<MsgHdr>(&pre[..size_of::<MsgHdr>()]).unwrap();
+        assert_eq!(pre_hdr.msg_type, CTRL_IME_PREEDIT);
+        let pre_body = from_bytes_copy::<CtrlImeCommitHdr>(&pre[size_of::<MsgHdr>()..]).unwrap();
+        assert_eq!(pre_body.text_len, 6);
+        assert_eq!(pre_body.cursor_pos, 3);
+        assert_eq!(pre_body.reserved, 6);
+        assert_eq!(pre_body.flags, IME_PREEDIT_HAS_CURSOR);
+
+        let del = encode_ime_delete_surrounding_packet(4, 2);
+        let del_hdr = from_bytes_copy::<MsgHdr>(&del[..size_of::<MsgHdr>()]).unwrap();
+        assert_eq!(del_hdr.msg_type, CTRL_IME_DELETE_SURROUNDING);
+        let del_body =
+            from_bytes_copy::<CtrlImeDeleteSurrounding>(&del[size_of::<MsgHdr>()..]).unwrap();
+        assert_eq!(del_body.before_length, 4);
+        assert_eq!(del_body.after_length, 2);
 
         let exact_cb = encode_clipboard_packet(
             &vec![b'm'; CTRL_MAX_MIME_BYTES],
