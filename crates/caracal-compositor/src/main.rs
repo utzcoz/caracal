@@ -158,16 +158,34 @@ fn convert_bgra_to_rgba(
     h: usize,
     force_opaque: bool,
 ) {
-    for y in 0..h {
-        let srow = &src[y * src_stride..y * src_stride + w * 4];
-        let drow = &mut dst[y * dst_stride..y * dst_stride + w * 4];
-        for x in 0..w {
-            let sp = &srow[x * 4..x * 4 + 4];
-            let dp = &mut drow[x * 4..x * 4 + 4];
-            dp[0] = sp[2]; // R
-            dp[1] = sp[1]; // G
-            dp[2] = sp[0]; // B
-            dp[3] = if force_opaque { 0xFF } else { sp[3] }; // A
+    let row_bytes = w * 4;
+    if force_opaque {
+        for y in 0..h {
+            let srow = &src[y * src_stride..y * src_stride + row_bytes];
+            let drow = &mut dst[y * dst_stride..y * dst_stride + row_bytes];
+            let (schunks, _) = srow.as_chunks::<4>();
+            let (dchunks, _) = drow.as_chunks_mut::<4>();
+            for (sp, dp) in schunks.iter().zip(dchunks.iter_mut()) {
+                let px = u32::from_le_bytes(*sp);
+                let out = (px & 0xFF00_FF00)
+                    | ((px & 0x00FF_0000) >> 16)
+                    | ((px & 0x0000_00FF) << 16)
+                    | 0xFF00_0000;
+                *dp = out.to_le_bytes();
+            }
+        }
+    } else {
+        for y in 0..h {
+            let srow = &src[y * src_stride..y * src_stride + row_bytes];
+            let drow = &mut dst[y * dst_stride..y * dst_stride + row_bytes];
+            let (schunks, _) = srow.as_chunks::<4>();
+            let (dchunks, _) = drow.as_chunks_mut::<4>();
+            for (sp, dp) in schunks.iter().zip(dchunks.iter_mut()) {
+                let px = u32::from_le_bytes(*sp);
+                let out =
+                    (px & 0xFF00_FF00) | ((px & 0x00FF_0000) >> 16) | ((px & 0x0000_00FF) << 16);
+                *dp = out.to_le_bytes();
+            }
         }
     }
 }
@@ -189,38 +207,47 @@ fn composite_rgba_over(
     }
     let dw = dst_w as i64;
     let dh = dst_h as i64;
+    let sw = src_w as i64;
+    let sh = src_h as i64;
     let dst_stride = (dst_w as usize) * 4;
     let src_stride = (src_w as usize) * 4;
     if dst.len() < dst_stride * (dst_h as usize) || src.len() < src_stride * (src_h as usize) {
         return;
     }
-    for sy in 0..(src_h as usize) {
-        let dy = sy as i64 + i64::from(offset_y);
-        if dy < 0 || dy >= dh {
-            continue;
-        }
-        let srow = &src[sy * src_stride..(sy + 1) * src_stride];
-        let drow_off = (dy as usize) * dst_stride;
-        let drow = &mut dst[drow_off..drow_off + dst_stride];
-        for sx in 0..(src_w as usize) {
-            let dx = sx as i64 + i64::from(offset_x);
-            if dx < 0 || dx >= dw {
-                continue;
-            }
-            let si = sx * 4;
-            let di = (dx as usize) * 4;
-            let sa = srow[si + 3];
+
+    let ox = i64::from(offset_x);
+    let oy = i64::from(offset_y);
+    let sy_start = (-oy).clamp(0, sh) as usize;
+    let sy_end = (dh - oy).clamp(0, sh) as usize;
+    let sx_start = (-ox).clamp(0, sw) as usize;
+    let sx_end = (dw - ox).clamp(0, sw) as usize;
+    if sy_start >= sy_end || sx_start >= sx_end {
+        return;
+    }
+    let span = sx_end - sx_start;
+    let dx_start = (sx_start as i64 + ox) as usize;
+
+    for sy in sy_start..sy_end {
+        let dy = (sy as i64 + oy) as usize;
+        let srow = &src[sy * src_stride + sx_start * 4..sy * src_stride + (sx_start + span) * 4];
+        let drow =
+            &mut dst[dy * dst_stride + dx_start * 4..dy * dst_stride + (dx_start + span) * 4];
+        let (schunks, _) = srow.as_chunks::<4>();
+        let (dchunks, _) = drow.as_chunks_mut::<4>();
+        for (sp, dp) in schunks.iter().zip(dchunks.iter_mut()) {
+            let sa = sp[3];
             if sa == 0 {
                 continue;
             }
             if sa == 255 {
-                drow[di..di + 4].copy_from_slice(&srow[si..si + 4]);
+                *dp = *sp;
             } else {
                 let inv = u32::from(255 - sa);
                 for c in 0..4 {
-                    let s = u32::from(srow[si + c]);
-                    let d = u32::from(drow[di + c]);
-                    drow[di + c] = (s + (d * inv + 127) / 255).min(255) as u8;
+                    let s = u32::from(sp[c]);
+                    let d = u32::from(dp[c]);
+                    let t = d * inv + 128;
+                    dp[c] = (s + ((t + (t >> 8)) >> 8)).min(255) as u8;
                 }
             }
         }
@@ -839,6 +866,8 @@ pub struct CompState {
     ptr_x: i32,
     ptr_y: i32,
 
+    composite_canvas: Vec<u8>,
+
     stop: bool,
 }
 
@@ -1092,14 +1121,41 @@ impl CompState {
             return;
         }
         let needed = (bw as usize) * (bh as usize) * 4;
-        let mut canvas = if has_base {
-            let root = self.windows.get(&root_id).unwrap();
-            root.base_rgba[..needed].to_vec()
-        } else {
-            vec![0u8; needed]
-        };
-
+        let stride = (bw as usize) * 4;
         let layers = self.collect_subsurface_layers(root_id);
+
+        // Fast path: no subsurfaces and valid base buffer — present directly with zero copy.
+        if layers.is_empty() && has_base {
+            if let Some(root) = self.windows.get_mut(&root_id) {
+                if root.present_ready {
+                    let base = std::mem::take(&mut root.base_rgba);
+                    root.present_rgba_to_shm(&base[..needed], stride, bw, bh);
+                    root.base_rgba = base;
+                } else {
+                    if root.staging_rgba.len() != needed {
+                        root.staging_rgba.resize(needed, 0);
+                    }
+                    root.staging_rgba[..needed].copy_from_slice(&root.base_rgba[..needed]);
+                    root.staging_w = bw;
+                    root.staging_h = bh;
+                    root.staging_stride = stride;
+                    root.has_staged_frame = true;
+                }
+            }
+            return;
+        }
+
+        let mut canvas = std::mem::take(&mut self.composite_canvas);
+        if canvas.len() != needed {
+            canvas.resize(needed, 0);
+        }
+        if has_base {
+            let root = self.windows.get(&root_id).unwrap();
+            canvas[..needed].copy_from_slice(&root.base_rgba[..needed]);
+        } else {
+            canvas[..needed].fill(0);
+        }
+
         for (cid, ox, oy) in layers {
             let Some(child) = self.windows.get(&cid) else {
                 continue;
@@ -1108,7 +1164,7 @@ impl CompState {
                 continue;
             }
             composite_rgba_over(
-                &mut canvas,
+                &mut canvas[..needed],
                 bw,
                 bh,
                 &child.base_rgba,
@@ -1120,17 +1176,20 @@ impl CompState {
         }
 
         if let Some(root) = self.windows.get_mut(&root_id) {
-            let stride = (bw as usize) * 4;
             if root.present_ready {
-                root.present_rgba_to_shm(&canvas, stride, bw, bh);
+                root.present_rgba_to_shm(&canvas[..needed], stride, bw, bh);
             } else {
-                root.staging_rgba = canvas;
+                if root.staging_rgba.len() != needed {
+                    root.staging_rgba.resize(needed, 0);
+                }
+                root.staging_rgba[..needed].copy_from_slice(&canvas[..needed]);
                 root.staging_w = bw;
                 root.staging_h = bh;
                 root.staging_stride = stride;
                 root.has_staged_frame = true;
             }
         }
+        self.composite_canvas = canvas;
     }
 
     fn cleanup_window(&mut self, win_id: u64) {
@@ -3317,6 +3376,7 @@ fn main() {
         ptr_entered: false,
         ptr_x: 0,
         ptr_y: 0,
+        composite_canvas: Vec::new(),
         stop: false,
     };
 
@@ -3681,5 +3741,23 @@ mod tests {
         assert_eq!(&dst[br..br + 4], &[200, 0, 0, 255]);
         composite_rgba_over(&mut dst, 4, 4, &src, 2, 2, 10, 10);
         composite_rgba_over(&mut dst, 4, 4, &[], 0, 0, 0, 0);
+    }
+
+    #[test]
+    fn convert_bgra_to_rgba_swizzles_with_padded_strides() {
+        // 2x2 BGRA with padded source stride (12) and padded dst stride (16).
+        let src: [u8; 24] = [
+            10, 20, 30, 40, 50, 60, 70, 80, 0xEE, 0xEE, 0xEE, 0xEE, // row 0 + pad
+            11, 22, 33, 44, 55, 66, 77, 88, 0xEE, 0xEE, 0xEE, 0xEE, // row 1 + pad
+        ];
+        let mut dst = [0xAAu8; 32];
+        convert_bgra_to_rgba(&src, 12, &mut dst, 16, 2, 2, false);
+        assert_eq!(&dst[0..8], &[30, 20, 10, 40, 70, 60, 50, 80]);
+        assert_eq!(&dst[16..24], &[33, 22, 11, 44, 77, 66, 55, 88]);
+        assert_eq!(dst[8], 0xAA);
+
+        convert_bgra_to_rgba(&src, 12, &mut dst, 16, 2, 2, true);
+        assert_eq!(&dst[0..8], &[30, 20, 10, 255, 70, 60, 50, 255]);
+        assert_eq!(&dst[16..24], &[33, 22, 11, 255, 77, 66, 55, 255]);
     }
 }

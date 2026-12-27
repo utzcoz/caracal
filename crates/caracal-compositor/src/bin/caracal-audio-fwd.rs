@@ -5,7 +5,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const AUDIO_BUF_CAP: usize = 65_536;
-const POLL_TIMEOUT_MS: i32 = 50;
+const POLL_TIMEOUT_ACTIVE_MS: i32 = 50;
+const POLL_TIMEOUT_IDLE_MS: i32 = 500;
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -186,7 +187,11 @@ fn main() {
     }
 
     let host_dir = env_or("CARACAL_HOST_DIR", "/run/caracal-host/session");
-    let pulse_dir = env_or("CARACAL_PULSE_DIR", "/run/xdg/pulse");
+    let default_pulse_dir = match std::env::var("XDG_RUNTIME_DIR") {
+        Ok(v) if !v.is_empty() => format!("{v}/pulse"),
+        _ => "/run/user/1000/pulse".to_string(),
+    };
+    let pulse_dir = env_or("CARACAL_PULSE_DIR", &default_pulse_dir);
 
     let mut out_sock = SockStream::new(format!("{host_dir}/audio_out.sock"));
     let mut in_sock = SockStream::new(format!("{host_dir}/audio_in.sock"));
@@ -270,7 +275,12 @@ fn main() {
             nfds += 1;
         }
 
-        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), nfds as libc::nfds_t, POLL_TIMEOUT_MS) };
+        let timeout_ms = if nfds == 0 || (out_fifo_fd < 0 && in_fifo_fd < 0) {
+            POLL_TIMEOUT_IDLE_MS
+        } else {
+            POLL_TIMEOUT_ACTIVE_MS
+        };
+        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), nfds as libc::nfds_t, timeout_ms) };
         if rc < 0 {
             if last_errno() == libc::EINTR {
                 continue;
