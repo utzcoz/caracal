@@ -977,40 +977,6 @@ fn resolve_long_unix_connect_err(host_sock: &[u8]) -> i32 {
     }
 }
 
-fn is_zero_capset_bytes(version: u32, pid: i32, current_pid: i32, data: &[u8]) -> bool {
-    if pid != 0 && pid != current_pid {
-        return false;
-    }
-    let expected = match version {
-        0x1998_0330 => 12,
-        0x2007_1026 | 0x2008_0522 => 24,
-        _ => return false,
-    };
-    data.len() == expected && data.iter().all(|&b| b == 0)
-}
-
-fn is_zero_capset(pid: libc::pid_t, hdr_ptr: u64, data_ptr: u64) -> bool {
-    if hdr_ptr == 0 || data_ptr == 0 {
-        return false;
-    }
-    let mut hdr = [0u8; 8];
-    if mem_read(pid, hdr_ptr, &mut hdr).is_err() {
-        return false;
-    }
-    let version = u32::from_ne_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
-    let target_pid = i32::from_ne_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
-    let expected = match version {
-        0x1998_0330 => 12,
-        0x2007_1026 | 0x2008_0522 => 24,
-        _ => return false,
-    };
-    let mut data = [0u8; 24];
-    if mem_read(pid, data_ptr, &mut data[..expected]).is_err() {
-        return false;
-    }
-    is_zero_capset_bytes(version, target_pid, pid, &data[..expected])
-}
-
 fn handle_emulate_ret(ps: &mut ProcState, cr: &mut CaracalRegs, ret: i64) {
     ps.pend = Pend::EmuRet;
     ps.emu_ret = ret;
@@ -1610,7 +1576,16 @@ fn handle_seccomp_stop_inner(
             | libc::SYS_fchown
             | libc::SYS_capset
             | libc::SYS_capget => {
-                let ret = if cfg.cred.is_fake_root() {
+                let ret = if let Some(r) = sigsys::emulate_cred_set_syscall(
+                    cfg.cred.is_fake_root(),
+                    cfg.cred.uid,
+                    cfg.cred.gid,
+                    ps.pid,
+                    nr,
+                    &cr,
+                ) {
+                    r
+                } else if cfg.cred.is_fake_root() {
                     0
                 } else {
                     let own_uid = cfg.cred.uid;
@@ -1619,78 +1594,13 @@ fn handle_seccomp_stop_inner(
                         let v = val as u32;
                         v == own || v == u32::MAX
                     };
-                    match nr {
-                        libc::SYS_capget => 0,
-                        libc::SYS_capset => {
-                            if is_zero_capset(ps.pid, regs_get_arg(&cr, 0), regs_get_arg(&cr, 1)) {
-                                0
-                            } else {
-                                -(libc::EPERM as i64)
-                            }
-                        }
-                        libc::SYS_setgroups => -(libc::EPERM as i64),
-                        libc::SYS_setuid | libc::SYS_setfsuid => {
-                            if (regs_get_arg(&cr, 0) as u32) == own_uid {
-                                0
-                            } else {
-                                -(libc::EPERM as i64)
-                            }
-                        }
-                        libc::SYS_setgid | libc::SYS_setfsgid => {
-                            if (regs_get_arg(&cr, 0) as u32) == own_gid {
-                                0
-                            } else {
-                                -(libc::EPERM as i64)
-                            }
-                        }
-                        libc::SYS_setreuid => {
-                            if id_ok(regs_get_arg(&cr, 0), own_uid)
-                                && id_ok(regs_get_arg(&cr, 1), own_uid)
-                            {
-                                0
-                            } else {
-                                -(libc::EPERM as i64)
-                            }
-                        }
-                        libc::SYS_setregid => {
-                            if id_ok(regs_get_arg(&cr, 0), own_gid)
-                                && id_ok(regs_get_arg(&cr, 1), own_gid)
-                            {
-                                0
-                            } else {
-                                -(libc::EPERM as i64)
-                            }
-                        }
-                        libc::SYS_setresuid => {
-                            if id_ok(regs_get_arg(&cr, 0), own_uid)
-                                && id_ok(regs_get_arg(&cr, 1), own_uid)
-                                && id_ok(regs_get_arg(&cr, 2), own_uid)
-                            {
-                                0
-                            } else {
-                                -(libc::EPERM as i64)
-                            }
-                        }
-                        libc::SYS_setresgid => {
-                            if id_ok(regs_get_arg(&cr, 0), own_gid)
-                                && id_ok(regs_get_arg(&cr, 1), own_gid)
-                                && id_ok(regs_get_arg(&cr, 2), own_gid)
-                            {
-                                0
-                            } else {
-                                -(libc::EPERM as i64)
-                            }
-                        }
-                        libc::SYS_fchown => {
-                            if id_ok(regs_get_arg(&cr, 1), own_uid)
-                                && id_ok(regs_get_arg(&cr, 2), own_gid)
-                            {
-                                0
-                            } else {
-                                -(libc::EPERM as i64)
-                            }
-                        }
-                        _ => -(libc::EPERM as i64),
+                    if nr == libc::SYS_fchown
+                        && id_ok(regs_get_arg(&cr, 1), own_uid)
+                        && id_ok(regs_get_arg(&cr, 2), own_gid)
+                    {
+                        0
+                    } else {
+                        -(libc::EPERM as i64)
                     }
                 };
                 handle_emulate_ret(ps, &mut cr, ret);
@@ -3351,7 +3261,14 @@ fn main() -> ExitCode {
         if sig == libc::SIGSYS {
             let need_more = {
                 let ps = procs.get_mut(&pid).expect("proc entry exists");
-                handle_sigsys(ps, cfg.cred.is_fake_root(), cfg.verbose)
+                handle_sigsys(
+                    ps,
+                    cfg.cred.enabled,
+                    cfg.cred.is_fake_root(),
+                    cfg.cred.uid,
+                    cfg.cred.gid,
+                    cfg.verbose,
+                )
             };
             let req = if need_more {
                 libc::PTRACE_SYSCALL
@@ -4006,17 +3923,6 @@ mod tests {
         assert!(!is_android_cgroup_path(b"/sys/fs/cgroup2"));
         assert!(!is_android_cgroup_path(b"/dev/null"));
         assert!(!is_android_cgroup_path(b"/dev/shm/a"));
-
-        let zeros24 = [0u8; 24];
-        let mut nonzero24 = [0u8; 24];
-        nonzero24[4] = 1;
-        assert!(is_zero_capset_bytes(0x1998_0330, 0, 42, &zeros24[..12]));
-        assert!(is_zero_capset_bytes(0x2007_1026, 42, 42, &zeros24));
-        assert!(is_zero_capset_bytes(0x2008_0522, 0, 42, &zeros24));
-        assert!(!is_zero_capset_bytes(0x2008_0522, 99, 42, &zeros24));
-        assert!(!is_zero_capset_bytes(0x2008_0522, 0, 42, &nonzero24));
-        assert!(!is_zero_capset_bytes(0x2008_0522, 0, 42, &zeros24[..12]));
-        assert!(!is_zero_capset_bytes(0x1234_5678, 0, 42, &zeros24));
 
         assert_eq!(parse_proc_fd_num(b"/proc/self/fd/7"), Some(7));
         assert_eq!(parse_proc_fd_num(b"/proc/1234/fd/42"), Some(42));

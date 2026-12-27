@@ -1,4 +1,5 @@
-use crate::arch::{regs_get, regs_get_nr, regs_set, regs_set_ret, CaracalRegs};
+use crate::arch::{regs_get, regs_get_arg, regs_get_nr, regs_set, regs_set_ret, CaracalRegs};
+use crate::mem_io::mem_read;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Pend {
@@ -160,6 +161,127 @@ impl Drop for ProcState {
     }
 }
 
+pub(crate) fn is_zero_capset_bytes(version: u32, pid: i32, current_pid: i32, data: &[u8]) -> bool {
+    if pid != 0 && pid != current_pid {
+        return false;
+    }
+    let expected = match version {
+        0x1998_0330 => 12,
+        0x2007_1026 | 0x2008_0522 => 24,
+        _ => return false,
+    };
+    data.len() == expected && data.iter().all(|&b| b == 0)
+}
+
+pub(crate) fn is_zero_capset(pid: libc::pid_t, hdr_ptr: u64, data_ptr: u64) -> bool {
+    if hdr_ptr == 0 || data_ptr == 0 {
+        return false;
+    }
+    let mut hdr = [0u8; 8];
+    if mem_read(pid, hdr_ptr, &mut hdr).is_err() {
+        return false;
+    }
+    let version = u32::from_ne_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+    let target_pid = i32::from_ne_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
+    let expected = match version {
+        0x1998_0330 => 12,
+        0x2007_1026 | 0x2008_0522 => 24,
+        _ => return false,
+    };
+    let mut data = [0u8; 24];
+    if mem_read(pid, data_ptr, &mut data[..expected]).is_err() {
+        return false;
+    }
+    is_zero_capset_bytes(version, target_pid, pid, &data[..expected])
+}
+
+pub(crate) fn emulate_cred_set_syscall(
+    fake_root: bool,
+    own_uid: u32,
+    own_gid: u32,
+    pid: libc::pid_t,
+    nr: libc::c_long,
+    cr: &CaracalRegs,
+) -> Option<i64> {
+    let id_ok = |val: u64, own: u32| {
+        let v = val as u32;
+        v == own || v == u32::MAX
+    };
+    let ret = match nr {
+        libc::SYS_capget => 0,
+        libc::SYS_capset => {
+            if fake_root || is_zero_capset(pid, regs_get_arg(cr, 0), regs_get_arg(cr, 1)) {
+                0
+            } else {
+                -(libc::EPERM as i64)
+            }
+        }
+        libc::SYS_setgroups => {
+            if fake_root {
+                0
+            } else {
+                -(libc::EPERM as i64)
+            }
+        }
+        libc::SYS_setuid | libc::SYS_setfsuid => {
+            if fake_root || (regs_get_arg(cr, 0) as u32) == own_uid {
+                0
+            } else {
+                -(libc::EPERM as i64)
+            }
+        }
+        libc::SYS_setgid | libc::SYS_setfsgid => {
+            if fake_root || (regs_get_arg(cr, 0) as u32) == own_gid {
+                0
+            } else {
+                -(libc::EPERM as i64)
+            }
+        }
+        libc::SYS_setreuid => {
+            if fake_root
+                || (id_ok(regs_get_arg(cr, 0), own_uid) && id_ok(regs_get_arg(cr, 1), own_uid))
+            {
+                0
+            } else {
+                -(libc::EPERM as i64)
+            }
+        }
+        libc::SYS_setregid => {
+            if fake_root
+                || (id_ok(regs_get_arg(cr, 0), own_gid) && id_ok(regs_get_arg(cr, 1), own_gid))
+            {
+                0
+            } else {
+                -(libc::EPERM as i64)
+            }
+        }
+        libc::SYS_setresuid => {
+            if fake_root
+                || (id_ok(regs_get_arg(cr, 0), own_uid)
+                    && id_ok(regs_get_arg(cr, 1), own_uid)
+                    && id_ok(regs_get_arg(cr, 2), own_uid))
+            {
+                0
+            } else {
+                -(libc::EPERM as i64)
+            }
+        }
+        libc::SYS_setresgid => {
+            if fake_root
+                || (id_ok(regs_get_arg(cr, 0), own_gid)
+                    && id_ok(regs_get_arg(cr, 1), own_gid)
+                    && id_ok(regs_get_arg(cr, 2), own_gid))
+            {
+                0
+            } else {
+                -(libc::EPERM as i64)
+            }
+        }
+        _ => return None,
+    };
+    Some(ret)
+}
+
 #[cfg(any(target_arch = "x86_64", test))]
 fn timeval_to_timespec(tv_sec: i64, tv_usec: i64) -> Option<(i64, i64)> {
     if !(0..1_000_000).contains(&tv_usec) {
@@ -171,23 +293,37 @@ fn timeval_to_timespec(tv_sec: i64, tv_usec: i64) -> Option<(i64, i64)> {
 /// Rewrite legacy syscalls blocked by Android's Zygote SECCOMP_RET_TRAP filter
 /// into modern *at / dup3 / pipe2 / epoll_pwait / ppoll / etc. equivalents.
 /// Returns: `true` to resume with `PTRACE_SYSCALL`, `false` for `PTRACE_CONT`.
-pub fn handle_sigsys(ps: &mut ProcState, _fake_root: bool, verbose: bool) -> bool {
+pub fn handle_sigsys(
+    ps: &mut ProcState,
+    cred_enabled: bool,
+    fake_root: bool,
+    own_uid: u32,
+    own_gid: u32,
+    verbose: bool,
+) -> bool {
     let mut cr = CaracalRegs::default();
     if regs_get(ps.pid, &mut cr).is_err() {
         return false;
     }
     let nr = regs_get_nr(&cr);
 
+    if cred_enabled {
+        if let Some(ret) =
+            emulate_cred_set_syscall(fake_root, own_uid, own_gid, ps.pid, nr as libc::c_long, &cr)
+        {
+            regs_set_ret(&mut cr, ret);
+            let _ = regs_set(ps.pid, &cr);
+            return false;
+        }
+    }
+
     #[cfg(target_arch = "x86_64")]
     {
-        use crate::arch::{
-            regs_get_arg, regs_get_sp, regs_rewind_syscall, regs_set_arg, regs_set_nr,
-        };
-        use crate::mem_io::{mem_read, mem_write};
+        use crate::arch::{regs_get_sp, regs_rewind_syscall, regs_set_arg, regs_set_nr};
+        use crate::mem_io::mem_write;
         use std::ffi::CString;
 
         const SYS_FACCESSAT2_NUM: libc::c_long = 439;
-        let fake_root = _fake_root;
         let at_fdcwd = libc::AT_FDCWD as i64 as u64;
         match nr as libc::c_long {
             libc::SYS_fork | libc::SYS_vfork => {
@@ -746,7 +882,12 @@ pub fn handle_sigsys(ps: &mut ProcState, _fake_root: bool, verbose: bool) -> boo
         }
     }
 
-    let benign_probe = matches!(nr, 334 | 435 | 436 | 439);
+    #[cfg(target_arch = "x86_64")]
+    let rseq_nr: u64 = 334;
+    #[cfg(target_arch = "aarch64")]
+    let rseq_nr: u64 = 293;
+    let benign_probe =
+        matches!(nr, 435 | 436 | 439) || nr == libc::SYS_set_robust_list as u64 || nr == rseq_nr;
     if verbose {
         eprintln!("caracal-tracebox: sigsys nr={nr} -> ENOSYS");
     } else if !benign_probe && ps.unhandled_sigsys_logs < 8 {
@@ -809,5 +950,64 @@ mod tests {
         assert_eq!(timeval_to_timespec(10, 999_999), Some((10, 999_999_000)));
         assert_eq!(timeval_to_timespec(10, -1), None);
         assert_eq!(timeval_to_timespec(10, 1_000_000), None);
+    }
+
+    #[test]
+    fn emulate_cred_set_syscall_matches_user_and_fake_root() {
+        use crate::arch::regs_set_arg;
+
+        let mut cr = CaracalRegs::default();
+        regs_set_arg(&mut cr, 0, 1000);
+        assert_eq!(
+            emulate_cred_set_syscall(false, 1000, 1000, 42, libc::SYS_setgid, &cr),
+            Some(0)
+        );
+        assert_eq!(
+            emulate_cred_set_syscall(false, 1000, 1000, 42, libc::SYS_setuid, &cr),
+            Some(0)
+        );
+        regs_set_arg(&mut cr, 0, 0);
+        assert_eq!(
+            emulate_cred_set_syscall(false, 1000, 1000, 42, libc::SYS_setgid, &cr),
+            Some(-(libc::EPERM as i64))
+        );
+        assert_eq!(
+            emulate_cred_set_syscall(true, 0, 0, 42, libc::SYS_setgid, &cr),
+            Some(0)
+        );
+        assert_eq!(
+            emulate_cred_set_syscall(false, 1000, 1000, 42, libc::SYS_setgroups, &cr),
+            Some(-(libc::EPERM as i64))
+        );
+        assert_eq!(
+            emulate_cred_set_syscall(true, 0, 0, 42, libc::SYS_setgroups, &cr),
+            Some(0)
+        );
+        assert_eq!(
+            emulate_cred_set_syscall(false, 1000, 1000, 42, libc::SYS_capget, &cr),
+            Some(0)
+        );
+        regs_set_arg(&mut cr, 0, 1000);
+        regs_set_arg(&mut cr, 1, u32::MAX as u64);
+        regs_set_arg(&mut cr, 2, 1000);
+        assert_eq!(
+            emulate_cred_set_syscall(false, 1000, 1000, 42, libc::SYS_setresgid, &cr),
+            Some(0)
+        );
+        assert_eq!(
+            emulate_cred_set_syscall(false, 1000, 1000, 42, libc::SYS_openat, &cr),
+            None
+        );
+
+        let zeros24 = [0u8; 24];
+        let mut nonzero24 = [0u8; 24];
+        nonzero24[4] = 1;
+        assert!(is_zero_capset_bytes(0x1998_0330, 0, 42, &zeros24[..12]));
+        assert!(is_zero_capset_bytes(0x2007_1026, 42, 42, &zeros24));
+        assert!(is_zero_capset_bytes(0x2008_0522, 0, 42, &zeros24));
+        assert!(!is_zero_capset_bytes(0x2008_0522, 99, 42, &zeros24));
+        assert!(!is_zero_capset_bytes(0x2008_0522, 0, 42, &nonzero24));
+        assert!(!is_zero_capset_bytes(0x2008_0522, 0, 42, &zeros24[..12]));
+        assert!(!is_zero_capset_bytes(0x1234_5678, 0, 42, &zeros24));
     }
 }
