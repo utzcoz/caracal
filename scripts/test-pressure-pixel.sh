@@ -107,6 +107,7 @@ def run_guest(guest_cmd, uid_mode="admin", timeout=300):
 
 WORKLOAD_FORK_EXEC = r"""
 set -eu
+pids=""
 for w in 1 2 3 4 5 6 7 8; do
   (
     i=0
@@ -116,9 +117,10 @@ for w in 1 2 3 4 5 6 7 8; do
       i=$((i + 1))
     done
   ) &
+  pids="$pids $!"
 done
 fail=0
-for job in $(jobs -p); do
+for job in $pids; do
   wait "$job" || fail=1
 done
 [ "$fail" -eq 0 ]
@@ -131,6 +133,7 @@ BASE="/tmp/caracal-pressure-fs-$$"
 rm -rf "$BASE"
 mkdir -p "$BASE"
 trap 'rm -rf "$BASE"' EXIT
+pids=""
 for w in 1 2 3 4 5 6; do
   (
     d="$BASE/w$w/nested"
@@ -149,9 +152,10 @@ for w in 1 2 3 4 5 6; do
       i=$((i + 1))
     done
   ) &
+  pids="$pids $!"
 done
 fail=0
-for job in $(jobs -p); do
+for job in $pids; do
   wait "$job" || fail=1
 done
 [ "$fail" -eq 0 ]
@@ -249,6 +253,7 @@ fi
 
 WORKLOAD_LOADER_CONC = r"""
 set -eu
+pids=""
 for w in 1 2 3 4 5 6 7 8; do
   (
     i=0
@@ -259,9 +264,10 @@ for w in 1 2 3 4 5 6 7 8; do
       i=$((i + 1))
     done
   ) &
+  pids="$pids $!"
 done
 fail=0
-for job in $(jobs -p); do
+for job in $pids; do
   wait "$job" || fail=1
 done
 [ "$fail" -eq 0 ]
@@ -277,6 +283,7 @@ trap 'rm -rf "$BASE"' EXIT
 if [ -f /usr/local/lib/libcaracal_shim.so ]; then
   export LD_PRELOAD=/usr/local/lib/libcaracal_shim.so
 fi
+pids=""
 for w in 1 2 3 4; do
   (
     i=0
@@ -294,9 +301,10 @@ for w in 1 2 3 4; do
       i=$((i + 1))
     done
   ) &
+  pids="$pids $!"
 done
 fail=0
-for job in $(jobs -p); do
+for job in $pids; do
   wait "$job" || fail=1
 done
 [ "$fail" -eq 0 ]
