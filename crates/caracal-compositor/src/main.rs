@@ -5,11 +5,11 @@ mod quirks;
 mod xwayland;
 
 use caracal_proto::{
-    as_bytes, from_bytes_copy, recv_with_fds, trailer_offset, trailer_write_lock,
-    trailer_write_unlock, validate_hdr, validate_present_meta, CtrlDisplayMetrics,
-    CtrlWindowCreate, CtrlWindowId, CtrlWindowResize, InputMsg, MsgHdr, PresentDamage,
-    PresentFrame, PresentGpuRef, PresentHello, PresentMeta, PresentRelease, PresentTrailer,
-    CARACAL_DMABUF_MOD_MASK, CARACAL_DMABUF_MOD_VENDOR, CARACAL_DMABUF_TOKEN_MASK,
+    as_bytes, from_bytes_copy, recv_with_fds, recv_with_fds_nonblock, trailer_offset,
+    trailer_write_lock, trailer_write_unlock, validate_hdr, validate_present_meta,
+    CtrlDisplayMetrics, CtrlWindowCreate, CtrlWindowId, CtrlWindowResize, InputMsg, MsgHdr,
+    PresentDamage, PresentFrame, PresentGpuRef, PresentHello, PresentMeta, PresentRelease,
+    PresentTrailer, CARACAL_DMABUF_MOD_MASK, CARACAL_DMABUF_MOD_VENDOR, CARACAL_DMABUF_TOKEN_MASK,
     CTRL_CLIPBOARD_SET, CTRL_DISPLAY_METRICS, CTRL_IME_COMMIT, CTRL_MAX_CLIP_BYTES,
     CTRL_WINDOW_ACTIVATE, CTRL_WINDOW_CREATE, CTRL_WINDOW_DESTROY, CTRL_WINDOW_RESIZE,
     CTRL_WINDOW_TITLE, INPUT_AXIS_DEFER_FRAME, INPUT_AXIS_FIXED256, INPUT_BTN_TAP, INPUT_KEY,
@@ -19,7 +19,7 @@ use caracal_proto::{
     PRESENT_FMT_AHB_ZERO_COPY, PRESENT_FMT_BGRA_PASSTHROUGH, PRESENT_FMT_SLOT_DAMAGE,
     PRESENT_FMT_SWAPCHAIN, PRESENT_FRAME_BGRA, PRESENT_FRAME_GPU_RES, PRESENT_FRAME_HAS_DAMAGE,
     PRESENT_FRAME_MAGIC, PRESENT_FRAME_OPAQUE, PRESENT_HELLO_SWAPCHAIN, PRESENT_RELEASE_MAGIC,
-    PRESENT_REL_UNUSABLE, PRESENT_SWAPCHAIN_SLOTS, PROTO_VERSION,
+    PRESENT_REL_HAS_FENCE, PRESENT_REL_UNUSABLE, PRESENT_SWAPCHAIN_SLOTS, PROTO_VERSION,
 };
 use clipboard::ClipboardState;
 use ime::ImeState;
@@ -309,6 +309,59 @@ enum ShmPixelFormat {
     Bgrx, // Xrgb8888 (little-endian bytes [B, G, R, X])
     Rgba, // Abgr8888 (little-endian bytes [R, G, B, A])
     Rgbx, // Xbgr8888 (little-endian bytes [R, G, B, X])
+}
+
+fn shm_frame_flags(fmt: ShmPixelFormat, passthrough_bgra: bool) -> u16 {
+    let raw_copy = match fmt {
+        ShmPixelFormat::Rgba => true,
+        ShmPixelFormat::Rgbx | ShmPixelFormat::Bgra | ShmPixelFormat::Bgrx => passthrough_bgra,
+    };
+    if !raw_copy {
+        return 0;
+    }
+    (if matches!(fmt, ShmPixelFormat::Bgra | ShmPixelFormat::Bgrx) {
+        PRESENT_FRAME_BGRA
+    } else {
+        0
+    }) | (if matches!(fmt, ShmPixelFormat::Bgrx | ShmPixelFormat::Rgbx) {
+        PRESENT_FRAME_OPAQUE
+    } else {
+        0
+    })
+}
+
+fn write_gpu_ref_trailer(
+    dst_ptr: *mut u8,
+    dst_len: usize,
+    tr_off: usize,
+    gpu_ref: &PresentGpuRef,
+    damage: Option<&PresentDamage>,
+) -> Option<u16> {
+    if dst_ptr.is_null() || tr_off.saturating_add(size_of::<PresentGpuRef>()) > dst_len {
+        return None;
+    }
+    unsafe {
+        ptr::copy_nonoverlapping(
+            as_bytes(gpu_ref).as_ptr(),
+            dst_ptr.add(tr_off),
+            size_of::<PresentGpuRef>(),
+        );
+    }
+    let mut flags = PRESENT_FRAME_GPU_RES | (gpu_ref.flags as u16 & PRESENT_FRAME_OPAQUE);
+    if let Some(dmg) = damage {
+        let dmg_off = tr_off.saturating_add(size_of::<PresentGpuRef>());
+        if dmg_off.saturating_add(size_of::<PresentDamage>()) <= dst_len {
+            unsafe {
+                ptr::copy_nonoverlapping(
+                    as_bytes(dmg).as_ptr(),
+                    dst_ptr.add(dmg_off),
+                    size_of::<PresentDamage>(),
+                );
+            }
+            flags |= PRESENT_FRAME_HAS_DAMAGE;
+        }
+    }
+    Some(flags)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -864,6 +917,7 @@ struct WindowState {
     next_slot: usize,
     release_buf: [u8; size_of::<PresentRelease>()],
     release_got: usize,
+    pending_rel_fence: Option<RawFd>,
     retained_swap_buf: Option<RetainedSwapBuffer>,
     memfd_initialized: bool,
     last_crop: (u32, u32, u32, u32),
@@ -930,6 +984,7 @@ impl WindowState {
             next_slot: 0,
             release_buf: [0u8; size_of::<PresentRelease>()],
             release_got: 0,
+            pending_rel_fence: None,
             retained_swap_buf: None,
             memfd_initialized: false,
             last_crop: (0, 0, 0, 0),
@@ -980,6 +1035,11 @@ impl WindowState {
         self.host_supports_ahb_zero_copy = false;
         self.meta_got = 0;
         self.release_got = 0;
+        if let Some(fd) = self.pending_rel_fence.take() {
+            if fd >= 0 {
+                unsafe { libc::close(fd) };
+            }
+        }
         self.next_slot = 0;
         self.memfd_initialized = false;
         self.last_crop = (0, 0, 0, 0);
@@ -1067,6 +1127,7 @@ impl WindowState {
         dmabuf: &DmabufBufferData,
         eff_w: u32,
         eff_h: u32,
+        commit_damage: DamageRect,
     ) -> bool {
         if !self.host_supports_ahb_zero_copy || dmabuf.ahb_token == 0 {
             buffer.release();
@@ -1093,14 +1154,36 @@ impl WindowState {
             format: dmabuf.drm_format,
             stride: (dmabuf.stride / 4) as u32,
         };
-        unsafe {
-            ptr::copy_nonoverlapping(
-                as_bytes(&gpu_ref).as_ptr(),
-                dst_ptr.add(tr_off),
-                size_of::<PresentGpuRef>(),
-            );
-        }
-        if self.send_present_frame(slot, PRESENT_FRAME_GPU_RES | opaque_flag) {
+        let dmg_trailer = if self.host_supports_slot_damage
+            && !commit_damage.is_empty()
+            && tr_off.saturating_add(size_of::<PresentGpuRef>() + size_of::<PresentDamage>())
+                <= dst_len
+        {
+            let clamped = commit_damage.clamp(gpu_ref.width, gpu_ref.height);
+            if !clamped.is_empty() {
+                self.damage_seq = self.damage_seq.wrapping_add(1).max(1);
+                Some(PresentDamage {
+                    magic: MAGIC_TRLR,
+                    seq: self.damage_seq,
+                    x: clamped.x0,
+                    y: clamped.y0,
+                    width: clamped.width(),
+                    height: clamped.height(),
+                    reserved: [0; 2],
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let Some(frame_flags) =
+            write_gpu_ref_trailer(dst_ptr, dst_len, tr_off, &gpu_ref, dmg_trailer.as_ref())
+        else {
+            buffer.release();
+            return false;
+        };
+        if self.send_present_frame(slot, frame_flags) {
             if let Some(old) = self.swap_slots[slot].bound_buffer.replace(buffer) {
                 old.release();
             }
@@ -1416,6 +1499,12 @@ fn send_output_metrics(out: &wl_output::WlOutput, m: &CtrlDisplayMetrics, includ
     }
 }
 
+struct PendingReleaseFence {
+    fd: RawFd,
+    buffer: wl_buffer::WlBuffer,
+    deadline: Instant,
+}
+
 pub struct CompState {
     dh: DisplayHandle,
     start: Instant,
@@ -1452,11 +1541,34 @@ pub struct CompState {
     ptr_y: i32,
 
     composite_canvas: Vec<u8>,
+    pending_release_fences: Vec<PendingReleaseFence>,
 
     stop: bool,
 }
 
 impl CompState {
+    fn defer_or_release_buffer(&mut self, buffer: wl_buffer::WlBuffer, fence_opt: Option<RawFd>) {
+        if let Some(fd) = fence_opt.filter(|&f| f >= 0) {
+            let mut pfd = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
+            if rc > 0 {
+                unsafe { libc::close(fd) };
+                buffer.release();
+                return;
+            }
+            self.pending_release_fences.push(PendingReleaseFence {
+                fd,
+                buffer,
+                deadline: Instant::now() + Duration::from_millis(500),
+            });
+        } else {
+            buffer.release();
+        }
+    }
     fn now_msec(&self) -> u32 {
         self.start.elapsed().as_millis() as u32
     }
@@ -1730,6 +1842,64 @@ impl CompState {
             return;
         }
 
+        // Fast path: composite directly into a free swapchain slot to skip composite_canvas copy.
+        let direct_slot = self.windows.get_mut(&root_id).and_then(|root| {
+            if root.present_ready
+                && root.swapchain_mode
+                && root.meta.width == bw
+                && root.meta.height == bh
+                && (root.meta.stride_bytes as usize) == stride
+            {
+                root.acquire_free_swap_slot().filter(|&s| {
+                    !root.swap_slots[s].map.is_null() && root.swap_slots[s].size >= needed
+                })
+            } else {
+                None
+            }
+        });
+        if let Some(slot) = direct_slot {
+            let (slot_ptr, slot_len) = {
+                let root = self.windows.get(&root_id).unwrap();
+                (root.swap_slots[slot].map, root.swap_slots[slot].size)
+            };
+            let dst_slice = unsafe { std::slice::from_raw_parts_mut(slot_ptr, slot_len) };
+            if has_base {
+                let root = self.windows.get(&root_id).unwrap();
+                dst_slice[..needed].copy_from_slice(&root.base_rgba[..needed]);
+            } else {
+                dst_slice[..needed].fill(0);
+            }
+            for (cid, ox, oy) in layers {
+                let Some(child) = self.windows.get(&cid) else {
+                    continue;
+                };
+                if child.base_w == 0 || child.base_h == 0 || child.base_rgba.is_empty() {
+                    continue;
+                }
+                composite_rgba_over(
+                    &mut dst_slice[..needed],
+                    bw,
+                    bh,
+                    &child.base_rgba,
+                    child.base_w,
+                    child.base_h,
+                    ox.saturating_mul(scale),
+                    oy.saturating_mul(scale),
+                );
+            }
+            if let Some(root) = self.windows.get_mut(&root_id) {
+                let full = DamageRect::full(bw, bh);
+                root.record_damage(full);
+                root.swap_slots[slot].initialized = true;
+                root.swap_slots[slot].dirty = None;
+                root.swap_slots[slot].last_fmt_flags = 0;
+                root.unpresented_damage = None;
+                let dmg_flag = root.write_slot_damage_trailer(slot, full);
+                let _ = root.send_present_frame(slot, dmg_flag);
+            }
+            return;
+        }
+
         let mut canvas = std::mem::take(&mut self.composite_canvas);
         if canvas.len() != needed {
             canvas.resize(needed, 0);
@@ -1973,6 +2143,13 @@ impl CompState {
             }
         }
         let mut ms = best.as_millis().min(i32::MAX as u128) as i32;
+        for pf in &self.pending_release_fences {
+            if pf.deadline <= now {
+                return 0;
+            }
+            let rem_ms = (pf.deadline - now).as_millis().min(i32::MAX as u128) as i32;
+            ms = ms.min(rem_ms);
+        }
         if let Some(clip_ms) = self.clipboard.next_timeout_ms() {
             ms = ms.min(clip_ms);
         }
@@ -2032,6 +2209,7 @@ impl CompState {
         let want_fallback = self.use_swapchain;
         let mut trigger_fallback = false;
         let mut trigger_resize_retry: Option<(u64, u32, u32)> = None;
+        let mut deferred_releases: Vec<(wl_buffer::WlBuffer, Option<RawFd>)> = Vec::new();
         let mut close_only = false;
 
         {
@@ -2047,36 +2225,50 @@ impl CompState {
                 }
             } else if win.present_ready && win.swapchain_mode {
                 loop {
-                    let n = unsafe {
-                        libc::recv(
-                            win.present_fd,
-                            win.release_buf[win.release_got..].as_mut_ptr().cast(),
-                            win.release_buf.len() - win.release_got,
-                            libc::MSG_DONTWAIT,
-                        )
+                    let mut fds = [-1 as RawFd; 4];
+                    let (n, fd_count) = match recv_with_fds_nonblock(
+                        win.present_fd,
+                        &mut win.release_buf[win.release_got..],
+                        &mut fds,
+                    ) {
+                        Ok(res) => res,
+                        Err(e) if e == -libc::EAGAIN || e == -libc::EWOULDBLOCK => break,
+                        Err(_) => {
+                            close_only = true;
+                            break;
+                        }
                     };
+                    for &fd in &fds[..fd_count] {
+                        if win.pending_rel_fence.is_none() && fd >= 0 {
+                            win.pending_rel_fence = Some(fd);
+                        } else if fd >= 0 {
+                            unsafe { libc::close(fd) };
+                        }
+                    }
                     if n == 0 {
                         close_only = true;
                         break;
                     }
-                    if n < 0 {
-                        let e = last_errno();
-                        if e == libc::EINTR {
-                            continue;
-                        }
-                        if e != libc::EAGAIN && e != libc::EWOULDBLOCK {
-                            close_only = true;
-                        }
-                        break;
-                    }
-                    win.release_got += n as usize;
+                    win.release_got += n;
                     if win.release_got == size_of::<PresentRelease>() {
                         win.release_got = 0;
+                        let mut rel_fence = win.pending_rel_fence.take();
                         let Some(rel) = from_bytes_copy::<PresentRelease>(&win.release_buf) else {
+                            if let Some(fd) = rel_fence.take() {
+                                unsafe { libc::close(fd) };
+                            }
                             trigger_fallback = true;
                             break;
                         };
+                        if (rel.flags & PRESENT_REL_HAS_FENCE) == 0 {
+                            if let Some(fd) = rel_fence.take() {
+                                unsafe { libc::close(fd) };
+                            }
+                        }
                         if rel.magic != PRESENT_RELEASE_MAGIC {
+                            if let Some(fd) = rel_fence.take() {
+                                unsafe { libc::close(fd) };
+                            }
                             eprintln!(
                                 "caracal-compositor: bad PresentRelease magic=0x{:02x}",
                                 rel.magic
@@ -2085,6 +2277,9 @@ impl CompState {
                             break;
                         }
                         if (rel.flags & PRESENT_REL_UNUSABLE) != 0 {
+                            if let Some(fd) = rel_fence.take() {
+                                unsafe { libc::close(fd) };
+                            }
                             trigger_fallback = true;
                             break;
                         }
@@ -2092,15 +2287,19 @@ impl CompState {
                         if slot < win.swap_slots.len() {
                             win.swap_slots[slot].in_flight = false;
                             if let Some(old_buf) = win.swap_slots[slot].bound_buffer.take() {
-                                old_buf.release();
+                                deferred_releases.push((old_buf, rel_fence.take()));
+                            } else if let Some(fd) = rel_fence.take() {
+                                unsafe { libc::close(fd) };
                             }
                             if let Some(ret) = win.retained_swap_buf.take() {
                                 match ret.payload {
                                     RetainedPayload::Dmabuf(dmabuf) => {
                                         if dmabuf.ahb_token != 0 && win.host_supports_ahb_zero_copy
                                         {
+                                            let ret_dmg = DamageRect::full(ret.eff_w, ret.eff_h);
                                             win.present_dmabuf_zero_copy(
                                                 slot, ret.buffer, &dmabuf, ret.eff_w, ret.eff_h,
+                                                ret_dmg,
                                             );
                                         } else {
                                             ret.buffer.release();
@@ -2140,18 +2339,8 @@ impl CompState {
                                             let dst_slice = unsafe {
                                                 std::slice::from_raw_parts_mut(dst_ptr, dst_len)
                                             };
-                                            let fmt_flags = copy_shm_rect(
-                                                src_slice,
-                                                shm.stride,
-                                                dst_slice,
-                                                dst_stride,
-                                                0,
-                                                0,
-                                                0,
-                                                0,
-                                                shm.fmt,
-                                                win.host_supports_bgra,
-                                            );
+                                            let fmt_flags =
+                                                shm_frame_flags(shm.fmt, win.host_supports_bgra);
                                             let (copy_rect, frame_dmg) = plan_slot_update(
                                                 win.swap_slots[slot].initialized,
                                                 win.swap_slots[slot].last_fmt_flags,
@@ -2321,9 +2510,12 @@ impl CompState {
                                                             if let Some(slot) =
                                                                 win.acquire_free_swap_slot()
                                                             {
+                                                                let ret_dmg = DamageRect::full(
+                                                                    ret.eff_w, ret.eff_h,
+                                                                );
                                                                 win.present_dmabuf_zero_copy(
                                                                     slot, ret.buffer, &dmabuf,
-                                                                    ret.eff_w, ret.eff_h,
+                                                                    ret.eff_w, ret.eff_h, ret_dmg,
                                                                 );
                                                             } else {
                                                                 win.retained_swap_buf =
@@ -2426,6 +2618,10 @@ impl CompState {
                     }
                 }
             }
+        }
+
+        for (buf, fence_opt) in deferred_releases {
+            self.defer_or_release_buffer(buf, fence_opt);
         }
 
         if let Some((token, rw, rh)) = trigger_resize_retry {
@@ -3361,9 +3557,11 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
 
                 let mut should_set_focus = false;
                 let mut resize_req: Option<(u64, u32, u32)> = None;
+                let mut zc_resize_notify: Option<(u64, u32, u32)> = None;
                 let mut need_composite = false;
                 if let Some(dmabuf) = dmabuf_opt {
                     if let Some(win) = state.windows.get_mut(&win_id) {
+                        let commit_damage = win.compute_commit_damage(cx, cy, eff_w, eff_h);
                         let need_resize = win.created
                             && (win.present_ready || win.present_fd >= 0)
                             && (eff_w != win.width
@@ -3371,7 +3569,39 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                                 || (win.present_ready
                                     && (eff_w != win.meta.width || eff_h != win.meta.height)));
                         if dmabuf.ahb_token != 0 {
-                            if need_resize {
+                            if win.present_ready
+                                && win.swapchain_mode
+                                && win.host_supports_ahb_zero_copy
+                            {
+                                // Seamless zero-copy resize: keep swapchain alive and notify host dims.
+                                let eff_dmg = if eff_w != win.width || eff_h != win.height {
+                                    zc_resize_notify = Some((win.token, eff_w, eff_h));
+                                    DamageRect::full(eff_w, eff_h)
+                                } else {
+                                    commit_damage
+                                };
+                                win.width = eff_w;
+                                win.height = eff_h;
+                                if let Some(slot) = win.acquire_free_swap_slot() {
+                                    win.release_retained_swap_buf();
+                                    win.present_dmabuf_zero_copy(
+                                        slot, buffer, &dmabuf, eff_w, eff_h, eff_dmg,
+                                    );
+                                    win.fire_active_callbacks(now_ms);
+                                } else {
+                                    let retained = RetainedSwapBuffer {
+                                        buffer,
+                                        payload: RetainedPayload::Dmabuf(dmabuf),
+                                        cx,
+                                        cy,
+                                        eff_w,
+                                        eff_h,
+                                    };
+                                    if let Some(old) = win.retained_swap_buf.replace(retained) {
+                                        old.buffer.release();
+                                    }
+                                }
+                            } else if need_resize {
                                 win.release_retained_swap_buf();
                                 win.width = eff_w;
                                 win.height = eff_h;
@@ -3387,35 +3617,6 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                                     eff_h,
                                 });
                                 resize_req = Some((token, eff_w, eff_h));
-                            } else if win.present_ready
-                                && win.swapchain_mode
-                                && win.host_supports_ahb_zero_copy
-                            {
-                                if let Some(slot) = win.acquire_free_swap_slot() {
-                                    win.release_retained_swap_buf();
-                                    win.present_dmabuf_zero_copy(
-                                        slot, buffer, &dmabuf, eff_w, eff_h,
-                                    );
-                                    win.fire_active_callbacks(now_ms);
-                                } else {
-                                    let retained = RetainedSwapBuffer {
-                                        buffer,
-                                        payload: RetainedPayload::Dmabuf(dmabuf),
-                                        cx,
-                                        cy,
-                                        eff_w,
-                                        eff_h,
-                                    };
-                                    if let Some(old) = win.retained_swap_buf.replace(retained) {
-                                        old.buffer.release();
-                                    }
-                                    win.width = eff_w;
-                                    win.height = eff_h;
-                                    if state.focused_win.is_none() {
-                                        state.set_focus(Some(win_id));
-                                    }
-                                    return;
-                                }
                             } else if !win.present_ready && win.present_fd >= 0 {
                                 let retained = RetainedSwapBuffer {
                                     buffer,
@@ -3450,7 +3651,6 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                                         dmabuf.map_len - src_off,
                                     )
                                 };
-                                let commit_damage = win.compute_commit_damage(cx, cy, eff_w, eff_h);
                                 if win.present_ready && win.swapchain_mode {
                                     win.record_damage(commit_damage);
                                     if let Some(slot) = win.acquire_free_swap_slot() {
@@ -3466,15 +3666,28 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                                             let dst_slice = unsafe {
                                                 std::slice::from_raw_parts_mut(dst_ptr, dst_len)
                                             };
+                                            let fmt_flags = shm_frame_flags(
+                                                dmabuf.shm_fmt,
+                                                win.host_supports_bgra,
+                                            );
+                                            let (copy_rect, frame_dmg) = plan_slot_update(
+                                                win.swap_slots[slot].initialized,
+                                                win.swap_slots[slot].last_fmt_flags,
+                                                win.swap_slots[slot].dirty,
+                                                fmt_flags,
+                                                copy_w,
+                                                copy_h,
+                                                win.unpresented_damage,
+                                            );
                                             let frame_flags = copy_shm_rect(
                                                 src_slice,
                                                 dmabuf.stride,
                                                 dst_slice,
                                                 dst_stride,
-                                                0,
-                                                0,
-                                                copy_w as usize,
-                                                copy_h as usize,
+                                                copy_rect.x0 as usize,
+                                                copy_rect.y0 as usize,
+                                                copy_rect.width() as usize,
+                                                copy_rect.height() as usize,
                                                 dmabuf.shm_fmt,
                                                 win.host_supports_bgra,
                                             );
@@ -3482,10 +3695,8 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                                             win.swap_slots[slot].dirty = None;
                                             win.swap_slots[slot].last_fmt_flags = frame_flags;
                                             win.unpresented_damage = None;
-                                            let dmg_flag = win.write_slot_damage_trailer(
-                                                slot,
-                                                DamageRect::full(copy_w, copy_h),
-                                            );
+                                            let dmg_flag =
+                                                win.write_slot_damage_trailer(slot, frame_dmg);
                                             let _ = win
                                                 .send_present_frame(slot, frame_flags | dmg_flag);
                                         }
@@ -3649,18 +3860,8 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                                 if !dst_ptr.is_null() && dst_stride * (copy_h as usize) <= dst_len {
                                     let dst_slice =
                                         unsafe { std::slice::from_raw_parts_mut(dst_ptr, dst_len) };
-                                    let fmt_flags = copy_shm_rect(
-                                        src_slice,
-                                        shm_data.stride,
-                                        dst_slice,
-                                        dst_stride,
-                                        0,
-                                        0,
-                                        0,
-                                        0,
-                                        shm_data.fmt,
-                                        win.host_supports_bgra,
-                                    );
+                                    let fmt_flags =
+                                        shm_frame_flags(shm_data.fmt, win.host_supports_bgra);
                                     let (copy_rect, frame_dmg) = plan_slot_update(
                                         win.swap_slots[slot].initialized,
                                         win.swap_slots[slot].last_fmt_flags,
@@ -3738,6 +3939,10 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
 
                 if need_composite {
                     state.composite_and_present_window(win_id);
+                }
+
+                if let Some((token, rw, rh)) = zc_resize_notify {
+                    state.send_window_resize(token, rw, rh);
                 }
 
                 if let Some((token, rw, rh)) = resize_req {
@@ -4590,6 +4795,7 @@ fn main() {
         ptr_x: 0,
         ptr_y: 0,
         composite_canvas: Vec::new(),
+        pending_release_fences: Vec::new(),
         stop: false,
     };
 
@@ -4602,6 +4808,7 @@ fn main() {
     let mut present_poll_ids: Vec<(usize, u64)> = Vec::new();
     let mut clip_poll_fds: Vec<(usize, RawFd)> = Vec::new();
     let mut x11_ime_poll_fds: Vec<(usize, RawFd)> = Vec::new();
+    let mut fence_poll_ids: Vec<(usize, usize)> = Vec::new();
 
     while !state.stop {
         let _ = display.flush_clients();
@@ -4722,6 +4929,19 @@ fn main() {
             }
         }
 
+        fence_poll_ids.clear();
+        for (fi, entry) in state.pending_release_fences.iter().enumerate() {
+            if entry.fd >= 0 {
+                let idx = pfds.len();
+                pfds.push(libc::pollfd {
+                    fd: entry.fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
+                fence_poll_ids.push((idx, fi));
+            }
+        }
+
         let timeout_ms = state.next_timeout_ms();
         let rc = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, timeout_ms) };
         if rc < 0 {
@@ -4819,6 +5039,37 @@ fn main() {
                 state.handle_present_readable(win_id, re);
             }
         }
+
+        if !state.pending_release_fences.is_empty() {
+            let now = Instant::now();
+            let mut ready = vec![false; state.pending_release_fences.len()];
+            for (pfd_idx, fi) in fence_poll_ids.drain(..) {
+                if pfds[pfd_idx].revents != 0 {
+                    ready[fi] = true;
+                }
+            }
+            let mut i = 0;
+            while i < state.pending_release_fences.len() {
+                if ready[i] || state.pending_release_fences[i].deadline <= now {
+                    let entry = state.pending_release_fences.swap_remove(i);
+                    let last_ready = ready.swap_remove(i);
+                    let _ = last_ready;
+                    if entry.fd >= 0 {
+                        unsafe { libc::close(entry.fd) };
+                    }
+                    entry.buffer.release();
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+
+    for entry in state.pending_release_fences.drain(..) {
+        if entry.fd >= 0 {
+            unsafe { libc::close(entry.fd) };
+        }
+        entry.buffer.release();
     }
 
     state.tap_timers.clear();
@@ -5208,5 +5459,55 @@ mod tests {
             Some(ShmPixelFormat::Rgbx)
         );
         assert_eq!(drm_format_to_shm(0xDEAD_BEEF), None);
+    }
+
+    #[test]
+    fn shm_frame_flags_and_gpu_ref_damage_trailer_packing() {
+        assert_eq!(shm_frame_flags(ShmPixelFormat::Rgba, false), 0);
+        assert_eq!(shm_frame_flags(ShmPixelFormat::Rgba, true), 0);
+        assert_eq!(shm_frame_flags(ShmPixelFormat::Bgra, false), 0);
+        assert_eq!(
+            shm_frame_flags(ShmPixelFormat::Bgra, true),
+            PRESENT_FRAME_BGRA
+        );
+        assert_eq!(
+            shm_frame_flags(ShmPixelFormat::Bgrx, true),
+            PRESENT_FRAME_BGRA | PRESENT_FRAME_OPAQUE
+        );
+        assert_eq!(
+            shm_frame_flags(ShmPixelFormat::Rgbx, true),
+            PRESENT_FRAME_OPAQUE
+        );
+
+        let mut buf = [0u8; 96];
+        let gpu_ref = PresentGpuRef {
+            magic: MAGIC_GPU,
+            flags: u32::from(PRESENT_FRAME_OPAQUE),
+            ahb_token: 0x0001_0203_0405_0607,
+            width: 320,
+            height: 240,
+            format: DRM_FORMAT_ABGR8888,
+            stride: 320,
+        };
+        let dmg = PresentDamage {
+            magic: MAGIC_TRLR,
+            seq: 5,
+            x: 16,
+            y: 24,
+            width: 48,
+            height: 64,
+            reserved: [0; 2],
+        };
+        let flags =
+            write_gpu_ref_trailer(buf.as_mut_ptr(), buf.len(), 32, &gpu_ref, Some(&dmg)).unwrap();
+        assert_eq!(
+            flags,
+            PRESENT_FRAME_GPU_RES | PRESENT_FRAME_OPAQUE | PRESENT_FRAME_HAS_DAMAGE
+        );
+        assert_eq!(
+            from_bytes_copy::<PresentGpuRef>(&buf[32..64]),
+            Some(gpu_ref)
+        );
+        assert_eq!(from_bytes_copy::<PresentDamage>(&buf[64..96]), Some(dmg));
     }
 }

@@ -1,8 +1,8 @@
 use caracal_proto::{
     as_bytes, from_bytes_copy, recv_with_fds, GpuReq, GpuResp, CARACAL_DMABUF_MOD_VENDOR,
-    GPU_FLAG_EXPORT_TOKEN, GPU_FLAG_RELEASE_TOKEN, GPU_OP_CONTEXT_INIT, GPU_OP_EXECBUFFER,
-    GPU_OP_EXPORT_AHB, GPU_OP_EXPORT_BLOB, GPU_OP_RESOURCE_CREATE_3D, GPU_OP_RESOURCE_UNREF,
-    GPU_STATUS_OK, MAGIC_GPU, PROTO_VERSION,
+    GPU_FLAG_DAMAGE_RECT, GPU_FLAG_EXPORT_TOKEN, GPU_FLAG_RELEASE_TOKEN, GPU_FLAG_RETURN_FENCE,
+    GPU_OP_CONTEXT_INIT, GPU_OP_EXECBUFFER, GPU_OP_EXPORT_AHB, GPU_OP_EXPORT_BLOB,
+    GPU_OP_RESOURCE_CREATE_3D, GPU_OP_RESOURCE_UNREF, GPU_STATUS_OK, MAGIC_GPU, PROTO_VERSION,
 };
 use std::io::{self, Write};
 use std::mem::{size_of, zeroed};
@@ -75,6 +75,8 @@ struct ZcSlot {
     pixels: *mut u32,
     size: usize,
     in_use: bool,
+    initialized: bool,
+    prev_bar_x: i32,
 }
 
 unsafe impl Send for ZcSlot {}
@@ -233,6 +235,8 @@ impl ZcContext {
                 pixels: ptr.cast::<u32>(),
                 size,
                 in_use: false,
+                initialized: false,
+                prev_bar_x: 0,
             });
         }
         let tokens: Vec<String> = self.slots.iter().map(|s| s.token.to_string()).collect();
@@ -243,17 +247,38 @@ impl ZcContext {
         Ok(())
     }
 
-    fn sync_slot(&self, slot_idx: usize) -> Result<(), String> {
+    fn sync_slot(
+        &self,
+        slot_idx: usize,
+        damage: Option<(u32, u32, u32, u32)>,
+    ) -> Result<(), String> {
         let res_id = self.slots[slot_idx].res_id;
+        let (flags, arg0, arg1) = if let Some((x, y, w, h)) = damage {
+            (
+                GPU_FLAG_DAMAGE_RECT | GPU_FLAG_RETURN_FENCE,
+                u64::from(x) | (u64::from(y) << 32),
+                u64::from(w) | (u64::from(h) << 32),
+            )
+        } else {
+            (GPU_FLAG_RETURN_FENCE, 0, 0)
+        };
         let exec = GpuReq {
             magic: MAGIC_GPU,
             version: PROTO_VERSION,
             opcode: GPU_OP_EXECBUFFER,
+            flags,
             ctx_id: self.ctx_id,
             res_id,
+            arg0,
+            arg1,
             ..Default::default()
         };
-        let (r, _) = gpu_rpc(self.gpu_sock, &exec, &[])?;
+        let (r, fence_fd) = gpu_rpc(self.gpu_sock, &exec, &[])?;
+        if let Some(fd) = fence_fd {
+            if fd >= 0 {
+                unsafe { libc::close(fd) };
+            }
+        }
         if r.status != GPU_STATUS_OK {
             return Err(format!("EXECBUFFER failed: status={}", r.status));
         }
@@ -405,6 +430,8 @@ struct ClientState {
     zc: Option<ZcContext>,
     want_zero_copy: bool,
     pending_zc_retry: bool,
+    last_submitted_bar_x: Option<i32>,
+    last_submitted_dims: (i32, i32),
 
     width: i32,
     height: i32,
@@ -455,14 +482,35 @@ impl ClientState {
             unsafe { std::slice::from_raw_parts_mut(zc.slots[slot_idx].pixels, wu * (h as usize)) };
         // ABGR8888 (RGBA byte order): pixel (0,0) = [0x33, 0x22, 0x11, 0xFF] -> 0xFF112233u32 LE.
         let bg: u32 = 0xFF11_2233;
-        slice.fill(bg);
-
         let bar_w = if w >= 32 { 24 } else { (w / 2).max(1) };
         let span = if w > bar_w { (w - bar_w) as u32 } else { 1 };
         let bar_x = ((frame_idx.wrapping_mul(8)) % span) as i32;
         let y0 = if h > 32 { 16 } else { h / 2 };
         let y1 = if h > 48 { h - 16 } else { h };
         let bar_color = 0xFFFF_CC00u32 ^ ((frame_idx & 0xFF) << 8);
+
+        let was_init = zc.slots[slot_idx].initialized;
+        let prev_bar_x = zc.slots[slot_idx].prev_bar_x;
+        let slot_dmg = if !was_init {
+            slice.fill(bg);
+            None
+        } else {
+            let old_x_end = (prev_bar_x + bar_w).min(w);
+            for y in y0..y1 {
+                let row_start = (y as usize) * wu;
+                for x in prev_bar_x.max(0)..old_x_end {
+                    slice[row_start + (x as usize)] = bg;
+                }
+            }
+            let x0 = bar_x.min(prev_bar_x).max(0);
+            let x1 = (bar_x + bar_w).max(prev_bar_x + bar_w).min(w);
+            Some((
+                x0 as u32,
+                y0.max(0) as u32,
+                (x1 - x0).max(1) as u32,
+                (y1 - y0).max(1) as u32,
+            ))
+        };
         for y in y0..y1 {
             let row_start = (y as usize) * wu;
             let x_end = (bar_x + bar_w).min(w);
@@ -471,12 +519,29 @@ impl ClientState {
             }
         }
 
-        if let Err(e) = zc.sync_slot(slot_idx) {
+        if let Err(e) = zc.sync_slot(slot_idx, slot_dmg) {
             eprintln!("test_wl_client: zero-copy EXECBUFFER failed: {e}");
             self.zc = None;
             self.want_zero_copy = false;
             return false;
         }
+        zc.slots[slot_idx].initialized = true;
+        zc.slots[slot_idx].prev_bar_x = bar_x;
+
+        let (surf_dmg_x, surf_dmg_y, surf_dmg_w, surf_dmg_h) = if self.last_submitted_dims == (w, h)
+        {
+            if let Some(last_x) = self.last_submitted_bar_x {
+                let x0 = bar_x.min(last_x).max(0);
+                let x1 = (bar_x + bar_w).max(last_x + bar_w).min(w);
+                (x0, y0, (x1 - x0).max(1), (y1 - y0).max(1))
+            } else {
+                (0, 0, w, h)
+            }
+        } else {
+            (0, 0, w, h)
+        };
+        self.last_submitted_dims = (w, h);
+        self.last_submitted_bar_x = Some(bar_x);
 
         let token = zc.slots[slot_idx].token;
         let modifier = CARACAL_DMABUF_MOD_VENDOR | token;
@@ -507,7 +572,7 @@ impl ClientState {
 
         self.force_redraw = false;
         surface.attach(Some(&buffer), 0, 0);
-        surface.damage_buffer(0, 0, w, h);
+        surface.damage_buffer(surf_dmg_x, surf_dmg_y, surf_dmg_w, surf_dmg_h);
         if self.frame_num + 1 < self.max_frames {
             let cb = surface.frame(qh, ());
             self.frame_cb = Some(cb);
@@ -1047,6 +1112,8 @@ fn main() {
         zc: None,
         want_zero_copy,
         pending_zc_retry: false,
+        last_submitted_bar_x: None,
+        last_submitted_dims: (0, 0),
         width,
         height,
         pending_w: width,
