@@ -51,17 +51,23 @@ object CaracalProto {
     const val PRESENT_FMT_SWAPCHAIN = 0x100
     const val PRESENT_FMT_BGRA_PASSTHROUGH = 0x200
     const val PRESENT_FMT_SLOT_DAMAGE = 0x400
+    const val PRESENT_FMT_AHB_ZERO_COPY = 0x800
     const val PRESENT_SWAPCHAIN_SLOTS = 3
     const val PRESENT_TRAILER_BYTES = 64
     const val PRESENT_DAMAGE_BYTES = 32
+    const val PRESENT_GPU_REF_BYTES = 32
     const val PRESENT_ACK = 1
     const val PRESENT_FRAME_MAGIC = 0x46
     const val PRESENT_RELEASE_MAGIC = 0x52
     const val PRESENT_FRAME_BGRA = 0x0004
     const val PRESENT_FRAME_OPAQUE = 0x0008
     const val PRESENT_FRAME_HAS_DAMAGE = 0x0010
+    const val PRESENT_FRAME_GPU_RES = 0x0020
     const val PRESENT_REL_HAS_FENCE = 0x0001
     const val PRESENT_REL_UNUSABLE = 0x0002
+    const val CARACAL_DMABUF_MOD_VENDOR = 0xCA00000000000000uL
+    const val CARACAL_DMABUF_MOD_MASK = 0xFF00000000000000uL
+    const val CARACAL_DMABUF_TOKEN_MASK = 0x00FFFFFFFFFFFFFFuL
 
     const val AUDIO_RATE = 48000
     const val AUDIO_CHANNELS = 2
@@ -76,6 +82,10 @@ object CaracalProto {
     const val CAMERA_FMT_I420 = 0x32315559
 
     const val GPU_MAX_PAYLOAD = 16 * 1024 * 1024
+    const val GPU_OP_EXPORT_AHB = 15
+    const val GPU_OP_IMPORT_AHB = 16
+    const val GPU_FLAG_EXPORT_TOKEN = 1
+    const val GPU_FLAG_RELEASE_TOKEN = 2
     const val GPU_PARAM_VULKAN_API = 1L
     const val GPU_PARAM_AHB_SUPPORTED = 2L
     const val GPU_PARAM_MAX_CONTEXTS = 3L

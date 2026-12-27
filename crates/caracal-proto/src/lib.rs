@@ -67,6 +67,7 @@ pub const PRESENT_FMT_RGBA8888: u32 = 1;
 pub const PRESENT_FMT_SWAPCHAIN: u32 = 0x100;
 pub const PRESENT_FMT_BGRA_PASSTHROUGH: u32 = 0x200;
 pub const PRESENT_FMT_SLOT_DAMAGE: u32 = 0x400;
+pub const PRESENT_FMT_AHB_ZERO_COPY: u32 = 0x800;
 pub const PRESENT_SWAPCHAIN_SLOTS: u32 = 3;
 pub const PRESENT_HELLO_SWAPCHAIN: u16 = 0x0001;
 pub const PRESENT_ACK: u8 = 1;
@@ -77,6 +78,10 @@ pub const PRESENT_FRAME_SETTLED: u16 = 0x0002;
 pub const PRESENT_FRAME_BGRA: u16 = 0x0004;
 pub const PRESENT_FRAME_OPAQUE: u16 = 0x0008;
 pub const PRESENT_FRAME_HAS_DAMAGE: u16 = 0x0010;
+pub const PRESENT_FRAME_GPU_RES: u16 = 0x0020;
+pub const CARACAL_DMABUF_MOD_VENDOR: u64 = 0xCA00_0000_0000_0000;
+pub const CARACAL_DMABUF_MOD_MASK: u64 = 0xFF00_0000_0000_0000;
+pub const CARACAL_DMABUF_TOKEN_MASK: u64 = 0x00FF_FFFF_FFFF_FFFF;
 pub const PRESENT_REL_HAS_FENCE: u16 = 0x0001;
 pub const PRESENT_REL_UNUSABLE: u16 = 0x0002;
 pub const PRESENT_TRAILER_BYTES: u64 = 64;
@@ -117,6 +122,12 @@ pub const GPU_OP_EXECBUFFER: u16 = 11;
 pub const GPU_OP_TRANSFER_TO_HOST: u16 = 12;
 pub const GPU_OP_TRANSFER_FROM_HOST: u16 = 13;
 pub const GPU_OP_WAIT: u16 = 14;
+pub const GPU_OP_EXPORT_AHB: u16 = 15;
+pub const GPU_OP_IMPORT_AHB: u16 = 16;
+
+// GPU RPC flags.
+pub const GPU_FLAG_EXPORT_TOKEN: u32 = 1;
+pub const GPU_FLAG_RELEASE_TOKEN: u32 = 2;
 
 // GPU RPC parameter keys and status codes.
 pub const GPU_PARAM_VULKAN_API: u64 = 1;
@@ -313,6 +324,18 @@ pub struct PresentDamage {
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct PresentGpuRef {
+    pub magic: u32,
+    pub flags: u32,
+    pub ahb_token: u64,
+    pub width: u32,
+    pub height: u32,
+    pub format: u32,
+    pub stride: u32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct CameraReq {
     pub magic: u32,
     pub version: u16,
@@ -420,6 +443,7 @@ const _: () = assert!(size_of::<PresentFrame>() == 4);
 const _: () = assert!(size_of::<PresentRelease>() == 4);
 const _: () = assert!(size_of::<PresentTrailer>() == 64);
 const _: () = assert!(size_of::<PresentDamage>() == 32);
+const _: () = assert!(size_of::<PresentGpuRef>() == 32);
 const _: () = assert!(size_of::<CameraReq>() == 20);
 const _: () = assert!(size_of::<GpuReq>() == 64);
 const _: () = assert!(size_of::<GpuResp>() == 32);
@@ -482,7 +506,7 @@ pub fn validate_present_meta(m: &PresentMeta, fd_count: u32) -> Result<(), i32> 
         if m.count != PRESENT_SWAPCHAIN_SLOTS || fd_count != m.count {
             return Err(-libc::EINVAL);
         }
-        if (m.format & PRESENT_FMT_SLOT_DAMAGE) != 0 {
+        if (m.format & (PRESENT_FMT_SLOT_DAMAGE | PRESENT_FMT_AHB_ZERO_COPY)) != 0 {
             let img_bytes = u64::from(m.stride_bytes) * u64::from(m.height);
             let tr_off = (img_bytes + 63) & !63u64;
             if u64::from(m.size) < tr_off + PRESENT_TRAILER_BYTES {
@@ -1203,6 +1227,46 @@ mod tests {
         };
         assert_eq!(size_of::<PresentDamage>(), 32);
         assert_eq!(from_bytes_copy::<PresentDamage>(as_bytes(&dmg)), Some(dmg));
+
+        let swap_ahb = PresentMeta {
+            format: PRESENT_FMT_RGBA8888 | PRESENT_FMT_SWAPCHAIN | PRESENT_FMT_AHB_ZERO_COPY,
+            ..valid_swap
+        };
+        assert_eq!(
+            validate_present_meta(&swap_ahb, PRESENT_SWAPCHAIN_SLOTS),
+            Ok(())
+        );
+        let undersized_ahb = PresentMeta {
+            size: 320 * 4 * 240,
+            ..swap_ahb
+        };
+        assert_eq!(
+            validate_present_meta(&undersized_ahb, PRESENT_SWAPCHAIN_SLOTS),
+            Err(-libc::EINVAL)
+        );
+
+        let gpu_ref = PresentGpuRef {
+            magic: MAGIC_GPU,
+            flags: PRESENT_FRAME_OPAQUE as u32,
+            ahb_token: 0x0012_3456_789A_BCDE,
+            width: 1280,
+            height: 720,
+            format: 0x3432_4241,
+            stride: 1280,
+        };
+        assert_eq!(size_of::<PresentGpuRef>(), 32);
+        assert_eq!(
+            from_bytes_copy::<PresentGpuRef>(as_bytes(&gpu_ref)),
+            Some(gpu_ref)
+        );
+        assert_eq!(
+            (CARACAL_DMABUF_MOD_VENDOR | gpu_ref.ahb_token) & CARACAL_DMABUF_MOD_MASK,
+            CARACAL_DMABUF_MOD_VENDOR
+        );
+        assert_eq!(
+            (CARACAL_DMABUF_MOD_VENDOR | gpu_ref.ahb_token) & CARACAL_DMABUF_TOKEN_MASK,
+            gpu_ref.ahb_token
+        );
 
         for (m, fds) in [
             (
