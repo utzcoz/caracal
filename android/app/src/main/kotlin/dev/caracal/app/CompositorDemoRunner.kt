@@ -18,30 +18,34 @@ internal class CompositorDemoRunner(
         val rootfs = File(context.filesDir, "rootfs")
         var compProc: Process? = null
         var clientProc: Process? = null
+        var gpuBridge: CaracalGpuBridge? = null
         var passed = false
         try {
             val ready = prepareSession(rootfs)
             if (ready != null) {
+                gpuBridge = bindGpuService(ready.capsDir)
                 compProc =
                     launchGuestProcess(
                         rootfs,
-                        ready.sessionDir,
-                        ready.xdgDir,
+                        ready,
                         ready.compBin,
-                        emptyMap(),
+                        mapOf("CARACAL_PRESENT_SWAPCHAIN" to "1"),
                         "comp",
                     )
-                if (!awaitCondition(BROKER_TIMEOUT_MS) { BrokerQueries.isCtrlConnected() }) {
+                if (!BrokerQueries.awaitCondition(BROKER_TIMEOUT_MS) { BrokerQueries.isCtrlConnected() }) {
                     log("CARACAL_COMPOSITOR_FAIL compositor did not connect to ctrl.sock")
                 } else {
                     log("Compositor: connected to ctrl.sock")
                     clientProc =
                         launchGuestProcess(
                             rootfs,
-                            ready.sessionDir,
-                            ready.xdgDir,
+                            ready,
                             ready.clientBin,
-                            mapOf("CARACAL_DEMO_MAX_FRAMES" to DEMO_MAX_FRAMES),
+                            mapOf(
+                                "CARACAL_DEMO_MAX_FRAMES" to DEMO_MAX_FRAMES,
+                                "CARACAL_DEMO_ZERO_COPY" to "1",
+                                "CARACAL_CAPS_DIR" to "/run/caracal-host/caps",
+                            ),
                             "wl_client",
                         )
                     passed = verifyFramesAndLifecycle(compProc, clientProc)
@@ -61,6 +65,7 @@ internal class CompositorDemoRunner(
         } finally {
             runCatching { clientProc?.destroyForcibly() }
             runCatching { compProc?.destroyForcibly() }
+            runCatching { gpuBridge?.unbind() }
         }
         return passed
     }
@@ -68,6 +73,7 @@ internal class CompositorDemoRunner(
     private data class SessionPaths(
         val sessionDir: File,
         val xdgDir: File,
+        val capsDir: File,
         val compBin: String,
         val clientBin: String,
     )
@@ -75,6 +81,7 @@ internal class CompositorDemoRunner(
     private fun prepareSession(rootfs: File): SessionPaths? {
         val sessionDir = CaracalHostService.sessionDir(context).apply { mkdirs() }
         val xdgDir = CaracalHostService.xdgDir(context).apply { mkdirs() }
+        val capsDir = File(context.filesDir, "run/caps").apply { mkdirs() }
         val compBin = resolveGuestBinary(rootfs, "caracal-compositor")
         val clientBin = resolveGuestBinary(rootfs, "test_wl_client")
         val ready =
@@ -85,9 +92,24 @@ internal class CompositorDemoRunner(
                     log("CARACAL_COMPOSITOR_FAIL missing compositor=$compBin or client=$clientBin in rootfs")
                     null
                 }
-                else -> SessionPaths(sessionDir, xdgDir, compBin, clientBin)
+                else -> SessionPaths(sessionDir, xdgDir, capsDir, compBin, clientBin)
             }
         return ready
+    }
+
+    private fun bindGpuService(capsDir: File): CaracalGpuBridge {
+        val gpuBridge = CaracalGpuBridge(context, log)
+        val gpuSock = File(capsDir, "gpu.sock")
+        if (gpuBridge.bind()) {
+            val gpuReady =
+                BrokerQueries.awaitCondition(BROKER_TIMEOUT_MS) {
+                    gpuBridge.awaitConnected(GPU_POLL_MS) && gpuSock.exists()
+                }
+            log("Compositor: :gpu ready=$gpuReady summary='${gpuBridge.getSummary()}'")
+        } else {
+            log("Compositor: :gpu bind returned false; zero-copy may fall back to shm")
+        }
+        return gpuBridge
     }
 
     private fun ensureRootfs(rootfs: File): Boolean {
@@ -113,7 +135,10 @@ internal class CompositorDemoRunner(
     private fun startHostBroker(sessionDir: File): Boolean {
         val ctrlSock = File(sessionDir, "ctrl.sock")
         CaracalHostService.start(context)
-        val ready = awaitCondition(BROKER_TIMEOUT_MS) { ctrlSock.exists() && CaracalHostService.isRunning() }
+        val ready =
+            BrokerQueries.awaitCondition(BROKER_TIMEOUT_MS) {
+                ctrlSock.exists() && CaracalHostService.isRunning()
+            }
         if (ready) {
             log("Compositor: host broker ready at ${sessionDir.absolutePath}")
         } else {
@@ -124,8 +149,7 @@ internal class CompositorDemoRunner(
 
     private fun launchGuestProcess(
         rootfs: File,
-        sessionDir: File,
-        xdgDir: File,
+        ready: SessionPaths,
         guestBin: String,
         extraEnv: Map<String, String>,
         logPrefix: String,
@@ -140,9 +164,11 @@ internal class CompositorDemoRunner(
                 "-0",
                 "--anon-exec",
                 "-b",
-                "${sessionDir.absolutePath}:/run/caracal-host/session",
+                "${ready.sessionDir.absolutePath}:/run/caracal-host/session",
                 "-b",
-                "${xdgDir.absolutePath}:/run/xdg",
+                "${ready.xdgDir.absolutePath}:/run/xdg",
+                "-b",
+                "${ready.capsDir.absolutePath}:/run/caracal-host/caps",
                 "--",
                 guestBin,
             )
@@ -162,7 +188,7 @@ internal class CompositorDemoRunner(
                 ),
             )
         pb.environment().putAll(extraEnv)
-        return pb.start().also { startOutputDrainer(it, logPrefix) }
+        return pb.start().also { BrokerQueries.startOutputDrainer(it, logPrefix, log) }
     }
 
     private fun verifyFramesAndLifecycle(compProc: Process, clientProc: Process): Boolean {
@@ -178,6 +204,7 @@ internal class CompositorDemoRunner(
             return false
         }
 
+        awaitLiveSurfaceFrames(token)
         sendSyntheticInput(token)
         Thread.sleep(POST_INPUT_SETTLE_MS)
 
@@ -186,7 +213,7 @@ internal class CompositorDemoRunner(
         clientProc.destroyForcibly()
         clientProc.waitFor(PROCESS_WAIT_SECONDS, TimeUnit.SECONDS)
 
-        awaitCondition(DISCONNECT_TIMEOUT_MS) { !BrokerQueries.isCtrlConnected() }
+        BrokerQueries.awaitCondition(DISCONNECT_TIMEOUT_MS) { !BrokerQueries.isCtrlConnected() }
         val ctrlAfterKill = BrokerQueries.isCtrlConnected()
         val winCountAfterKill = BrokerQueries.windowCount()
         log(
@@ -208,11 +235,27 @@ internal class CompositorDemoRunner(
         }
     }
 
+    private fun awaitLiveSurfaceFrames(token: Long): Long {
+        val attached =
+            BrokerQueries.awaitCondition(SURFACE_ATTACH_TIMEOUT_MS) {
+                CaracalWindowActivity.trackedSurfaces.containsKey(token)
+            }
+        val baseFrames = BrokerQueries.frameCount(token)
+        if (attached) {
+            BrokerQueries.awaitCondition(SURFACE_ATTACH_TIMEOUT_MS) {
+                BrokerQueries.frameCount(token) >= baseFrames + MIN_DEMO_FRAMES
+            }
+        }
+        val liveFrames = BrokerQueries.frameCount(token) - baseFrames
+        log("Compositor: live surface attached=$attached liveFrames=$liveFrames")
+        return liveFrames
+    }
+
     private fun awaitWindowFrames(): Triple<Long, Long, Int> {
         var token = 0L
         var frames = 0L
         var pixel = 0
-        awaitCondition(FRAME_TIMEOUT_MS) {
+        BrokerQueries.awaitCondition(FRAME_TIMEOUT_MS) {
             if (token == 0L) token = CaracalHostService.firstWindowToken() ?: 0L
             if (token != 0L) {
                 frames = BrokerQueries.frameCount(token)
@@ -266,28 +309,28 @@ internal class CompositorDemoRunner(
             File(rootfs, it.removePrefix("/")).exists()
         }
 
-    private fun startOutputDrainer(proc: Process, prefix: String): Thread = Thread {
-        runCatching {
-            proc.inputStream.bufferedReader().useLines { lines ->
-                lines.forEach { log("$prefix: $it") }
+    private object BrokerQueries {
+        fun startOutputDrainer(proc: Process, prefix: String, log: (String) -> Unit): Thread = Thread {
+            runCatching {
+                proc.inputStream.bufferedReader().useLines { lines ->
+                    lines.forEach { log("$prefix: $it") }
+                }
             }
         }
-    }
-        .apply {
-            isDaemon = true
-            start()
+            .apply {
+                isDaemon = true
+                start()
+            }
+
+        fun awaitCondition(timeoutMs: Long, predicate: () -> Boolean): Boolean {
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < deadline) {
+                if (predicate()) return true
+                Thread.sleep(POLL_INTERVAL_MS)
+            }
+            return predicate()
         }
 
-    private fun awaitCondition(timeoutMs: Long, predicate: () -> Boolean): Boolean {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            if (predicate()) return true
-            Thread.sleep(POLL_INTERVAL_MS)
-        }
-        return predicate()
-    }
-
-    private object BrokerQueries {
         fun isCtrlConnected(): Boolean = runCatching {
             CaracalHostNative.nativeIsCtrlConnected()
         }
@@ -310,12 +353,14 @@ internal class CompositorDemoRunner(
         private const val HEX_RADIX = 16
         private const val BROKER_TIMEOUT_MS = 5_000L
         private const val FRAME_TIMEOUT_MS = 10_000L
+        private const val SURFACE_ATTACH_TIMEOUT_MS = 4_000L
         private const val DISCONNECT_TIMEOUT_MS = 3_000L
+        private const val GPU_POLL_MS = 200L
         private const val POLL_INTERVAL_MS = 50L
         private const val POST_INPUT_SETTLE_MS = 300L
         private const val PROCESS_WAIT_SECONDS = 2L
         private const val MIN_DEMO_FRAMES = 3L
-        private const val DEMO_MAX_FRAMES = "120"
+        private const val DEMO_MAX_FRAMES = "5000"
         private const val EXPECTED_TEST_PIXEL_RGBA = 0xFF112233.toInt()
         private const val DEMO_RESIZE_W = 400
         private const val DEMO_RESIZE_H = 300
