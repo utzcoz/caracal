@@ -72,4 +72,29 @@ class AppStoreManagerTest {
         assertFalse(AppStoreManager.isInstalled(foot, x64Pkgs, HostArchitecture.X86_64))
         assertTrue(AppStoreManager.isInstalled(wine, x64Pkgs, HostArchitecture.X86_64))
     }
+
+    @Test
+    fun buildsCompositorCommandWithOptionalAudioBridge() {
+        val withoutAudio =
+            buildCompositorLaunchCommand("/run/session/compositor.pid", "/usr/local/bin/comp", false)
+        assertFalse(withoutAudio.contains("pulseaudio"))
+        assertFalse(withoutAudio.contains("caracal-audio-fwd"))
+        assertTrue(withoutAudio.endsWith("exec /usr/local/bin/comp"))
+
+        val withAudio =
+            buildCompositorLaunchCommand("/run/session/compositor.pid", "/usr/local/bin/comp", true)
+        assertTrue(withAudio.contains("pulseaudio --exit-idle-time=-1"))
+        assertTrue(withAudio.contains("/etc/pulse/caracal.pa"))
+        assertTrue(withAudio.contains("CARACAL_PULSE_DIR=/run/user/1000/pulse"))
+        assertTrue(withAudio.contains("/usr/local/bin/caracal-audio-fwd"))
+        assertTrue(withAudio.endsWith("exec /usr/local/bin/comp"))
+    }
+
+    @Test
+    fun syntheticProcSpecsIncludeInotifyMaxWatches() {
+        val specs = syntheticProcFileSpecs("6.6.0", 4, 1700000000L)
+        val inotify = specs.first { it.second == "/proc/sys/fs/inotify/max_user_watches" }
+        assertEquals("proc-inotify-max-watches", inotify.first)
+        assertEquals("65536\n", inotify.third())
+    }
 }

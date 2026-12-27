@@ -262,12 +262,14 @@ private object CompositorLifecycle {
             val pid = entry.name.toIntOrNull()
             if (pid != null && pid > 0 && pid != selfPid) {
                 val cmdline = readCmdline(entry)
-                if (cmdline.contains("caracal-compositor")) {
+                if (ORPHAN_CMDLINE_MARKERS.any { cmdline.contains(it) }) {
                     terminatePid(pid)
                 }
             }
         }
     }
+
+    private val ORPHAN_CMDLINE_MARKERS = listOf("caracal-compositor", "caracal-audio-fwd", "caracal.pa")
 
     private fun readCmdline(procEntry: File): String =
         try {
@@ -367,6 +369,7 @@ private object StoreRuntime {
                     ensureGuestRuntimeDirs(env.rootfsDir)
                     CompositorLifecycle.stop(sessionDir, xdgDir)
                     val xwaylandPresent = File(env.rootfsDir, "usr/bin/Xwayland").isFile
+                    val audioBridgeAvailable = isAudioBridgeAvailable(env.rootfsDir)
                     val pidPath = "${AppStoreManager.GUEST_SESSION_DIR}/${CompositorLifecycle.PID_FILE}"
                     val compositorEnv = buildMap {
                         put("CARACAL_HOST_DIR", AppStoreManager.GUEST_SESSION_DIR)
@@ -379,8 +382,7 @@ private object StoreRuntime {
                     }
                     val spec =
                         ShellLaunchSpec(
-                            command =
-                                "echo $$ > $pidPath; export LD_LIBRARY_PATH=/usr/local/lib; exec $compBin",
+                            command = buildCompositorLaunchCommand(pidPath, compBin, audioBridgeAvailable),
                             binds =
                                 listOf(
                                     sessionDir.absolutePath to AppStoreManager.GUEST_SESSION_DIR,
@@ -547,6 +549,44 @@ internal fun buildGuestLaunchCommand(
         "exec dbus-run-session -- /bin/sh -c $qExec; fi; $exec"
 }
 
+internal fun isAudioBridgeAvailable(rootfsDir: File): Boolean =
+    File(rootfsDir, "usr/bin/pulseaudio").isFile &&
+        File(rootfsDir, "etc/pulse/caracal.pa").isFile &&
+        File(rootfsDir, "usr/local/bin/caracal-audio-fwd").isFile
+
+internal fun buildCompositorLaunchCommand(
+    pidPath: String,
+    compBin: String,
+    audioBridgeAvailable: Boolean,
+): String {
+    val audioSetup =
+        if (audioBridgeAvailable) {
+            "mkdir -p /run/user/1000/pulse; " +
+                "pulseaudio --exit-idle-time=-1 --disable-shm=yes --disallow-module-loading=yes " +
+                "-n -F /etc/pulse/caracal.pa >/dev/null 2>&1 & " +
+                "CARACAL_PULSE_DIR=/run/user/1000/pulse /usr/local/bin/caracal-audio-fwd " +
+                ">/dev/null 2>&1 & "
+        } else {
+            ""
+        }
+    return "echo $$ > $pidPath; export LD_LIBRARY_PATH=/usr/local/lib; ${audioSetup}exec $compBin"
+}
+
+internal fun syntheticProcFileSpecs(
+    kernel: String,
+    cpuCount: Int,
+    bootEpochSec: Long,
+): List<Triple<String, String, () -> String>> =
+    listOf(
+        Triple("proc-version", "/proc/version") {
+            "Linux version $kernel-caracal (caracal@android) #1 SMP PREEMPT\n"
+        },
+        Triple("proc-stat", "/proc/stat") { buildSyntheticProcStat(cpuCount, bootEpochSec) },
+        Triple("proc-loadavg", "/proc/loadavg") { "0.10 0.05 0.01 1/64 1\n" },
+        Triple("proc-uptime", "/proc/uptime") { "100.00 100.00\n" },
+        Triple("proc-inotify-max-watches", "/proc/sys/fs/inotify/max_user_watches") { "65536\n" },
+    )
+
 internal fun buildSyntheticProcStat(cpuCount: Int, bootEpochSec: Long): String {
     val count = cpuCount.coerceAtLeast(1)
     return buildString {
@@ -618,15 +658,7 @@ private object StoreProcessBuilder {
         val kernel = System.getProperty("os.version") ?: "6.1.0"
         val cpuCount = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         val bootEpochSec = (System.currentTimeMillis() / MS_PER_SEC).coerceAtLeast(1L)
-        val procFiles =
-            listOf(
-                Triple("proc-version", "/proc/version") {
-                    "Linux version $kernel-caracal (caracal@android) #1 SMP PREEMPT\n"
-                },
-                Triple("proc-stat", "/proc/stat") { buildSyntheticProcStat(cpuCount, bootEpochSec) },
-                Triple("proc-loadavg", "/proc/loadavg") { "0.10 0.05 0.01 1/64 1\n" },
-                Triple("proc-uptime", "/proc/uptime") { "100.00 100.00\n" },
-            )
+        val procFiles = syntheticProcFileSpecs(kernel, cpuCount, bootEpochSec)
         return procFiles.map { (name, guestPath, content) ->
             val file = File(runDir, name)
             if (!file.isFile || file.length() == 0L) {
