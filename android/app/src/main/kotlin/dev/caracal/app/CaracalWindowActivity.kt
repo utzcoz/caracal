@@ -131,8 +131,12 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             lastResumedTitle = windowTitle
+            ForegroundActivityTracker.set(this)
             inputDispatcher.activateWindow()
         } else {
+            if (ForegroundActivityTracker.get() === this) {
+                ForegroundActivityTracker.set(null)
+            }
             inputDispatcher.releaseHeldMouseButtons()
         }
     }

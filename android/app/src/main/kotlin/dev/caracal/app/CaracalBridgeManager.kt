@@ -10,9 +10,21 @@ import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraManager
 import android.hardware.usb.UsbManager
 import android.net.Uri
+import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
+import android.print.PageRange
+import android.print.PrintAttributes
+import android.print.PrintDocumentAdapter
+import android.print.PrintDocumentInfo
+import android.print.PrintManager
 import android.util.Log
 import dev.caracal.protocol.CaracalBridgesNative
 import dev.caracal.protocol.CaracalProto
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONArray
@@ -26,6 +38,8 @@ class CaracalBridgeManager(
     private val cameraActive = AtomicBoolean(false)
     private val cameraSessions = AtomicInteger(0)
     private val notifyId = AtomicInteger(NOTIFY_ID_BASE)
+    private val cameraCapture = CameraBridgeCapture(context, log)
+    private val usbHelper = UsbBridgeHelper(context)
 
     val isCameraActive: Boolean
         get() = cameraActive.get()
@@ -34,16 +48,23 @@ class CaracalBridgeManager(
         get() = cameraSessions.get()
 
     override fun onCameraOpen(width: Int, height: Int, format: Int) {
-        val count = queryCameraCount()
+        val count = queryCameraDeviceCount(context, log)
         val session = cameraSessions.incrementAndGet()
         cameraActive.set(true)
+        val live = cameraCapture.start(width, height, format)
         val fmtHex = format.toString(HEX_RADIX)
-        log("bridge: camera open session=$session ${width}x$height fmt=0x$fmtHex cams=$count")
+        log("bridge: camera open session=$session ${width}x$height fmt=0x$fmtHex cams=$count live=$live")
     }
 
     override fun onCameraClose() {
+        cameraCapture.stop()
         cameraActive.set(false)
         log("bridge: camera closed active=false sessions=${cameraSessions.get()}")
+    }
+
+    fun closeAll() {
+        cameraCapture.stop()
+        usbHelper.closeAll()
     }
 
     override fun onUsbListDevices(): String {
@@ -61,6 +82,9 @@ class CaracalBridgeManager(
         return array.toString()
     }
 
+    override fun onUsbRequest(op: Int, devId: Int, epOrReq: Int, payload: ByteArray): ByteArray? =
+        usbHelper.handleRequest(op, devId, epOrReq, payload)
+
     override fun onPortalRequest(op: Int, payload: ByteArray): ByteArray =
         when (op) {
             CaracalProto.PORTAL_OP_NOTIFY -> handleNotify(payload)
@@ -68,22 +92,30 @@ class CaracalBridgeManager(
             CaracalProto.PORTAL_OP_SECRET_GET -> handleSecretGet(payload)
             CaracalProto.PORTAL_OP_SECRET_DEL -> handleSecretDel(payload)
             CaracalProto.PORTAL_OP_OPEN_URL -> handleOpenUrl(payload)
-            CaracalProto.PORTAL_OP_PRINT_PDF -> {
-                log("bridge: print PDF requested bytes=${payload.size}")
-                if (payload.isNotEmpty()) OK_BYTES else errBytes("empty_pdf")
-            }
-            CaracalProto.PORTAL_OP_SCREENCAST_START -> {
-                ScreencastService.start(context)
-                OK_BYTES
-            }
+            CaracalProto.PORTAL_OP_PRINT_PDF -> PortalPrintHelper.printPdf(context, payload, log)
+            CaracalProto.PORTAL_OP_SCREENCAST_START -> PortalFileChooserActivity.requestScreencast(context)
             CaracalProto.PORTAL_OP_SCREENCAST_STOP -> {
                 ScreencastService.stop(context)
                 OK_BYTES
+            }
+            CaracalProto.PORTAL_OP_OPEN_FILE ->
+                PortalFileChooserActivity.requestOpenFile(context, decodeCleanUtf8(payload).ifBlank { "*/*" })
+            CaracalProto.PORTAL_OP_SAVE_FILE -> {
+                val (path, mime) = splitPair(decodeCleanUtf8(payload), '\n', "")
+                PortalFileChooserActivity.requestSaveFile(
+                    context,
+                    path.ifBlank { mime },
+                    if (path.isBlank()) "application/octet-stream" else mime.ifBlank { "*/*" },
+                )
             }
             else -> errBytes("unsupported_op:$op")
         }
 
     private fun handleNotify(payload: ByteArray): ByteArray {
+        if (!RuntimePermissionHelper.isGranted(context, RuntimePermissionHelper.PERM_NOTIFICATIONS)) {
+            log("bridge: notify skipped (POST_NOTIFICATIONS not granted)")
+            return errBytes("notify_denied")
+        }
         val text = decodeCleanUtf8(payload)
         val (title, body) = splitPair(text, '\n', DEFAULT_NOTIFY_TITLE)
         val nm = context.getSystemService(NotificationManager::class.java)
@@ -153,22 +185,6 @@ class CaracalBridgeManager(
         }
     }
 
-    private fun queryCameraCount(): Int {
-        val manager = context.getSystemService(CameraManager::class.java) ?: return 0
-        return try {
-            manager.cameraIdList.size
-        } catch (e: CameraAccessException) {
-            log("bridge: CameraManager access error: ${e.message}")
-            0
-        } catch (e: SecurityException) {
-            log("bridge: Camera permission unavailable: ${e.message}")
-            0
-        } catch (e: IllegalArgumentException) {
-            log("bridge: CameraManager query error: ${e.message}")
-            0
-        }
-    }
-
     companion object {
         private const val TAG = "CaracalBridge"
         private const val PORTAL_CHANNEL_ID = "caracal_portal_notify"
@@ -197,6 +213,99 @@ class CaracalBridgeManager(
             val parsed = if (hasAllowedPrefix) Uri.parse(rawUrl) else null
             val scheme = parsed?.scheme?.lowercase()
             return if (scheme == "http" || scheme == "https") parsed else null
+        }
+    }
+}
+
+private fun queryCameraDeviceCount(context: Context, log: (String) -> Unit): Int {
+    val manager = context.getSystemService(CameraManager::class.java) ?: return 0
+    return try {
+        manager.cameraIdList.size
+    } catch (e: CameraAccessException) {
+        log("bridge: CameraManager access error: ${e.message}")
+        0
+    } catch (e: SecurityException) {
+        log("bridge: Camera permission unavailable: ${e.message}")
+        0
+    } catch (e: IllegalArgumentException) {
+        log("bridge: CameraManager query error: ${e.message}")
+        0
+    }
+}
+
+private object PortalPrintHelper {
+    private val OK_BYTES = "ok".toByteArray(Charsets.UTF_8)
+
+    fun printPdf(context: Context, payload: ByteArray, log: (String) -> Unit): ByteArray {
+        val pdfFile =
+            if (payload.isNotEmpty()) {
+                log("bridge: print PDF requested bytes=${payload.size}")
+                writePdfTemp(context, payload, log)
+            } else {
+                null
+            }
+        return when {
+            payload.isEmpty() -> "err:empty_pdf".toByteArray(Charsets.UTF_8)
+            pdfFile == null -> "err:print_write_failed".toByteArray(Charsets.UTF_8)
+            else -> {
+                val activity = ForegroundActivityTracker.get()
+                activity?.runOnUiThread {
+                    val pm = activity.getSystemService(PrintManager::class.java)
+                    pm?.print("Caracal Document", PdfFilePrintAdapter(pdfFile), null)
+                }
+                OK_BYTES
+            }
+        }
+    }
+
+    private fun writePdfTemp(context: Context, payload: ByteArray, log: (String) -> Unit): File? =
+        try {
+            File(context.cacheDir, "caracal-print-${System.currentTimeMillis()}.pdf").apply {
+                writeBytes(payload)
+            }
+        } catch (e: IOException) {
+            log("bridge: print PDF write failed: ${e.message}")
+            null
+        }
+
+    private class PdfFilePrintAdapter(private val pdfFile: File) : PrintDocumentAdapter() {
+        override fun onLayout(
+            oldAttributes: PrintAttributes?,
+            newAttributes: PrintAttributes?,
+            cancellationSignal: CancellationSignal?,
+            callback: LayoutResultCallback?,
+            extras: Bundle?,
+        ) {
+            if (cancellationSignal?.isCanceled == true) {
+                callback?.onLayoutCancelled()
+            } else {
+                val info =
+                    PrintDocumentInfo.Builder(pdfFile.name)
+                        .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+                        .build()
+                callback?.onLayoutFinished(info, true)
+            }
+        }
+
+        override fun onWrite(
+            pages: Array<out PageRange>?,
+            destination: ParcelFileDescriptor?,
+            cancellationSignal: CancellationSignal?,
+            callback: WriteResultCallback?,
+        ) {
+            val fd = destination ?: return
+            try {
+                FileInputStream(pdfFile).use { input ->
+                    FileOutputStream(fd.fileDescriptor).use { output -> input.copyTo(output) }
+                }
+                callback?.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+            } catch (e: IOException) {
+                callback?.onWriteFailed(e.message)
+            }
+        }
+
+        override fun onFinish() {
+            pdfFile.delete()
         }
     }
 }

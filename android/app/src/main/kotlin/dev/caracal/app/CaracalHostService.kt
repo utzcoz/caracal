@@ -15,8 +15,10 @@ import android.os.IBinder
 import android.os.Looper
 import android.util.Log
 import android.view.Display
+import dev.caracal.protocol.CaracalBridgesNative
 import dev.caracal.protocol.CaracalHostNative
 import java.io.File
+import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -30,6 +32,8 @@ class CaracalHostService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var desktopBridgeSync: DesktopBridgeSync
+    private lateinit var bridgeManager: CaracalBridgeManager
+    private lateinit var procTelemetry: ProcTelemetryUpdater
     private var frameUpscaler: LiteRtFrameUpscaler? = null
 
     private val windowCallback =
@@ -66,6 +70,8 @@ class CaracalHostService : Service() {
         super.onCreate()
         activeInstance = this
         desktopBridgeSync = DesktopBridgeSync(applicationContext, mainHandler)
+        bridgeManager = CaracalBridgeManager(applicationContext)
+        procTelemetry = ProcTelemetryUpdater(File(filesDir, "run"))
         val upscaler = LiteRtFrameUpscaler(applicationContext)
         frameUpscaler = upscaler
         try {
@@ -95,6 +101,15 @@ class CaracalHostService : Service() {
             } else {
                 Log.i(TAG, "Host broker running at ${sessDir.absolutePath} (rc=$rc)")
                 desktopBridgeSync.start()
+                val capsDir = File(filesDir, "run/caps").apply { mkdirs() }
+                val bRc = CaracalBridgesNative.nativeStartBridges(capsDir.absolutePath, bridgeManager)
+                if (bRc == 0 || bRc == EALREADY_RC) {
+                    bridgesStarted.set(bRc == 0)
+                    Log.i(TAG, "Host bridges running at ${capsDir.absolutePath} (rc=$bRc)")
+                } else {
+                    Log.w(TAG, "nativeStartBridges failed rc=$bRc")
+                }
+                procTelemetry.start()
             }
         }
 
@@ -115,6 +130,15 @@ class CaracalHostService : Service() {
         }
         activeWindowsMap.clear()
         destroyListeners.clear()
+        if (::procTelemetry.isInitialized) {
+            procTelemetry.stop()
+        }
+        if (::bridgeManager.isInitialized) {
+            bridgeManager.closeAll()
+        }
+        if (bridgesStarted.compareAndSet(true, false)) {
+            CaracalBridgesNative.nativeStopBridges()
+        }
         if (brokerStarted.compareAndSet(true, false)) {
             CaracalHostNative.nativeStopBroker()
         }
@@ -193,6 +217,7 @@ class CaracalHostService : Service() {
         @Volatile private var autoLaunchWindowActivity = true
         @Volatile internal var activeInstance: CaracalHostService? = null
         private val brokerStarted = AtomicBoolean(false)
+        private val bridgesStarted = AtomicBoolean(false)
         private val activeWindowsMap = ConcurrentHashMap<Long, WindowInfo>()
         private val destroyListeners = ConcurrentHashMap<Long, () -> Unit>()
 
@@ -231,6 +256,16 @@ class CaracalHostService : Service() {
             destroyListeners.remove(token)
         }
     }
+}
+
+internal object ForegroundActivityTracker {
+    @Volatile private var ref: WeakReference<Activity>? = null
+
+    fun set(activity: Activity?) {
+        ref = activity?.let { WeakReference(it) }
+    }
+
+    fun get(): Activity? = ref?.get()?.takeIf { !it.isDestroyed }
 }
 
 internal fun resolveLaunchDisplayId(

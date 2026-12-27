@@ -25,13 +25,26 @@ class ScreencastService : Service() {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         } else {
-            startForeground(
-                NOTIFICATION_ID,
-                buildNotification(),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
-            )
-            active.set(true)
-            Log.i(TAG, "ScreencastService started")
+            val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, 0) ?: 0
+            if (resultCode == 0) {
+                Log.w(TAG, "ScreencastService started without MediaProjection consent")
+                active.set(false)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            try {
+                startForeground(
+                    NOTIFICATION_ID,
+                    buildNotification(),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
+                )
+                active.set(true)
+                Log.i(TAG, "ScreencastService started")
+            } catch (e: SecurityException) {
+                Log.w(TAG, "ScreencastService foreground start denied: ${e.message}")
+                active.set(false)
+                stopSelf()
+            }
         }
         return START_NOT_STICKY
     }
@@ -65,11 +78,23 @@ class ScreencastService : Service() {
         private const val NOTIFICATION_ID = 1002
         const val ACTION_START = "dev.caracal.app.action.SCREENCAST_START"
         const val ACTION_STOP = "dev.caracal.app.action.SCREENCAST_STOP"
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_RESULT_DATA = "result_data"
 
         private val active = AtomicBoolean(false)
 
         fun start(context: Context) {
             val intent = Intent(context, ScreencastService::class.java).apply { action = ACTION_START }
+            context.startForegroundService(intent)
+        }
+
+        fun startWithConsent(context: Context, resultCode: Int, data: Intent) {
+            val intent =
+                Intent(context, ScreencastService::class.java).apply {
+                    action = ACTION_START
+                    putExtra(EXTRA_RESULT_CODE, resultCode)
+                    putExtra(EXTRA_RESULT_DATA, data)
+                }
             context.startForegroundService(intent)
         }
 
