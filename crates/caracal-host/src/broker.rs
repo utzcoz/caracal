@@ -253,6 +253,9 @@ static CTRL_SEND_FD: Mutex<RawFd> = Mutex::new(-1);
 static INPUT_SEND_FD: Mutex<RawFd> = Mutex::new(-1);
 static WINDOWS: Mutex<[BrokerWindow; MAX_WINDOWS]> =
     Mutex::new([BrokerWindow::empty(); MAX_WINDOWS]);
+// Lock order: always acquire SURFACE_BLIT_LOCKS[idx] before WINDOWS.
+static SURFACE_BLIT_LOCKS: [Mutex<BlitGeomCache>; MAX_WINDOWS] =
+    [const { Mutex::new(BlitGeomCache::empty()) }; MAX_WINDOWS];
 static PRESENT_CLIENTS: Mutex<PresentClients> = Mutex::new(PresentClients::new());
 static PRESENT_COND: Condvar = Condvar::new();
 
@@ -573,23 +576,31 @@ fn register_window_slot(token: u64, width: u32, height: u32, title: &[u8]) {
 }
 
 fn destroy_window_slot(token: u64, invoke_cb: bool) {
-    let (found, old_win) = {
+    let (slot_idx_opt, old_win) = {
         let mut wins = lock_unpoison(&WINDOWS);
-        if let Some(slot) = wins.iter_mut().find(|w| w.in_use && w.token == token) {
+        if let Some((idx, slot)) = wins
+            .iter_mut()
+            .enumerate()
+            .find(|(_, w)| w.in_use && w.token == token)
+        {
             let w = slot.native_win;
             *slot = BrokerWindow::empty();
-            (true, w)
+            (Some(idx), w)
         } else {
-            (false, ptr::null_mut())
+            (None, ptr::null_mut())
         }
     };
 
+    if let Some(slot_idx) = slot_idx_opt {
+        let mut geom = lock_unpoison(&SURFACE_BLIT_LOCKS[slot_idx]);
+        *geom = BlitGeomCache::empty();
+    }
     if !old_win.is_null() {
         unsafe {
             ANativeWindow_release(old_win);
         }
     }
-    if found && invoke_cb {
+    if slot_idx_opt.is_some() && invoke_cb {
         let cbs = get_callbacks();
         if let Some(cb) = cbs.on_window_destroyed {
             unsafe {
@@ -600,13 +611,13 @@ fn destroy_window_slot(token: u64, invoke_cb: bool) {
 }
 
 fn clear_all_windows(invoke_cb: bool) {
-    let mut cleared = [(0u64, ptr::null_mut::<ANativeWindow>()); MAX_WINDOWS];
+    let mut cleared = [(0usize, 0u64, ptr::null_mut::<ANativeWindow>()); MAX_WINDOWS];
     let mut count = 0usize;
     {
         let mut wins = lock_unpoison(&WINDOWS);
-        for slot in wins.iter_mut() {
+        for (idx, slot) in wins.iter_mut().enumerate() {
             if slot.in_use {
-                cleared[count] = (slot.token, slot.native_win);
+                cleared[count] = (idx, slot.token, slot.native_win);
                 *slot = BrokerWindow::empty();
                 count += 1;
             }
@@ -618,7 +629,11 @@ fn clear_all_windows(invoke_cb: bool) {
     } else {
         BrokerCallbacks::empty()
     };
-    for &(token, win) in &cleared[..count] {
+    for &(idx, token, win) in &cleared[..count] {
+        {
+            let mut geom = lock_unpoison(&SURFACE_BLIT_LOCKS[idx]);
+            *geom = BlitGeomCache::empty();
+        }
         if !win.is_null() {
             unsafe {
                 ANativeWindow_release(win);
@@ -1262,7 +1277,7 @@ fn recv_frame_with_fence(
 }
 
 struct BlitGeomCache {
-    win: *mut ANativeWindow,
+    win_addr: usize,
     width: u32,
     height: u32,
 }
@@ -1270,7 +1285,7 @@ struct BlitGeomCache {
 impl BlitGeomCache {
     const fn empty() -> Self {
         Self {
-            win: ptr::null_mut(),
+            win_addr: 0,
             width: 0,
             height: 0,
         }
@@ -1296,14 +1311,14 @@ unsafe fn blit_rgba_to_native_window(
         (src_w, src_h)
     };
 
-    if win != geom.win || target_w != geom.width || target_h != geom.height {
+    if (win as usize) != geom.win_addr || target_w != geom.width || target_h != geom.height {
         let _ = ANativeWindow_setBuffersGeometry(
             win,
             target_w as i32,
             target_h as i32,
             WINDOW_FORMAT_RGBA_8888,
         );
-        geom.win = win;
+        geom.win_addr = win as usize;
         geom.width = target_w;
         geom.height = target_h;
     }
@@ -1520,7 +1535,6 @@ fn present_swapchain_loop(cfd: RawFd, token: u64, width: u32, height: u32, sessi
         "CaracalBroker: present.sock swapchain bound token=0x{token:x} {width}x{height} slots={SWAPCHAIN_SLOTS} slot_size={slot_size}"
     ));
 
-    let mut geom = BlitGeomCache::empty();
     let mut upscale_scratch = Vec::new();
 
     while RUNNING.load(Ordering::Acquire) {
@@ -1552,50 +1566,56 @@ fn present_swapchain_loop(cfd: RawFd, token: u64, width: u32, height: u32, sessi
             );
         }
 
-        let mut win: *mut ANativeWindow = ptr::null_mut();
-        let mut window_found = false;
-        let mut out_w = 0u32;
-        let mut out_h = 0u32;
-        {
+        let slot_idx_opt = {
             let mut wins = lock_unpoison(&WINDOWS);
-            if let Some(wslot) = wins.iter_mut().find(|w| w.in_use && w.token == token) {
-                window_found = true;
-                wslot.frame_count = wslot.frame_count.wrapping_add(1);
-                wslot.last_pixel_rgba = px00;
-                out_w = wslot.output_width;
-                out_h = wslot.output_height;
-                if !wslot.native_win.is_null() {
-                    win = wslot.native_win;
-                    unsafe {
-                        ANativeWindow_acquire(win);
-                    }
-                }
-            }
-        }
+            wins.iter_mut()
+                .enumerate()
+                .find(|(_, w)| w.in_use && w.token == token)
+                .map(|(idx, wslot)| {
+                    wslot.frame_count = wslot.frame_count.wrapping_add(1);
+                    wslot.last_pixel_rgba = px00;
+                    idx
+                })
+        };
 
         let mut rel_flags = 0u16;
-        if !window_found {
-            rel_flags |= PRESENT_REL_UNUSABLE;
-        } else if !win.is_null() {
-            let ok = unsafe {
-                blit_rgba_to_native_window(
-                    win,
-                    slot_map,
-                    width,
-                    height,
-                    stride_bytes as usize,
-                    out_w,
-                    out_h,
-                    &mut upscale_scratch,
-                    &mut geom,
-                )
+        if let Some(slot_idx) = slot_idx_opt {
+            let mut geom = lock_unpoison(&SURFACE_BLIT_LOCKS[slot_idx]);
+            let (win, out_w, out_h) = {
+                let wins = lock_unpoison(&WINDOWS);
+                let wslot = &wins[slot_idx];
+                if wslot.in_use && wslot.token == token && !wslot.native_win.is_null() {
+                    unsafe {
+                        ANativeWindow_acquire(wslot.native_win);
+                    }
+                    (wslot.native_win, wslot.output_width, wslot.output_height)
+                } else {
+                    (ptr::null_mut(), 0, 0)
+                }
             };
-            unsafe {
-                ANativeWindow_release(win);
+            if !win.is_null() {
+                let ok = unsafe {
+                    blit_rgba_to_native_window(
+                        win,
+                        slot_map,
+                        width,
+                        height,
+                        stride_bytes as usize,
+                        out_w,
+                        out_h,
+                        &mut upscale_scratch,
+                        &mut geom,
+                    )
+                };
+                unsafe {
+                    ANativeWindow_release(win);
+                }
+                if !ok {
+                    rel_flags |= PRESENT_REL_UNUSABLE;
+                }
             }
-            if !ok {
-                rel_flags |= PRESENT_REL_UNUSABLE;
-            }
+        } else {
+            rel_flags |= PRESENT_REL_UNUSABLE;
         }
 
         drop(fence_guard);
@@ -1696,7 +1716,6 @@ fn present_memfd_loop(cfd: RawFd, token: u64, width: u32, height: u32, session_d
         "CaracalBroker: present.sock bound token=0x{token:x} {width}x{height} size={total_size}"
     ));
 
-    let mut geom = BlitGeomCache::empty();
     let mut upscale_scratch = Vec::new();
 
     while RUNNING.load(Ordering::Acquire) {
@@ -1747,36 +1766,44 @@ fn present_memfd_loop(cfd: RawFd, token: u64, width: u32, height: u32, session_d
             let src_w = if cw > 0 && cw <= width { cw } else { width };
             let src_h = if ch > 0 && ch <= height { ch } else { height };
 
-            let mut win: *mut ANativeWindow = ptr::null_mut();
-            let mut out_w = 0u32;
-            let mut out_h = 0u32;
-            {
+            let slot_idx_opt = {
                 let mut wins = lock_unpoison(&WINDOWS);
-                if let Some(wslot) = wins.iter_mut().find(|w| w.in_use && w.token == token) {
-                    wslot.frame_count = wslot.frame_count.wrapping_add(1);
-                    wslot.last_pixel_rgba = px00;
-                    out_w = wslot.output_width;
-                    out_h = wslot.output_height;
-                    if !wslot.native_win.is_null() {
-                        win = wslot.native_win;
-                        ANativeWindow_acquire(win);
-                    }
-                }
-            }
+                wins.iter_mut()
+                    .enumerate()
+                    .find(|(_, w)| w.in_use && w.token == token)
+                    .map(|(idx, wslot)| {
+                        wslot.frame_count = wslot.frame_count.wrapping_add(1);
+                        wslot.last_pixel_rgba = px00;
+                        idx
+                    })
+            };
 
-            if !win.is_null() {
-                let _ = blit_rgba_to_native_window(
-                    win,
-                    map,
-                    src_w,
-                    src_h,
-                    stride_bytes as usize,
-                    out_w,
-                    out_h,
-                    &mut upscale_scratch,
-                    &mut geom,
-                );
-                ANativeWindow_release(win);
+            if let Some(slot_idx) = slot_idx_opt {
+                let mut geom = lock_unpoison(&SURFACE_BLIT_LOCKS[slot_idx]);
+                let (win, out_w, out_h) = {
+                    let wins = lock_unpoison(&WINDOWS);
+                    let wslot = &wins[slot_idx];
+                    if wslot.in_use && wslot.token == token && !wslot.native_win.is_null() {
+                        ANativeWindow_acquire(wslot.native_win);
+                        (wslot.native_win, wslot.output_width, wslot.output_height)
+                    } else {
+                        (ptr::null_mut(), 0, 0)
+                    }
+                };
+                if !win.is_null() {
+                    let _ = blit_rgba_to_native_window(
+                        win,
+                        map,
+                        src_w,
+                        src_h,
+                        stride_bytes as usize,
+                        out_w,
+                        out_h,
+                        &mut upscale_scratch,
+                        &mut geom,
+                    );
+                    ANativeWindow_release(win);
+                }
             }
 
             trailer_read_unlock(tr);
@@ -2195,21 +2222,31 @@ pub unsafe fn broker_set_window_surface(token: u64, win: *mut ANativeWindow) -> 
         ANativeWindow_acquire(win);
     }
 
-    let (found, old_win) = {
+    let (slot_idx_opt, old_win) = {
         let mut wins = lock_unpoison(&WINDOWS);
-        if let Some(slot) = wins.iter_mut().find(|w| w.in_use && w.token == token) {
+        if let Some((idx, slot)) = wins
+            .iter_mut()
+            .enumerate()
+            .find(|(_, w)| w.in_use && w.token == token)
+        {
             let prev = slot.native_win;
             slot.native_win = win;
-            (true, prev)
+            (Some(idx), prev)
         } else {
-            (false, ptr::null_mut())
+            (None, ptr::null_mut())
         }
     };
 
+    if let Some(slot_idx) = slot_idx_opt {
+        if !old_win.is_null() && old_win != win {
+            let mut geom = lock_unpoison(&SURFACE_BLIT_LOCKS[slot_idx]);
+            *geom = BlitGeomCache::empty();
+        }
+    }
     if !old_win.is_null() {
         ANativeWindow_release(old_win);
     }
-    if !found {
+    if slot_idx_opt.is_none() {
         if !win.is_null() {
             ANativeWindow_release(win);
         }
@@ -2549,5 +2586,50 @@ mod tests {
         assert!(lock_unpoison(&FRAME_UPSCALER).is_some());
         broker_set_frame_upscaler(None);
         assert!(lock_unpoison(&FRAME_UPSCALER).is_none());
+    }
+
+    #[test]
+    fn surface_detach_waits_for_inflight_blit_and_resets_geom() {
+        use std::sync::Arc;
+
+        let token = 0xfeed_b10cu64;
+        register_window_slot(token, 320, 240, b"sync-test");
+        let slot_idx = {
+            let wins = lock_unpoison(&WINDOWS);
+            wins.iter()
+                .position(|w| w.in_use && w.token == token)
+                .expect("registered slot exists")
+        };
+
+        let dummy_win = std::ptr::dangling_mut::<ANativeWindow>();
+        assert_eq!(unsafe { broker_set_window_surface(token, dummy_win) }, 0);
+
+        let detached = Arc::new(AtomicBool::new(false));
+        let detached_bg = Arc::clone(&detached);
+        let mut geom = lock_unpoison(&SURFACE_BLIT_LOCKS[slot_idx]);
+        geom.win_addr = dummy_win as usize;
+        geom.width = 320;
+        geom.height = 240;
+
+        let handle = thread::spawn(move || {
+            let rc = unsafe { broker_set_window_surface(token, ptr::null_mut()) };
+            detached_bg.store(true, Ordering::Release);
+            rc
+        });
+
+        thread::sleep(Duration::from_millis(25));
+        assert!(!detached.load(Ordering::Acquire));
+
+        drop(geom);
+        assert_eq!(handle.join().expect("detach thread joined"), 0);
+        assert!(detached.load(Ordering::Acquire));
+
+        let geom_after = lock_unpoison(&SURFACE_BLIT_LOCKS[slot_idx]);
+        assert_eq!(geom_after.win_addr, 0);
+        assert_eq!(geom_after.width, 0);
+        assert_eq!(geom_after.height, 0);
+        drop(geom_after);
+
+        destroy_window_slot(token, false);
     }
 }
