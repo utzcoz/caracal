@@ -160,6 +160,7 @@ class CaracalLogicTest {
         assertTrue(withShim.contains("LD_LIBRARY_PATH=/usr/local/lib"))
         assertTrue(withShim.contains("LD_PRELOAD=/usr/local/lib/libcaracal_shim.so"))
         assertTrue(withShim.contains(". /etc/profile.d/caracal-locale.sh"))
+        assertTrue(withShim.contains("exec dbus-run-session -- /bin/sh -c 'libreoffice'"))
         assertTrue(withShim.endsWith("; libreoffice"))
 
         val withoutShim = buildGuestLaunchCommand("libreoffice", shimPresent = false)
@@ -167,7 +168,20 @@ class CaracalLogicTest {
         assertTrue(withoutShim.contains("LD_LIBRARY_PATH=/usr/local/lib"))
         assertFalse(withoutShim.contains("LD_PRELOAD"))
         assertTrue(withoutShim.contains(". /etc/profile.d/caracal-locale.sh"))
+        assertTrue(withoutShim.contains("exec dbus-run-session -- /bin/sh -c 'libreoffice'"))
         assertTrue(withoutShim.endsWith("; libreoffice"))
+    }
+
+    @Test
+    fun buildSyntheticProcStatIncludesAggregateAndPerCpuRows() {
+        val stat = buildSyntheticProcStat(cpuCount = 4, bootEpochSec = 1_700_000_000L)
+        assertTrue(stat.contains("cpu  "))
+        assertTrue(stat.contains("cpu0 "))
+        assertTrue(stat.contains("cpu3 "))
+        assertFalse(stat.contains("cpu4 "))
+        assertTrue(stat.contains("btime 1700000000\n"))
+        assertTrue(stat.contains("procs_running 1\n"))
+        assertTrue(stat.contains("softirq "))
     }
 
     @Test

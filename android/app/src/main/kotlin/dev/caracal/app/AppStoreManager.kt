@@ -532,6 +532,7 @@ internal fun buildGuestLaunchCommand(
     workDir: String = SubsystemMigrator.DEFAULT_HOME,
 ): String {
     val qDir = AppStoreManager.shellQuote(workDir)
+    val qExec = AppStoreManager.shellQuote(exec)
     val ldVars =
         if (shimPresent) {
             "LD_LIBRARY_PATH=/usr/local/lib LD_PRELOAD=/usr/local/lib/libcaracal_shim.so"
@@ -539,15 +540,34 @@ internal fun buildGuestLaunchCommand(
             "LD_LIBRARY_PATH=/usr/local/lib"
         }
     return "cd $qDir 2>/dev/null || cd /; export PWD=\$(pwd) $ldVars; " +
-        "[ -f /etc/profile.d/caracal-locale.sh ] && . /etc/profile.d/caracal-locale.sh; $exec"
+        "[ -f /etc/profile.d/caracal-locale.sh ] && . /etc/profile.d/caracal-locale.sh; " +
+        "if [ -z \"\${DBUS_SESSION_BUS_ADDRESS:-}\" ] && " +
+        "command -v dbus-run-session >/dev/null 2>&1; then " +
+        "exec dbus-run-session -- /bin/sh -c $qExec; fi; $exec"
+}
+
+internal fun buildSyntheticProcStat(cpuCount: Int, bootEpochSec: Long): String {
+    val count = cpuCount.coerceAtLeast(1)
+    return buildString {
+        append("cpu  100 0 50 10000 0 0 0 0 0 0\n")
+        for (idx in 0 until count) {
+            append("cpu$idx 100 0 50 10000 0 0 0 0 0 0\n")
+        }
+        append("intr 0\n")
+        append("ctxt 0\n")
+        append("btime $bootEpochSec\n")
+        append("processes 1\n")
+        append("procs_running 1\n")
+        append("procs_blocked 0\n")
+        append("softirq 0 0 0 0 0 0 0 0 0 0 0\n")
+    }
 }
 
 private object StoreProcessBuilder {
     private const val USER_GROUPS = "1000,27,29,44,46"
 
     fun build(env: StoreEnvironment, spec: ShellLaunchSpec): ProcessBuilder {
-        val allBinds =
-            spec.binds + resolveDnsBinds(env) + resolveHostFontBinds() + resolveProcVersionBind(env)
+        val allBinds = spec.binds + resolveDnsBinds(env) + resolveHostFontBinds() + resolveProcBinds(env)
         val args =
             ArrayList<String>().apply {
                 add(env.backend.traceboxFile.absolutePath)
@@ -591,16 +611,32 @@ private object StoreProcessBuilder {
         }
     }
 
-    private fun resolveProcVersionBind(env: StoreEnvironment): Pair<String, String> {
-        val procVersion = File(env.appContext.filesDir, "run/proc-version")
-        if (!procVersion.isFile || procVersion.length() == 0L) {
-            procVersion.parentFile?.mkdirs()
-            val kernel = System.getProperty("os.version") ?: "6.1.0"
-            procVersion.writeText("Linux version $kernel-caracal (caracal@android) #1 SMP PREEMPT\n")
-            procVersion.setReadable(true, false)
+    private fun resolveProcBinds(env: StoreEnvironment): List<Pair<String, String>> {
+        val runDir = File(env.appContext.filesDir, "run")
+        runDir.mkdirs()
+        val kernel = System.getProperty("os.version") ?: "6.1.0"
+        val cpuCount = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        val bootEpochSec = (System.currentTimeMillis() / MS_PER_SEC).coerceAtLeast(1L)
+        val procFiles =
+            listOf(
+                Triple("proc-version", "/proc/version") {
+                    "Linux version $kernel-caracal (caracal@android) #1 SMP PREEMPT\n"
+                },
+                Triple("proc-stat", "/proc/stat") { buildSyntheticProcStat(cpuCount, bootEpochSec) },
+                Triple("proc-loadavg", "/proc/loadavg") { "0.10 0.05 0.01 1/64 1\n" },
+                Triple("proc-uptime", "/proc/uptime") { "100.00 100.00\n" },
+            )
+        return procFiles.map { (name, guestPath, content) ->
+            val file = File(runDir, name)
+            if (!file.isFile || file.length() == 0L) {
+                file.writeText(content())
+                file.setReadable(true, false)
+            }
+            file.absolutePath to guestPath
         }
-        return procVersion.absolutePath to "/proc/version"
     }
+
+    private const val MS_PER_SEC = 1000L
 
     private fun personaFlags(persona: TraceboxPersona): List<String> =
         when (persona) {
