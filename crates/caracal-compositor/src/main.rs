@@ -8,14 +8,16 @@ use caracal_proto::{
     as_bytes, from_bytes_copy, recv_with_fds, trailer_offset, trailer_write_lock,
     trailer_write_unlock, validate_hdr, validate_present_meta, CtrlDisplayMetrics,
     CtrlWindowCreate, CtrlWindowId, CtrlWindowResize, InputMsg, MsgHdr, PresentDamage,
-    PresentFrame, PresentHello, PresentMeta, PresentRelease, PresentTrailer, CTRL_CLIPBOARD_SET,
-    CTRL_DISPLAY_METRICS, CTRL_IME_COMMIT, CTRL_MAX_CLIP_BYTES, CTRL_WINDOW_ACTIVATE,
-    CTRL_WINDOW_CREATE, CTRL_WINDOW_DESTROY, CTRL_WINDOW_RESIZE, CTRL_WINDOW_TITLE,
-    INPUT_AXIS_DEFER_FRAME, INPUT_AXIS_FIXED256, INPUT_BTN_TAP, INPUT_KEY, INPUT_KEY_HAS_MODS,
-    INPUT_PTR_AXIS, INPUT_PTR_BUTTON, INPUT_PTR_LEAVE, INPUT_PTR_MOTION, INPUT_READY,
-    INPUT_TOUCH_CANCEL, INPUT_TOUCH_DOWN, INPUT_TOUCH_FRAME, INPUT_TOUCH_MOTION, INPUT_TOUCH_UP,
-    MAGIC_CTRL, MAGIC_INPUT, MAGIC_META, MAGIC_TRLR, PRESENT_ACK, PRESENT_FMT_BGRA_PASSTHROUGH,
-    PRESENT_FMT_SLOT_DAMAGE, PRESENT_FMT_SWAPCHAIN, PRESENT_FRAME_BGRA, PRESENT_FRAME_HAS_DAMAGE,
+    PresentFrame, PresentGpuRef, PresentHello, PresentMeta, PresentRelease, PresentTrailer,
+    CARACAL_DMABUF_MOD_MASK, CARACAL_DMABUF_MOD_VENDOR, CARACAL_DMABUF_TOKEN_MASK,
+    CTRL_CLIPBOARD_SET, CTRL_DISPLAY_METRICS, CTRL_IME_COMMIT, CTRL_MAX_CLIP_BYTES,
+    CTRL_WINDOW_ACTIVATE, CTRL_WINDOW_CREATE, CTRL_WINDOW_DESTROY, CTRL_WINDOW_RESIZE,
+    CTRL_WINDOW_TITLE, INPUT_AXIS_DEFER_FRAME, INPUT_AXIS_FIXED256, INPUT_BTN_TAP, INPUT_KEY,
+    INPUT_KEY_HAS_MODS, INPUT_PTR_AXIS, INPUT_PTR_BUTTON, INPUT_PTR_LEAVE, INPUT_PTR_MOTION,
+    INPUT_READY, INPUT_TOUCH_CANCEL, INPUT_TOUCH_DOWN, INPUT_TOUCH_FRAME, INPUT_TOUCH_MOTION,
+    INPUT_TOUCH_UP, MAGIC_CTRL, MAGIC_GPU, MAGIC_INPUT, MAGIC_META, MAGIC_TRLR, PRESENT_ACK,
+    PRESENT_FMT_AHB_ZERO_COPY, PRESENT_FMT_BGRA_PASSTHROUGH, PRESENT_FMT_SLOT_DAMAGE,
+    PRESENT_FMT_SWAPCHAIN, PRESENT_FRAME_BGRA, PRESENT_FRAME_GPU_RES, PRESENT_FRAME_HAS_DAMAGE,
     PRESENT_FRAME_MAGIC, PRESENT_FRAME_OPAQUE, PRESENT_HELLO_SWAPCHAIN, PRESENT_RELEASE_MAGIC,
     PRESENT_REL_UNUSABLE, PRESENT_SWAPCHAIN_SLOTS, PROTO_VERSION,
 };
@@ -35,6 +37,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use xwayland::{XwaylandManager, XwmEvent};
 
+use wayland_protocols::wp::linux_dmabuf::zv1::server::{
+    zwp_linux_buffer_params_v1, zwp_linux_dmabuf_v1,
+};
 use wayland_protocols::wp::text_input::zv3::server::zwp_text_input_manager_v3;
 use wayland_protocols::xdg::shell::server::{
     xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
@@ -584,9 +589,156 @@ struct ShmBufferData {
     fmt: ShmPixelFormat,
 }
 
+const DRM_FORMAT_ARGB8888: u32 = 0x3432_5241;
+const DRM_FORMAT_XRGB8888: u32 = 0x3432_5258;
+const DRM_FORMAT_ABGR8888: u32 = 0x3432_4241;
+const DRM_FORMAT_XBGR8888: u32 = 0x3432_4258;
+const DRM_FORMAT_MOD_LINEAR: u64 = 0;
+const DRM_FORMAT_MOD_INVALID: u64 = 0x00FF_FFFF_FFFF_FFFF;
+
+fn extract_caracal_ahb_token(modifier: u64) -> Option<u64> {
+    if (modifier & CARACAL_DMABUF_MOD_MASK) == CARACAL_DMABUF_MOD_VENDOR {
+        let token = modifier & CARACAL_DMABUF_TOKEN_MASK;
+        if token != 0 {
+            return Some(token);
+        }
+    }
+    None
+}
+
+fn drm_format_to_shm(fmt: u32) -> Option<ShmPixelFormat> {
+    match fmt {
+        DRM_FORMAT_ARGB8888 => Some(ShmPixelFormat::Bgra),
+        DRM_FORMAT_XRGB8888 => Some(ShmPixelFormat::Bgrx),
+        DRM_FORMAT_ABGR8888 => Some(ShmPixelFormat::Rgba),
+        DRM_FORMAT_XBGR8888 => Some(ShmPixelFormat::Rgbx),
+        _ => None,
+    }
+}
+
+struct DmabufBufferData {
+    fd: RawFd,
+    offset: usize,
+    width: u32,
+    height: u32,
+    stride: usize,
+    drm_format: u32,
+    shm_fmt: ShmPixelFormat,
+    ahb_token: u64,
+    map: *mut u8,
+    map_len: usize,
+}
+
+unsafe impl Send for DmabufBufferData {}
+unsafe impl Sync for DmabufBufferData {}
+
+impl DmabufBufferData {
+    fn from_plane(
+        plane: DmabufPlane,
+        width: u32,
+        height: u32,
+        drm_format: u32,
+        shm_fmt: ShmPixelFormat,
+    ) -> Result<Self, ()> {
+        let ahb_token = extract_caracal_ahb_token(plane.modifier).unwrap_or(0);
+        if ahb_token != 0 {
+            // Zero-copy Caracal AHB token buffer: never mmap and do not retain the fd.
+            drop(plane.fd);
+            return Ok(Self {
+                fd: -1,
+                offset: plane.offset as usize,
+                width,
+                height,
+                stride: plane.stride as usize,
+                drm_format,
+                shm_fmt,
+                ahb_token,
+                map: ptr::null_mut(),
+                map_len: 0,
+            });
+        }
+        let off_u = plane.offset as usize;
+        let stride_u = plane.stride as usize;
+        let min_end = stride_u
+            .checked_mul((height as usize).saturating_sub(1))
+            .and_then(|v| v.checked_add((width as usize).checked_mul(4)?))
+            .and_then(|v| v.checked_add(off_u))
+            .ok_or(())?;
+        let raw_fd = plane.fd.as_raw_fd();
+        let mut st: libc::stat = unsafe { zeroed() };
+        let map_len = if unsafe { libc::fstat(raw_fd, &mut st) } == 0 && st.st_size > 0 {
+            st.st_size as usize
+        } else {
+            min_end
+        };
+        if map_len < min_end {
+            return Err(());
+        }
+        let mapped = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                map_len,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                raw_fd,
+                0,
+            )
+        };
+        if mapped == libc::MAP_FAILED {
+            return Err(());
+        }
+        let kept_fd = plane.fd.as_raw_fd();
+        std::mem::forget(plane.fd);
+        Ok(Self {
+            fd: kept_fd,
+            offset: off_u,
+            width,
+            height,
+            stride: stride_u,
+            drm_format,
+            shm_fmt,
+            ahb_token: 0,
+            map: mapped.cast::<u8>(),
+            map_len,
+        })
+    }
+}
+
+impl Drop for DmabufBufferData {
+    fn drop(&mut self) {
+        if !self.map.is_null() && self.map_len > 0 {
+            unsafe { libc::munmap(self.map.cast(), self.map_len) };
+            self.map = ptr::null_mut();
+            self.map_len = 0;
+        }
+        if self.fd >= 0 {
+            unsafe { libc::close(self.fd) };
+            self.fd = -1;
+        }
+    }
+}
+
+struct DmabufPlane {
+    fd: OwnedFd,
+    offset: u32,
+    stride: u32,
+    modifier: u64,
+}
+
+#[derive(Default)]
+struct DmabufParamsState {
+    plane0: Option<DmabufPlane>,
+    used: bool,
+}
+
+enum RetainedPayload {
+    Shm(Arc<ShmBufferData>),
+    Dmabuf(Arc<DmabufBufferData>),
+}
+
 struct RetainedSwapBuffer {
     buffer: wl_buffer::WlBuffer,
-    shm: Arc<ShmBufferData>,
+    payload: RetainedPayload,
     cx: u32,
     cy: u32,
     eff_w: u32,
@@ -624,6 +776,7 @@ struct SwapSlot {
     initialized: bool,
     dirty: Option<DamageRect>,
     last_fmt_flags: u16,
+    bound_buffer: Option<wl_buffer::WlBuffer>,
 }
 
 impl SwapSlot {
@@ -635,10 +788,14 @@ impl SwapSlot {
             initialized: false,
             dirty: None,
             last_fmt_flags: 0,
+            bound_buffer: None,
         }
     }
 
     fn unmap(&mut self) {
+        if let Some(buf) = self.bound_buffer.take() {
+            buf.release();
+        }
         if !self.map.is_null() && self.size > 0 {
             unsafe { libc::munmap(self.map.cast(), self.size) };
             self.map = ptr::null_mut();
@@ -702,6 +859,7 @@ struct WindowState {
     swapchain_fallback: bool,
     host_supports_bgra: bool,
     host_supports_slot_damage: bool,
+    host_supports_ahb_zero_copy: bool,
     swap_slots: [SwapSlot; PRESENT_SWAPCHAIN_SLOTS as usize],
     next_slot: usize,
     release_buf: [u8; size_of::<PresentRelease>()],
@@ -767,6 +925,7 @@ impl WindowState {
             swapchain_fallback: false,
             host_supports_bgra: false,
             host_supports_slot_damage: false,
+            host_supports_ahb_zero_copy: false,
             swap_slots: [SwapSlot::empty(), SwapSlot::empty(), SwapSlot::empty()],
             next_slot: 0,
             release_buf: [0u8; size_of::<PresentRelease>()],
@@ -818,6 +977,7 @@ impl WindowState {
         self.swapchain_mode = false;
         self.host_supports_bgra = false;
         self.host_supports_slot_damage = false;
+        self.host_supports_ahb_zero_copy = false;
         self.meta_got = 0;
         self.release_got = 0;
         self.next_slot = 0;
@@ -898,6 +1058,60 @@ impl WindowState {
             );
         }
         PRESENT_FRAME_HAS_DAMAGE
+    }
+
+    fn present_dmabuf_zero_copy(
+        &mut self,
+        slot: usize,
+        buffer: wl_buffer::WlBuffer,
+        dmabuf: &DmabufBufferData,
+        eff_w: u32,
+        eff_h: u32,
+    ) -> bool {
+        if !self.host_supports_ahb_zero_copy || dmabuf.ahb_token == 0 {
+            buffer.release();
+            return false;
+        }
+        let tr_off = trailer_offset(self.meta.stride_bytes, self.meta.height);
+        let dst_ptr = self.swap_slots[slot].map;
+        let dst_len = self.swap_slots[slot].size;
+        if dst_ptr.is_null() || tr_off.saturating_add(size_of::<PresentGpuRef>()) > dst_len {
+            buffer.release();
+            return false;
+        }
+        let opaque_flag = if matches!(dmabuf.shm_fmt, ShmPixelFormat::Bgrx | ShmPixelFormat::Rgbx) {
+            PRESENT_FRAME_OPAQUE
+        } else {
+            0
+        };
+        let gpu_ref = PresentGpuRef {
+            magic: MAGIC_GPU,
+            flags: u32::from(opaque_flag),
+            ahb_token: dmabuf.ahb_token,
+            width: dmabuf.width.min(eff_w.max(1)),
+            height: dmabuf.height.min(eff_h.max(1)),
+            format: dmabuf.drm_format,
+            stride: (dmabuf.stride / 4) as u32,
+        };
+        unsafe {
+            ptr::copy_nonoverlapping(
+                as_bytes(&gpu_ref).as_ptr(),
+                dst_ptr.add(tr_off),
+                size_of::<PresentGpuRef>(),
+            );
+        }
+        if self.send_present_frame(slot, PRESENT_FRAME_GPU_RES | opaque_flag) {
+            if let Some(old) = self.swap_slots[slot].bound_buffer.replace(buffer) {
+                old.release();
+            }
+            // Mark slot uninitialized so any subsequent SHM frame does a full copy.
+            self.swap_slots[slot].initialized = false;
+            self.swap_slots[slot].dirty = None;
+            true
+        } else {
+            buffer.release();
+            false
+        }
     }
 
     fn release_retained_swap_buf(&mut self) {
@@ -1775,35 +1989,29 @@ impl CompState {
                 return;
             }
             if let Some(ret) = win.retained_swap_buf.take() {
-                let pool_guard = ret.shm.pool.lock().unwrap();
-                let src_off = ret
-                    .shm
-                    .offset
-                    .saturating_add((ret.cy as usize).saturating_mul(ret.shm.stride))
-                    .saturating_add((ret.cx as usize).saturating_mul(4));
-                let min_end = src_off
-                    .saturating_add(
-                        ret.shm
-                            .stride
-                            .saturating_mul(ret.eff_h.saturating_sub(1) as usize),
-                    )
-                    .saturating_add((ret.eff_w as usize) * 4);
-                if ret.eff_w > 0 && ret.eff_h > 0 && min_end <= pool_guard.len {
-                    let src_slice = unsafe {
-                        std::slice::from_raw_parts(
-                            pool_guard.map.add(src_off),
-                            pool_guard.len - src_off,
+                if let RetainedPayload::Shm(shm) = ret.payload {
+                    let pool_guard = shm.pool.lock().unwrap();
+                    let src_off = shm
+                        .offset
+                        .saturating_add((ret.cy as usize).saturating_mul(shm.stride))
+                        .saturating_add((ret.cx as usize).saturating_mul(4));
+                    let min_end = src_off
+                        .saturating_add(
+                            shm.stride
+                                .saturating_mul(ret.eff_h.saturating_sub(1) as usize),
                         )
-                    };
-                    win.stage_shm_frame(
-                        src_slice,
-                        ret.shm.stride,
-                        ret.eff_w,
-                        ret.eff_h,
-                        ret.shm.fmt,
-                    );
+                        .saturating_add((ret.eff_w as usize) * 4);
+                    if ret.eff_w > 0 && ret.eff_h > 0 && min_end <= pool_guard.len {
+                        let src_slice = unsafe {
+                            std::slice::from_raw_parts(
+                                pool_guard.map.add(src_off),
+                                pool_guard.len - src_off,
+                            )
+                        };
+                        win.stage_shm_frame(src_slice, shm.stride, ret.eff_w, ret.eff_h, shm.fmt);
+                    }
+                    drop(pool_guard);
                 }
-                drop(pool_guard);
                 ret.buffer.release();
             }
             eprintln!(
@@ -1883,84 +2091,102 @@ impl CompState {
                         let slot = rel.slot as usize;
                         if slot < win.swap_slots.len() {
                             win.swap_slots[slot].in_flight = false;
+                            if let Some(old_buf) = win.swap_slots[slot].bound_buffer.take() {
+                                old_buf.release();
+                            }
                             if let Some(ret) = win.retained_swap_buf.take() {
-                                let pool_guard = ret.shm.pool.lock().unwrap();
-                                let src_off = ret
-                                    .shm
-                                    .offset
-                                    .saturating_add(
-                                        (ret.cy as usize).saturating_mul(ret.shm.stride),
-                                    )
-                                    .saturating_add((ret.cx as usize).saturating_mul(4));
-                                let min_end = src_off
-                                    .saturating_add(
-                                        ret.shm
-                                            .stride
-                                            .saturating_mul(ret.eff_h.saturating_sub(1) as usize),
-                                    )
-                                    .saturating_add((ret.eff_w as usize) * 4);
-                                let copy_w = ret.eff_w.min(win.meta.width);
-                                let copy_h = ret.eff_h.min(win.meta.height);
-                                let dst_stride = win.meta.stride_bytes as usize;
-                                let dst_len = win.swap_slots[slot].size;
-                                let dst_ptr = win.swap_slots[slot].map;
-                                if ret.eff_w > 0
-                                    && ret.eff_h > 0
-                                    && min_end <= pool_guard.len
-                                    && !dst_ptr.is_null()
-                                    && dst_stride * (copy_h as usize) <= dst_len
-                                {
-                                    let src_slice = unsafe {
-                                        std::slice::from_raw_parts(
-                                            pool_guard.map.add(src_off),
-                                            pool_guard.len - src_off,
-                                        )
-                                    };
-                                    let dst_slice =
-                                        unsafe { std::slice::from_raw_parts_mut(dst_ptr, dst_len) };
-                                    let fmt_flags = copy_shm_rect(
-                                        src_slice,
-                                        ret.shm.stride,
-                                        dst_slice,
-                                        dst_stride,
-                                        0,
-                                        0,
-                                        0,
-                                        0,
-                                        ret.shm.fmt,
-                                        win.host_supports_bgra,
-                                    );
-                                    let (copy_rect, frame_dmg) = plan_slot_update(
-                                        win.swap_slots[slot].initialized,
-                                        win.swap_slots[slot].last_fmt_flags,
-                                        win.swap_slots[slot].dirty,
-                                        fmt_flags,
-                                        copy_w,
-                                        copy_h,
-                                        win.unpresented_damage,
-                                    );
-                                    let frame_flags = copy_shm_rect(
-                                        src_slice,
-                                        ret.shm.stride,
-                                        dst_slice,
-                                        dst_stride,
-                                        copy_rect.x0 as usize,
-                                        copy_rect.y0 as usize,
-                                        copy_rect.width() as usize,
-                                        copy_rect.height() as usize,
-                                        ret.shm.fmt,
-                                        win.host_supports_bgra,
-                                    );
-                                    win.swap_slots[slot].initialized = true;
-                                    win.swap_slots[slot].dirty = None;
-                                    win.swap_slots[slot].last_fmt_flags = frame_flags;
-                                    win.unpresented_damage = None;
-                                    let dmg_flag = win.write_slot_damage_trailer(slot, frame_dmg);
-                                    let _ = win.send_present_frame(slot, frame_flags | dmg_flag);
+                                match ret.payload {
+                                    RetainedPayload::Dmabuf(dmabuf) => {
+                                        if dmabuf.ahb_token != 0 && win.host_supports_ahb_zero_copy
+                                        {
+                                            win.present_dmabuf_zero_copy(
+                                                slot, ret.buffer, &dmabuf, ret.eff_w, ret.eff_h,
+                                            );
+                                        } else {
+                                            ret.buffer.release();
+                                        }
+                                        win.fire_active_callbacks(now_ms);
+                                    }
+                                    RetainedPayload::Shm(shm) => {
+                                        let pool_guard = shm.pool.lock().unwrap();
+                                        let src_off = shm
+                                            .offset
+                                            .saturating_add(
+                                                (ret.cy as usize).saturating_mul(shm.stride),
+                                            )
+                                            .saturating_add((ret.cx as usize).saturating_mul(4));
+                                        let min_end = src_off
+                                            .saturating_add(shm.stride.saturating_mul(
+                                                ret.eff_h.saturating_sub(1) as usize,
+                                            ))
+                                            .saturating_add((ret.eff_w as usize) * 4);
+                                        let copy_w = ret.eff_w.min(win.meta.width);
+                                        let copy_h = ret.eff_h.min(win.meta.height);
+                                        let dst_stride = win.meta.stride_bytes as usize;
+                                        let dst_len = win.swap_slots[slot].size;
+                                        let dst_ptr = win.swap_slots[slot].map;
+                                        if ret.eff_w > 0
+                                            && ret.eff_h > 0
+                                            && min_end <= pool_guard.len
+                                            && !dst_ptr.is_null()
+                                            && dst_stride * (copy_h as usize) <= dst_len
+                                        {
+                                            let src_slice = unsafe {
+                                                std::slice::from_raw_parts(
+                                                    pool_guard.map.add(src_off),
+                                                    pool_guard.len - src_off,
+                                                )
+                                            };
+                                            let dst_slice = unsafe {
+                                                std::slice::from_raw_parts_mut(dst_ptr, dst_len)
+                                            };
+                                            let fmt_flags = copy_shm_rect(
+                                                src_slice,
+                                                shm.stride,
+                                                dst_slice,
+                                                dst_stride,
+                                                0,
+                                                0,
+                                                0,
+                                                0,
+                                                shm.fmt,
+                                                win.host_supports_bgra,
+                                            );
+                                            let (copy_rect, frame_dmg) = plan_slot_update(
+                                                win.swap_slots[slot].initialized,
+                                                win.swap_slots[slot].last_fmt_flags,
+                                                win.swap_slots[slot].dirty,
+                                                fmt_flags,
+                                                copy_w,
+                                                copy_h,
+                                                win.unpresented_damage,
+                                            );
+                                            let frame_flags = copy_shm_rect(
+                                                src_slice,
+                                                shm.stride,
+                                                dst_slice,
+                                                dst_stride,
+                                                copy_rect.x0 as usize,
+                                                copy_rect.y0 as usize,
+                                                copy_rect.width() as usize,
+                                                copy_rect.height() as usize,
+                                                shm.fmt,
+                                                win.host_supports_bgra,
+                                            );
+                                            win.swap_slots[slot].initialized = true;
+                                            win.swap_slots[slot].dirty = None;
+                                            win.swap_slots[slot].last_fmt_flags = frame_flags;
+                                            win.unpresented_damage = None;
+                                            let dmg_flag =
+                                                win.write_slot_damage_trailer(slot, frame_dmg);
+                                            let _ = win
+                                                .send_present_frame(slot, frame_flags | dmg_flag);
+                                        }
+                                        drop(pool_guard);
+                                        ret.buffer.release();
+                                        win.fire_active_callbacks(now_ms);
+                                    }
                                 }
-                                drop(pool_guard);
-                                ret.buffer.release();
-                                win.fire_active_callbacks(now_ms);
                             } else {
                                 win.flush_staged_frame();
                             }
@@ -2066,6 +2292,7 @@ impl CompState {
                                                     initialized: false,
                                                     dirty: None,
                                                     last_fmt_flags: 0,
+                                                    bound_buffer: None,
                                                 };
                                             }
                                         }
@@ -2082,9 +2309,51 @@ impl CompState {
                                                 (meta.format & PRESENT_FMT_BGRA_PASSTHROUGH) != 0;
                                             win.host_supports_slot_damage =
                                                 (meta.format & PRESENT_FMT_SLOT_DAMAGE) != 0;
+                                            win.host_supports_ahb_zero_copy =
+                                                (meta.format & PRESENT_FMT_AHB_ZERO_COPY) != 0;
                                             win.present_ready = true;
                                             win.next_slot = 0;
                                             win.release_got = 0;
+                                            if win.host_supports_ahb_zero_copy {
+                                                if let Some(ret) = win.retained_swap_buf.take() {
+                                                    match ret.payload {
+                                                        RetainedPayload::Dmabuf(dmabuf) => {
+                                                            if let Some(slot) =
+                                                                win.acquire_free_swap_slot()
+                                                            {
+                                                                win.present_dmabuf_zero_copy(
+                                                                    slot, ret.buffer, &dmabuf,
+                                                                    ret.eff_w, ret.eff_h,
+                                                                );
+                                                            } else {
+                                                                win.retained_swap_buf =
+                                                                    Some(RetainedSwapBuffer {
+                                                                        buffer: ret.buffer,
+                                                                        payload:
+                                                                            RetainedPayload::Dmabuf(
+                                                                                dmabuf,
+                                                                            ),
+                                                                        cx: ret.cx,
+                                                                        cy: ret.cy,
+                                                                        eff_w: ret.eff_w,
+                                                                        eff_h: ret.eff_h,
+                                                                    });
+                                                            }
+                                                        }
+                                                        other => {
+                                                            win.retained_swap_buf =
+                                                                Some(RetainedSwapBuffer {
+                                                                    buffer: ret.buffer,
+                                                                    payload: other,
+                                                                    cx: ret.cx,
+                                                                    cy: ret.cy,
+                                                                    eff_w: ret.eff_w,
+                                                                    eff_h: ret.eff_h,
+                                                                });
+                                                        }
+                                                    }
+                                                }
+                                            }
                                             win.flush_staged_frame();
                                             win.fire_active_callbacks(now_ms);
                                         }
@@ -3021,16 +3290,23 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                     return;
                 };
 
-                let Some(shm_data) = buffer.data::<Arc<ShmBufferData>>().cloned() else {
+                let dmabuf_opt = buffer.data::<Arc<DmabufBufferData>>().cloned();
+                let shm_opt = if dmabuf_opt.is_none() {
+                    buffer.data::<Arc<ShmBufferData>>().cloned()
+                } else {
+                    None
+                };
+                let Some((w, h)) = dmabuf_opt
+                    .as_ref()
+                    .map(|d| (d.width, d.height))
+                    .or_else(|| shm_opt.as_ref().map(|s| (s.width, s.height)))
+                else {
                     buffer.release();
                     if let Some(win) = state.windows.get_mut(&win_id) {
                         win.fire_active_callbacks(now_ms);
                     }
                     return;
                 };
-
-                let w = shm_data.width;
-                let h = shm_data.height;
                 let (cx, cy, eff_w, eff_h) = {
                     let Some(win) = state.windows.get_mut(&win_id) else {
                         buffer.release();
@@ -3086,7 +3362,157 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                 let mut should_set_focus = false;
                 let mut resize_req: Option<(u64, u32, u32)> = None;
                 let mut need_composite = false;
-                if let Some(win) = state.windows.get_mut(&win_id) {
+                if let Some(dmabuf) = dmabuf_opt {
+                    if let Some(win) = state.windows.get_mut(&win_id) {
+                        let need_resize = win.created
+                            && (win.present_ready || win.present_fd >= 0)
+                            && (eff_w != win.width
+                                || eff_h != win.height
+                                || (win.present_ready
+                                    && (eff_w != win.meta.width || eff_h != win.meta.height)));
+                        if dmabuf.ahb_token != 0 {
+                            if need_resize {
+                                win.release_retained_swap_buf();
+                                win.width = eff_w;
+                                win.height = eff_h;
+                                win.resize_retries = 0;
+                                let token = win.token;
+                                win.close_present();
+                                win.retained_swap_buf = Some(RetainedSwapBuffer {
+                                    buffer,
+                                    payload: RetainedPayload::Dmabuf(dmabuf),
+                                    cx,
+                                    cy,
+                                    eff_w,
+                                    eff_h,
+                                });
+                                resize_req = Some((token, eff_w, eff_h));
+                            } else if win.present_ready
+                                && win.swapchain_mode
+                                && win.host_supports_ahb_zero_copy
+                            {
+                                if let Some(slot) = win.acquire_free_swap_slot() {
+                                    win.release_retained_swap_buf();
+                                    win.present_dmabuf_zero_copy(
+                                        slot, buffer, &dmabuf, eff_w, eff_h,
+                                    );
+                                    win.fire_active_callbacks(now_ms);
+                                } else {
+                                    let retained = RetainedSwapBuffer {
+                                        buffer,
+                                        payload: RetainedPayload::Dmabuf(dmabuf),
+                                        cx,
+                                        cy,
+                                        eff_w,
+                                        eff_h,
+                                    };
+                                    if let Some(old) = win.retained_swap_buf.replace(retained) {
+                                        old.buffer.release();
+                                    }
+                                    win.width = eff_w;
+                                    win.height = eff_h;
+                                    if state.focused_win.is_none() {
+                                        state.set_focus(Some(win_id));
+                                    }
+                                    return;
+                                }
+                            } else if !win.present_ready && win.present_fd >= 0 {
+                                let retained = RetainedSwapBuffer {
+                                    buffer,
+                                    payload: RetainedPayload::Dmabuf(dmabuf),
+                                    cx,
+                                    cy,
+                                    eff_w,
+                                    eff_h,
+                                };
+                                if let Some(old) = win.retained_swap_buf.replace(retained) {
+                                    old.buffer.release();
+                                }
+                            } else {
+                                buffer.release();
+                                win.fire_active_callbacks(now_ms);
+                            }
+                            win.width = eff_w;
+                            win.height = eff_h;
+                            should_set_focus = true;
+                        } else if !dmabuf.map.is_null() {
+                            let src_off = dmabuf
+                                .offset
+                                .saturating_add((cy as usize).saturating_mul(dmabuf.stride))
+                                .saturating_add((cx as usize).saturating_mul(4));
+                            let min_end = src_off
+                                .saturating_add(dmabuf.stride.saturating_mul(eff_h as usize - 1))
+                                .saturating_add((eff_w as usize) * 4);
+                            if min_end <= dmabuf.map_len {
+                                let src_slice = unsafe {
+                                    std::slice::from_raw_parts(
+                                        dmabuf.map.add(src_off),
+                                        dmabuf.map_len - src_off,
+                                    )
+                                };
+                                let commit_damage = win.compute_commit_damage(cx, cy, eff_w, eff_h);
+                                if win.present_ready && win.swapchain_mode {
+                                    win.record_damage(commit_damage);
+                                    if let Some(slot) = win.acquire_free_swap_slot() {
+                                        win.release_retained_swap_buf();
+                                        let copy_w = eff_w.min(win.meta.width);
+                                        let copy_h = eff_h.min(win.meta.height);
+                                        let dst_stride = win.meta.stride_bytes as usize;
+                                        let dst_len = win.swap_slots[slot].size;
+                                        let dst_ptr = win.swap_slots[slot].map;
+                                        if !dst_ptr.is_null()
+                                            && dst_stride * (copy_h as usize) <= dst_len
+                                        {
+                                            let dst_slice = unsafe {
+                                                std::slice::from_raw_parts_mut(dst_ptr, dst_len)
+                                            };
+                                            let frame_flags = copy_shm_rect(
+                                                src_slice,
+                                                dmabuf.stride,
+                                                dst_slice,
+                                                dst_stride,
+                                                0,
+                                                0,
+                                                copy_w as usize,
+                                                copy_h as usize,
+                                                dmabuf.shm_fmt,
+                                                win.host_supports_bgra,
+                                            );
+                                            win.swap_slots[slot].initialized = true;
+                                            win.swap_slots[slot].dirty = None;
+                                            win.swap_slots[slot].last_fmt_flags = frame_flags;
+                                            win.unpresented_damage = None;
+                                            let dmg_flag = win.write_slot_damage_trailer(
+                                                slot,
+                                                DamageRect::full(copy_w, copy_h),
+                                            );
+                                            let _ = win
+                                                .send_present_frame(slot, frame_flags | dmg_flag);
+                                        }
+                                    }
+                                } else {
+                                    win.stage_shm_frame(
+                                        src_slice,
+                                        dmabuf.stride,
+                                        eff_w,
+                                        eff_h,
+                                        dmabuf.shm_fmt,
+                                    );
+                                }
+                            }
+                            buffer.release();
+                            win.fire_active_callbacks(now_ms);
+                            win.width = eff_w;
+                            win.height = eff_h;
+                            should_set_focus = true;
+                        } else {
+                            buffer.release();
+                            win.fire_active_callbacks(now_ms);
+                        }
+                    }
+                } else if let (Some(shm_data), Some(win)) =
+                    (shm_opt, state.windows.get_mut(&win_id))
+                {
                     let commit_damage = win.compute_commit_damage(cx, cy, eff_w, eff_h);
                     let has_subsurfaces = !win.subsurfaces.is_empty();
                     let pool_guard = shm_data.pool.lock().unwrap();
@@ -3270,7 +3696,7 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                                 drop(pool_guard);
                                 let retained = RetainedSwapBuffer {
                                     buffer,
-                                    shm: shm_data,
+                                    payload: RetainedPayload::Shm(shm_data),
                                     cx,
                                     cy,
                                     eff_w,
@@ -3457,6 +3883,213 @@ impl Dispatch<wl_buffer::WlBuffer, Arc<ShmBufferData>> for CompState {
         _resource: &wl_buffer::WlBuffer,
         _request: wl_buffer::Request,
         _data: &Arc<ShmBufferData>,
+        _dh: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+    }
+}
+
+// ---- zwp_linux_dmabuf_v1 / zwp_linux_buffer_params_v1 ----
+impl GlobalDispatch<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, ()> for CompState {
+    fn bind(
+        _state: &mut Self,
+        _dh: &DisplayHandle,
+        _client: &Client,
+        resource: New<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1>,
+        _global_data: &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        let dmabuf = data_init.init(resource, ());
+        let fmts = [
+            DRM_FORMAT_ABGR8888,
+            DRM_FORMAT_XBGR8888,
+            DRM_FORMAT_ARGB8888,
+            DRM_FORMAT_XRGB8888,
+        ];
+        let mods = [
+            DRM_FORMAT_MOD_LINEAR,
+            DRM_FORMAT_MOD_INVALID,
+            CARACAL_DMABUF_MOD_VENDOR,
+        ];
+        for fmt in fmts {
+            dmabuf.format(fmt);
+            if dmabuf.version() >= 3 {
+                for m in mods {
+                    dmabuf.modifier(fmt, (m >> 32) as u32, m as u32);
+                }
+            }
+        }
+    }
+}
+
+impl Dispatch<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, ()> for CompState {
+    fn request(
+        _state: &mut Self,
+        _client: &Client,
+        _resource: &zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+        request: zwp_linux_dmabuf_v1::Request,
+        _data: &(),
+        _dh: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        if let zwp_linux_dmabuf_v1::Request::CreateParams { params_id } = request {
+            data_init.init(
+                params_id,
+                Arc::new(Mutex::new(DmabufParamsState::default())),
+            );
+        }
+    }
+}
+
+impl Dispatch<zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, Arc<Mutex<DmabufParamsState>>>
+    for CompState
+{
+    fn request(
+        _state: &mut Self,
+        client: &Client,
+        params: &zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1,
+        request: zwp_linux_buffer_params_v1::Request,
+        params_arc: &Arc<Mutex<DmabufParamsState>>,
+        dh: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            zwp_linux_buffer_params_v1::Request::Add {
+                fd,
+                plane_idx,
+                offset,
+                stride,
+                modifier_hi,
+                modifier_lo,
+            } => {
+                let mut guard = params_arc.lock().unwrap();
+                if guard.used {
+                    params.post_error(
+                        zwp_linux_buffer_params_v1::Error::AlreadyUsed,
+                        "dmabuf params already used",
+                    );
+                    return;
+                }
+                if plane_idx == 0 {
+                    let modifier = ((modifier_hi as u64) << 32) | (modifier_lo as u64);
+                    guard.plane0 = Some(DmabufPlane {
+                        fd,
+                        offset,
+                        stride,
+                        modifier,
+                    });
+                } else {
+                    drop(fd);
+                }
+            }
+            zwp_linux_buffer_params_v1::Request::Create {
+                width,
+                height,
+                format,
+                ..
+            } => {
+                let plane = {
+                    let mut guard = params_arc.lock().unwrap();
+                    if guard.used {
+                        params.post_error(
+                            zwp_linux_buffer_params_v1::Error::AlreadyUsed,
+                            "dmabuf params already used",
+                        );
+                        return;
+                    }
+                    guard.used = true;
+                    guard.plane0.take()
+                };
+                let (Some(plane), Some(shm_fmt)) = (plane, drm_format_to_shm(format)) else {
+                    params.failed();
+                    return;
+                };
+                if width <= 0 || height <= 0 || plane.stride < (width as u32) * 4 {
+                    params.failed();
+                    return;
+                }
+                let Ok(buf_data) = DmabufBufferData::from_plane(
+                    plane,
+                    width as u32,
+                    height as u32,
+                    format,
+                    shm_fmt,
+                ) else {
+                    params.failed();
+                    return;
+                };
+                let Ok(buf) = client
+                    .create_resource::<wl_buffer::WlBuffer, Arc<DmabufBufferData>, CompState>(
+                        dh,
+                        1,
+                        Arc::new(buf_data),
+                    )
+                else {
+                    params.failed();
+                    return;
+                };
+                params.created(&buf);
+            }
+            zwp_linux_buffer_params_v1::Request::CreateImmed {
+                buffer_id,
+                width,
+                height,
+                format,
+                ..
+            } => {
+                let plane = {
+                    let mut guard = params_arc.lock().unwrap();
+                    if guard.used {
+                        params.post_error(
+                            zwp_linux_buffer_params_v1::Error::AlreadyUsed,
+                            "dmabuf params already used",
+                        );
+                        return;
+                    }
+                    guard.used = true;
+                    guard.plane0.take()
+                };
+                let (Some(plane), Some(shm_fmt)) = (plane, drm_format_to_shm(format)) else {
+                    params.post_error(
+                        zwp_linux_buffer_params_v1::Error::InvalidFormat,
+                        "unsupported dmabuf format",
+                    );
+                    return;
+                };
+                if width <= 0 || height <= 0 || plane.stride < (width as u32) * 4 {
+                    params.post_error(
+                        zwp_linux_buffer_params_v1::Error::InvalidDimensions,
+                        "invalid dmabuf geometry",
+                    );
+                    return;
+                }
+                let Ok(buf_data) = DmabufBufferData::from_plane(
+                    plane,
+                    width as u32,
+                    height as u32,
+                    format,
+                    shm_fmt,
+                ) else {
+                    params.post_error(
+                        zwp_linux_buffer_params_v1::Error::InvalidWlBuffer,
+                        "failed to import dmabuf",
+                    );
+                    return;
+                };
+                data_init.init(buffer_id, Arc::new(buf_data));
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_buffer::WlBuffer, Arc<DmabufBufferData>> for CompState {
+    fn request(
+        _state: &mut Self,
+        _client: &Client,
+        _resource: &wl_buffer::WlBuffer,
+        _request: wl_buffer::Request,
+        _data: &Arc<DmabufBufferData>,
         _dh: &DisplayHandle,
         _data_init: &mut DataInit<'_, Self>,
     ) {
@@ -3880,6 +4513,7 @@ fn main() {
     dh.create_global::<CompState, wl_compositor::WlCompositor, ()>(4, ());
     dh.create_global::<CompState, wl_subcompositor::WlSubcompositor, ()>(1, ());
     dh.create_global::<CompState, wl_shm::WlShm, ()>(1, ());
+    dh.create_global::<CompState, zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, ()>(3, ());
     dh.create_global::<CompState, xdg_wm_base::XdgWmBase, ()>(3, ());
     dh.create_global::<CompState, wl_seat::WlSeat, ()>(5, ());
     dh.create_global::<CompState, wl_output::WlOutput, ()>(4, ());
@@ -4544,5 +5178,35 @@ mod tests {
             unpresented = None;
             assert_eq!(slots[slot], reference);
         }
+    }
+
+    #[test]
+    fn dmabuf_token_and_format_helpers() {
+        assert_eq!(
+            extract_caracal_ahb_token(CARACAL_DMABUF_MOD_VENDOR | 0x42),
+            Some(0x42)
+        );
+        assert_eq!(extract_caracal_ahb_token(CARACAL_DMABUF_MOD_VENDOR), None);
+        assert_eq!(extract_caracal_ahb_token(DRM_FORMAT_MOD_LINEAR), None);
+        assert_eq!(extract_caracal_ahb_token(DRM_FORMAT_MOD_INVALID), None);
+        assert_eq!(extract_caracal_ahb_token(0x0100_0000_0000_0042), None);
+
+        assert_eq!(
+            drm_format_to_shm(DRM_FORMAT_ARGB8888),
+            Some(ShmPixelFormat::Bgra)
+        );
+        assert_eq!(
+            drm_format_to_shm(DRM_FORMAT_XRGB8888),
+            Some(ShmPixelFormat::Bgrx)
+        );
+        assert_eq!(
+            drm_format_to_shm(DRM_FORMAT_ABGR8888),
+            Some(ShmPixelFormat::Rgba)
+        );
+        assert_eq!(
+            drm_format_to_shm(DRM_FORMAT_XBGR8888),
+            Some(ShmPixelFormat::Rgbx)
+        );
+        assert_eq!(drm_format_to_shm(0xDEAD_BEEF), None);
     }
 }
