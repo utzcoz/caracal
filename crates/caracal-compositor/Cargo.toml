@@ -13,6 +13,10 @@ name = "caracal-audio-fwd"
 path = "src/bin/caracal-audio-fwd.rs"
 
 [[bin]]
+name = "caracal-xdg-portal"
+path = "src/bin/caracal-xdg-portal.rs"
+
+[[bin]]
 name = "test_wl_client"
 path = "src/bin/test_wl_client.rs"
 

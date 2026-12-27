@@ -46,6 +46,7 @@ GUEST_BINS=(
   test_v4l2_bridge
   caracal-compositor
   caracal-audio-fwd
+  caracal-xdg-portal
   test_wl_client
   caracal-gpu-probe
 )
@@ -112,7 +113,7 @@ for artifact in libcaracal_shim.so "${GUEST_BINS[@]}"; do
 done
 
 if command -v aarch64-linux-gnu-readelf >/dev/null 2>&1; then
-  for b in caracal-compositor test_wl_client caracal-audio-fwd; do
+  for b in caracal-compositor test_wl_client caracal-audio-fwd caracal-xdg-portal; do
     if aarch64-linux-gnu-readelf -d "${REL_DIR}/${b}" | grep -qE 'libwayland|libpixman|libffi'; then
       echo "error: ${b} unexpectedly links C Wayland/pixman/ffi library!" >&2
       exit 1
