@@ -32,7 +32,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use xwayland::XwaylandManager;
+use xwayland::{XwaylandManager, XwmEvent};
 
 use wayland_protocols::wp::text_input::zv3::server::zwp_text_input_manager_v3;
 use wayland_protocols::xdg::shell::server::{
@@ -1733,7 +1733,16 @@ impl CompState {
             CTRL_WINDOW_RESIZE => {
                 if let Some(r) = from_bytes_copy::<CtrlWindowResize>(payload) {
                     if let Some(win_id) = self.find_win_id_by_token(r.window_token) {
-                        self.send_toplevel_configure(win_id, r.width as i32, r.height as i32);
+                        let xw_surface_id = self
+                            .windows
+                            .get(&win_id)
+                            .filter(|w| w.is_xwayland_surface && w.xdg_toplevel.is_none())
+                            .map(|w| w.surface.id().protocol_id());
+                        if let Some(sid) = xw_surface_id {
+                            self.xwayland.configure_window_size(sid, r.width, r.height);
+                        } else {
+                            self.send_toplevel_configure(win_id, r.width as i32, r.height as i32);
+                        }
                     }
                 }
             }
@@ -2466,7 +2475,18 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                 };
                 if need_create {
                     if is_rootless_xw_create {
-                        if let Some(win) = state.windows.get(&win_id) {
+                        let proto_id = state
+                            .windows
+                            .get(&win_id)
+                            .map(|w| w.surface.id().protocol_id());
+                        let cached_title = proto_id
+                            .and_then(|sid| state.xwayland.title_for_surface(sid))
+                            .map(str::to_string);
+                        if let Some(win) = state.windows.get_mut(&win_id) {
+                            if win.title.is_empty() {
+                                win.title =
+                                    cached_title.unwrap_or_else(|| "X11 Window".to_string());
+                            }
                             let cid = win.client_id.clone();
                             let surf = win.surface.clone();
                             for out in &state.outputs {
@@ -3377,6 +3397,24 @@ fn main() {
             None
         };
 
+        let idx_x11_wm = if state.xwayland.wm_fd() >= 0 {
+            let idx = pfds.len();
+            let evs = libc::POLLIN
+                | if state.xwayland.has_wm_pending_write() {
+                    libc::POLLOUT
+                } else {
+                    0
+                };
+            pfds.push(libc::pollfd {
+                fd: state.xwayland.wm_fd(),
+                events: evs,
+                revents: 0,
+            });
+            Some(idx)
+        } else {
+            None
+        };
+
         for &cfd in state.xwayland.ime_clients() {
             let idx = pfds.len();
             pfds.push(libc::pollfd {
@@ -3437,6 +3475,40 @@ fn main() {
         if let Some(i) = idx_x11_ime_listen {
             if (pfds[i].revents & libc::POLLIN) != 0 {
                 state.xwayland.accept_ime_clients();
+            }
+        }
+
+        if let Some(i) = idx_x11_wm {
+            if pfds[i].revents != 0 {
+                for ev in state.xwayland.poll_wm() {
+                    let (surface_id, new_title) = match ev {
+                        XwmEvent::SurfaceLinked { surface_id, .. } => {
+                            let t = state
+                                .xwayland
+                                .title_for_surface(surface_id)
+                                .map(str::to_string);
+                            (surface_id, t)
+                        }
+                        XwmEvent::TitleChanged { surface_id, title } => (surface_id, Some(title)),
+                    };
+                    if let Some(title) = new_title {
+                        let matched = state.windows.iter().find_map(|(&wid, w)| {
+                            (w.is_xwayland_surface && w.surface.id().protocol_id() == surface_id)
+                                .then_some(wid)
+                        });
+                        if let Some(win_id) = matched {
+                            let send_title = if let Some(w) = state.windows.get_mut(&win_id) {
+                                w.title = title;
+                                w.created
+                            } else {
+                                false
+                            };
+                            if send_title {
+                                state.send_window_title(win_id);
+                            }
+                        }
+                    }
+                }
             }
         }
 
