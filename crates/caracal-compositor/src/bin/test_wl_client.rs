@@ -400,6 +400,7 @@ struct ClientState {
 
     zc: Option<ZcContext>,
     want_zero_copy: bool,
+    pending_zc_retry: bool,
 
     width: i32,
     height: i32,
@@ -439,6 +440,7 @@ impl ClientState {
             }
         }
         let Some(slot_idx) = zc.slots.iter().position(|s| !s.in_use) else {
+            self.pending_zc_retry = true;
             return true;
         };
         let w = self.width;
@@ -753,7 +755,7 @@ impl Dispatch<wl_buffer::WlBuffer, ZcBufTag> for ClientState {
         event: wl_buffer::Event,
         tag: &ZcBufTag,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
         if let wl_buffer::Event::Release = event {
             if let Some(zc) = state.zc.as_mut() {
@@ -762,6 +764,11 @@ impl Dispatch<wl_buffer::WlBuffer, ZcBufTag> for ClientState {
                 }
             }
             buffer.destroy();
+            if state.pending_zc_retry && !state.waiting_frame && state.frame_num < state.max_frames
+            {
+                state.pending_zc_retry = false;
+                state.submit_frame(qh);
+            }
         }
     }
 }
@@ -1030,6 +1037,7 @@ fn main() {
         frame_cb: None,
         zc: None,
         want_zero_copy,
+        pending_zc_retry: false,
         width,
         height,
         pending_w: width,
