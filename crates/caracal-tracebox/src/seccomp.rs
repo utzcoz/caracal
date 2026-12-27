@@ -251,6 +251,12 @@ fn build_seccomp_filter_inner(
         emit(&mut f, BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW);
     }
 
+    // On Android, trace fchmod so setattr on /dev/pts/* can be emulated as success
+    // without hitting untrusted_app_all_devpts SELinux denials during PTY setup.
+    if android_restrictions {
+        trace_sys(&mut f, libc::SYS_fchmod as u32);
+    }
+
     // On Android, reject VFAT/MSDOS ioctl probes (used by Wine) with ENOTTY so they
     // do not hit SELinux ioctl xperm denials on ext4 app_data_file directories.
     if android_restrictions {
@@ -555,6 +561,14 @@ mod tests {
         );
         assert_eq!(
             eval_bpf(&android_nl, libc::SYS_socket as u32, inet_args),
+            SECCOMP_RET_ALLOW
+        );
+        assert_eq!(
+            eval_bpf(&android_nl, libc::SYS_fchmod as u32, [0; 6]),
+            SECCOMP_RET_TRACE
+        );
+        assert_eq!(
+            eval_bpf(&base, libc::SYS_fchmod as u32, [0; 6]),
             SECCOMP_RET_ALLOW
         );
         let enotty_ret = SECCOMP_RET_ERRNO | (libc::ENOTTY as u32);

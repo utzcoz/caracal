@@ -386,6 +386,29 @@ fn resolve_android_pseudo_norm_path(
     None
 }
 
+fn is_android_devpts_norm_path(norm: &[u8]) -> bool {
+    norm == b"/dev/pts" || norm.starts_with(b"/dev/pts/")
+}
+
+fn is_android_devpts_fd(pid: libc::pid_t, fd: libc::c_int) -> bool {
+    fd >= 0
+        && readlink_raw(&format!("/proc/{pid}/fd/{fd}"))
+            .is_some_and(|p| is_android_devpts_norm_path(&p))
+}
+
+fn is_android_devpts_target(
+    pid: libc::pid_t,
+    dirfd: libc::c_int,
+    guest_path: &[u8],
+    allow_empty_dirfd: bool,
+) -> bool {
+    if guest_path.is_empty() {
+        return allow_empty_dirfd && is_android_devpts_fd(pid, dirfd);
+    }
+    resolve_android_pseudo_norm_path(pid, dirfd, guest_path)
+        .is_some_and(|norm| is_android_devpts_norm_path(&norm))
+}
+
 fn is_android_selinux_blocked_stat_path(
     pid: libc::pid_t,
     dirfd: libc::c_int,
@@ -1585,6 +1608,14 @@ fn handle_seccomp_stop_inner(
         return;
     }
 
+    if cfg!(target_os = "android") && nr == libc::SYS_fchmod {
+        let fd = regs_get_arg(&cr, 0) as libc::c_int;
+        if is_android_devpts_fd(ps.pid, fd) {
+            handle_emulate_ret(ps, &mut cr, 0);
+        }
+        return;
+    }
+
     if cfg.cred.enabled {
         match nr {
             libc::SYS_getuid | libc::SYS_geteuid => {
@@ -1951,6 +1982,21 @@ fn handle_seccomp_stop_inner(
             return;
         };
         if cfg!(target_os = "android")
+            && matches!(
+                nr,
+                libc::SYS_fchmodat | SYS_FCHMODAT2 | libc::SYS_fchownat | libc::SYS_utimensat
+            )
+            && is_android_devpts_target(
+                ps.pid,
+                dirfd,
+                &guest_path,
+                allow_empty_path || (nr == libc::SYS_utimensat && orig_ptr == 0),
+            )
+        {
+            handle_emulate_ret(ps, &mut cr, 0);
+            return;
+        }
+        if cfg!(target_os = "android")
             && matches!(nr, libc::SYS_openat | SYS_OPENAT2)
             && is_android_selinux_blocked_open(ps.pid, dirfd, &guest_path)
         {
@@ -2236,6 +2282,20 @@ fn handle_seccomp_stop_inner(
         libc::SYS_unlink | libc::SYS_lchown => (true, false, true),
         _ => (false, true, false),
     };
+    #[cfg(target_arch = "x86_64")]
+    if cfg!(target_os = "android")
+        && matches!(nr, libc::SYS_chmod | libc::SYS_chown | libc::SYS_lchown)
+    {
+        let orig_ptr = regs_get_arg(&cr, 0);
+        if orig_ptr != 0 {
+            if let Ok(gp) = mem_read_cstr(ps.pid, orig_ptr, PATH_MAX) {
+                if is_android_devpts_target(ps.pid, libc::AT_FDCWD, &gp, false) {
+                    handle_emulate_ret(ps, &mut cr, 0);
+                    return;
+                }
+            }
+        }
+    }
     #[cfg(target_arch = "x86_64")]
     if cfg!(target_os = "android")
         && matches!(nr, libc::SYS_stat | libc::SYS_lstat | libc::SYS_access)
@@ -4051,6 +4111,16 @@ mod tests {
         assert_eq!(parse_proc_fd_num(b"/proc/self/fd/abc"), None);
         assert_eq!(parse_proc_fd_num(b"/proc/abc/fd/3"), None);
         assert_eq!(parse_proc_fd_num(b"/dev/null"), None);
+    }
+
+    #[test]
+    fn android_devpts_norm_path_matching() {
+        assert!(is_android_devpts_norm_path(b"/dev/pts"));
+        assert!(is_android_devpts_norm_path(b"/dev/pts/0"));
+        assert!(is_android_devpts_norm_path(b"/dev/pts/12"));
+        assert!(!is_android_devpts_norm_path(b"/dev/ptmx"));
+        assert!(!is_android_devpts_norm_path(b"/dev/pts2"));
+        assert!(!is_android_devpts_norm_path(b"/dev/null"));
     }
 
     #[test]
