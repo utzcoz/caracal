@@ -97,6 +97,7 @@ struct ZcContext {
     ctx_id: u64,
     width: i32,
     height: i32,
+    generation: u64,
     slots: Vec<ZcSlot>,
 }
 
@@ -124,6 +125,7 @@ impl ZcContext {
             ctx_id,
             width,
             height,
+            generation: 0,
             slots: Vec::with_capacity(ZC_SLOTS),
         };
         ctx.alloc_slots(width, height)?;
@@ -156,6 +158,7 @@ impl ZcContext {
 
     fn alloc_slots(&mut self, width: i32, height: i32) -> Result<(), String> {
         self.clear_slots();
+        self.generation = self.generation.wrapping_add(1);
         self.width = width;
         self.height = height;
         let size = (width as usize) * (height as usize) * 4;
@@ -381,6 +384,7 @@ fn gpu_rpc(sock: RawFd, req: &GpuReq, payload: &[u8]) -> Result<(GpuResp, Option
 
 struct ZcBufTag {
     slot_idx: usize,
+    generation: u64,
 }
 
 struct ClientState {
@@ -493,7 +497,10 @@ impl ClientState {
             DRM_FORMAT_ABGR8888,
             zwp_linux_buffer_params_v1::Flags::empty(),
             qh,
-            ZcBufTag { slot_idx },
+            ZcBufTag {
+                slot_idx,
+                generation: zc.generation,
+            },
         );
         params.destroy();
         zc.slots[slot_idx].in_use = true;
@@ -759,8 +766,10 @@ impl Dispatch<wl_buffer::WlBuffer, ZcBufTag> for ClientState {
     ) {
         if let wl_buffer::Event::Release = event {
             if let Some(zc) = state.zc.as_mut() {
-                if let Some(slot) = zc.slots.get_mut(tag.slot_idx) {
-                    slot.in_use = false;
+                if zc.generation == tag.generation {
+                    if let Some(slot) = zc.slots.get_mut(tag.slot_idx) {
+                        slot.in_use = false;
+                    }
                 }
             }
             buffer.destroy();
