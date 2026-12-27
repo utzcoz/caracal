@@ -1446,10 +1446,13 @@ fn is_surface_presentable(
 
 fn encode_toplevel_states(w: i32, h: i32, is_maximized: bool, is_fullscreen: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(12);
-    if is_fullscreen {
-        out.extend_from_slice(&(xdg_toplevel::State::Fullscreen as u32).to_le_bytes());
-    } else if is_maximized || (w > 0 && h > 0) {
-        out.extend_from_slice(&(xdg_toplevel::State::Maximized as u32).to_le_bytes());
+    if w > 0 && h > 0 {
+        if is_fullscreen {
+            out.extend_from_slice(&(xdg_toplevel::State::Fullscreen as u32).to_le_bytes());
+        } else {
+            let _ = is_maximized;
+            out.extend_from_slice(&(xdg_toplevel::State::Maximized as u32).to_le_bytes());
+        }
     }
     out.extend_from_slice(&(xdg_toplevel::State::Activated as u32).to_le_bytes());
     out
@@ -2068,16 +2071,27 @@ impl CompState {
 
     fn send_toplevel_configure(&mut self, win_id: u64, w: i32, h: i32) {
         let serial = self.next_serial();
+        let disp_w = self.display_metrics.width as i32;
+        let disp_h = self.display_metrics.height as i32;
         let Some(win) = self.windows.get_mut(&win_id) else {
             return;
         };
         let (Some(tl), Some(xs)) = (win.xdg_toplevel.as_ref(), win.xdg_surface.as_ref()) else {
             return;
         };
+        let (eff_w, eff_h) = if (win.is_maximized || win.is_fullscreen)
+            && (w <= 0 || h <= 0)
+            && disp_w > 0
+            && disp_h > 0
+        {
+            (disp_w, disp_h)
+        } else {
+            (w, h)
+        };
         tl.configure(
-            w,
-            h,
-            encode_toplevel_states(w, h, win.is_maximized, win.is_fullscreen),
+            eff_w,
+            eff_h,
+            encode_toplevel_states(eff_w, eff_h, win.is_maximized, win.is_fullscreen),
         );
         xs.configure(serial);
         win.initial_configure_sent = true;
@@ -3788,6 +3802,7 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                 let mut should_set_focus = false;
                 let mut resize_req: Option<(u64, u32, u32)> = None;
                 let mut zc_resize_notify: Option<(u64, u32, u32)> = None;
+                let mut reconnect_token: Option<u64> = None;
                 let mut need_composite = false;
                 if let Some(dmabuf) = dmabuf_opt {
                     if let Some(win) = state.windows.get_mut(&win_id) {
@@ -3859,6 +3874,23 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                                 if let Some(old) = win.retained_swap_buf.replace(retained) {
                                     old.buffer.release();
                                 }
+                            } else if !win.present_ready
+                                && win.present_fd < 0
+                                && win.created
+                                && !win.destroyed_sent
+                            {
+                                let retained = RetainedSwapBuffer {
+                                    buffer,
+                                    payload: RetainedPayload::Dmabuf(dmabuf),
+                                    cx,
+                                    cy,
+                                    eff_w,
+                                    eff_h,
+                                };
+                                if let Some(old) = win.retained_swap_buf.replace(retained) {
+                                    old.buffer.release();
+                                }
+                                reconnect_token = Some(win.token);
                             } else {
                                 buffer.release();
                                 win.fire_active_callbacks(now_ms);
@@ -4153,6 +4185,13 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                                 shm_data.fmt,
                             );
                             buffer.release();
+                            if win.created
+                                && !win.destroyed_sent
+                                && !win.present_ready
+                                && win.present_fd < 0
+                            {
+                                reconnect_token = Some(win.token);
+                            }
                             if win.present_fd < 0 {
                                 win.fire_active_callbacks(now_ms);
                             }
@@ -4177,6 +4216,8 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
 
                 if let Some((token, rw, rh)) = resize_req {
                     state.send_window_resize(token, rw, rh);
+                    state.start_present_handshake(win_id, token);
+                } else if let Some(token) = reconnect_token {
                     state.start_present_handshake(win_id, token);
                 }
 
@@ -4843,7 +4884,14 @@ impl Dispatch<xdg_toplevel::XdgToplevel, u64> for CompState {
                     .get_mut(&win_id)
                     .map(|w| {
                         w.is_maximized = true;
-                        (w.width as i32, w.height as i32)
+                        if w.width == 0 || w.height == 0 {
+                            (
+                                state.display_metrics.width as i32,
+                                state.display_metrics.height as i32,
+                            )
+                        } else {
+                            (w.width as i32, w.height as i32)
+                        }
                     })
                     .unwrap_or((0, 0));
                 state.send_toplevel_configure(win_id, w, h);
@@ -5610,6 +5658,15 @@ mod tests {
             u32::from_le_bytes(fs[4..8].try_into().unwrap()),
             xdg_toplevel::State::Activated as u32
         );
+
+        for (max_flag, fs_flag) in [(true, false), (false, true)] {
+            let zero = encode_toplevel_states(0, 0, max_flag, fs_flag);
+            assert_eq!(zero.len(), 4);
+            assert_eq!(
+                u32::from_le_bytes(zero[0..4].try_into().unwrap()),
+                xdg_toplevel::State::Activated as u32
+            );
+        }
     }
 
     #[test]

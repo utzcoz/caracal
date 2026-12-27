@@ -1027,7 +1027,8 @@ fn connect_with_retry(bus_path: &str) -> std::io::Result<UnixStream> {
     Err(last_err)
 }
 
-fn claim_portal_name(stream: &mut UnixStream) -> std::io::Result<()> {
+fn claim_portal_name(stream: &mut UnixStream) -> std::io::Result<Vec<DbusMsg>> {
+    let mut queued = Vec::new();
     let hello = encode_dbus_msg(
         DBUS_MSG_METHOD_CALL,
         1,
@@ -1046,6 +1047,9 @@ fn claim_portal_name(stream: &mut UnixStream) -> std::io::Result<()> {
         let reply = read_dbus_msg(stream)?;
         if reply.reply_serial == Some(1) {
             break;
+        }
+        if reply.msg_type == DBUS_MSG_METHOD_CALL {
+            queued.push(reply);
         }
     }
 
@@ -1071,8 +1075,11 @@ fn claim_portal_name(stream: &mut UnixStream) -> std::io::Result<()> {
         if reply.reply_serial == Some(2) {
             break;
         }
+        if reply.msg_type == DBUS_MSG_METHOD_CALL {
+            queued.push(reply);
+        }
     }
-    Ok(())
+    Ok(queued)
 }
 
 fn main() -> ExitCode {
@@ -1093,12 +1100,25 @@ fn main() -> ExitCode {
         eprintln!("caracal-xdg-portal: auth failed: {e}");
         return ExitCode::from(1);
     }
-    if let Err(e) = claim_portal_name(&mut stream) {
-        eprintln!("caracal-xdg-portal: failed to claim {PORTAL_BUS_NAME}: {e}");
-        return ExitCode::from(1);
-    }
+    let queued = match claim_portal_name(&mut stream) {
+        Ok(q) => q,
+        Err(e) => {
+            eprintln!("caracal-xdg-portal: failed to claim {PORTAL_BUS_NAME}: {e}");
+            return ExitCode::from(1);
+        }
+    };
 
     let mut server = PortalServer::new(sock_path, xdg_dir);
+    for msg in queued {
+        for reply in server.handle_msg(&msg) {
+            if stream.write_all(&reply).is_err() {
+                return ExitCode::SUCCESS;
+            }
+        }
+        if stream.flush().is_err() {
+            return ExitCode::SUCCESS;
+        }
+    }
     while let Ok(msg) = read_dbus_msg(&mut stream) {
         for reply in server.handle_msg(&msg) {
             if stream.write_all(&reply).is_err() {
@@ -1303,5 +1323,79 @@ mod tests {
         assert_eq!(seen[1], (PORTAL_OP_NOTIFY, "Hi\nBody".into()));
         assert_eq!(seen[2].0, PORTAL_OP_OPEN_FILE);
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn claim_portal_name_preserves_queued_activation_method_call() {
+        let (mut client, mut bus) = UnixStream::pair().expect("socketpair");
+        let bus_thread = thread::spawn(move || {
+            let hello = read_dbus_msg(&mut bus).expect("read hello");
+            assert_eq!(hello.member, "Hello");
+            let hello_rep = encode_dbus_msg(
+                DBUS_MSG_METHOD_RETURN,
+                1,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(1),
+                "",
+                &[],
+            );
+            bus.write_all(&hello_rep).unwrap();
+
+            let req = read_dbus_msg(&mut bus).expect("read RequestName");
+            assert_eq!(req.member, "RequestName");
+
+            let mut bw = DbusWriter::new();
+            bw.write_str("org.freedesktop.appearance");
+            bw.write_str("color-scheme");
+            let mut fw = DbusWriter::new();
+            fw.write_field_str(HDR_PATH, "o", PORTAL_OBJ_PATH);
+            fw.write_field_str(HDR_INTERFACE, "s", SETTINGS_IFACE);
+            fw.write_field_str(HDR_MEMBER, "s", "Read");
+            fw.write_field_str(HDR_SENDER, "s", ":1.99");
+            fw.write_field_str(HDR_DESTINATION, "s", PORTAL_BUS_NAME);
+            fw.write_field_sig(HDR_SIGNATURE, "ss");
+            let fields_len = fw.buf.len() as u32;
+            fw.align(8);
+            let mut queued_call = vec![DBUS_ENDIAN_LE, DBUS_MSG_METHOD_CALL, 0, DBUS_PROTO_VERSION];
+            queued_call.extend_from_slice(&(bw.buf.len() as u32).to_le_bytes());
+            queued_call.extend_from_slice(&55u32.to_le_bytes());
+            queued_call.extend_from_slice(&fields_len.to_le_bytes());
+            queued_call.extend_from_slice(&fw.buf);
+            queued_call.extend_from_slice(&bw.buf);
+            bus.write_all(&queued_call).unwrap();
+
+            let req_rep = encode_dbus_msg(
+                DBUS_MSG_METHOD_RETURN,
+                2,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(2),
+                "",
+                &[],
+            );
+            bus.write_all(&req_rep).unwrap();
+            bus.flush().unwrap();
+        });
+
+        let queued = claim_portal_name(&mut client).expect("claim_portal_name");
+        bus_thread.join().unwrap();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].serial, 55);
+        assert_eq!(queued[0].member, "Read");
+
+        let mut srv = PortalServer::new("/nonexistent.sock".into(), "/nonexistent".into());
+        let replies = srv.handle_msg(&queued[0]);
+        assert_eq!(replies.len(), 1);
+        let rep = read_dbus_msg(&mut Cursor::new(&replies[0])).unwrap();
+        assert_eq!(rep.msg_type, DBUS_MSG_METHOD_RETURN);
+        assert_eq!(rep.reply_serial, Some(55));
+        assert_eq!(rep.destination, ":1.99");
     }
 }

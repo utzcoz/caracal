@@ -389,12 +389,16 @@ fn is_android_selinux_blocked_stat_norm_path(norm: &[u8]) -> bool {
         || norm.starts_with(b"/dev/bus/usb/")
         || norm == b"/dev/usb"
         || norm.starts_with(b"/dev/usb/")
+        || norm == b"/dev/block"
+        || norm.starts_with(b"/dev/block/")
         || norm.starts_with(b"/sys/block/zram")
         || norm.starts_with(b"/sys/devices/virtual/block/zram")
         || norm.starts_with(b"/sys/block/dm-")
         || norm.starts_with(b"/sys/devices/virtual/block/dm-")
         || norm == b"/sys/dev/block"
         || norm.starts_with(b"/sys/dev/block/")
+        || norm == b"/sys/firmware/acpi"
+        || norm.starts_with(b"/sys/firmware/acpi/")
         || norm == b"/sys/class/power_supply"
         || norm.starts_with(b"/sys/class/power_supply/")
         || norm == b"/sys/class/thermal"
@@ -4887,6 +4891,24 @@ mod tests {
         ));
         assert!(is_android_selinux_blocked_static_path(
             b"/sys/dev/block/254:0/queue/rotational"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(b"/dev/block"));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/dev/block/dm-0"
+        ));
+        assert!(is_android_selinux_blocked_static_path(b"/dev/block"));
+        assert!(is_android_selinux_blocked_static_path(b"/dev/block/dm-0"));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/sys/firmware/acpi"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/sys/firmware/acpi/tables"
+        ));
+        assert!(is_android_selinux_blocked_static_path(
+            b"/sys/firmware/acpi"
+        ));
+        assert!(is_android_selinux_blocked_static_path(
+            b"/sys/firmware/acpi/tables"
         ));
         assert!(is_android_selinux_blocked_stat_norm_path(
             b"/sys/class/power_supply"
