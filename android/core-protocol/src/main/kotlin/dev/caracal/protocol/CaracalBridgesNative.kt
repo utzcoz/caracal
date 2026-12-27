@@ -8,6 +8,8 @@ object CaracalBridgesNative {
 
         fun onUsbListDevices(): String
 
+        fun onUsbRequest(op: Int, devId: Int, epOrReq: Int, payload: ByteArray): ByteArray? = null
+
         fun onPortalRequest(op: Int, payload: ByteArray): ByteArray
     }
 

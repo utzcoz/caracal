@@ -10,8 +10,8 @@ use caracal_proto::{
     as_bytes, from_bytes_copy, validate_camera_req, BindMountReq, CameraReq, PortalHdr, UsbReq,
     UsbResp, BIND_FLAG_READONLY, BIND_OP_ADD, BIND_OP_REMOVE, CAMERA_FMT_I420, CAMERA_FMT_NV12,
     CAMERA_FMT_YUYV, CAMERA_MAX_HEIGHT, CAMERA_MAX_WIDTH, CTRL_MAX_CLIP_BYTES, MAGIC_BIND,
-    MAGIC_PORTAL, MAGIC_USB, PORTAL_OP_NOTIFY, PORTAL_OP_SCREENCAST_STOP, PROTO_VERSION,
-    USB_BLK_MAX_IO_BYTES, USB_OP_BULK_IO, USB_OP_CLOSE, USB_OP_CONTROL, USB_OP_LIST, USB_OP_OPEN,
+    MAGIC_PORTAL, MAGIC_USB, PORTAL_OP_MAX, PORTAL_OP_NOTIFY, PROTO_VERSION, USB_BLK_MAX_IO_BYTES,
+    USB_OP_BULK_IO, USB_OP_CLOSE, USB_OP_CONTROL, USB_OP_LIST, USB_OP_OPEN,
 };
 
 use crate::broker::{accept_peer, listen_unix};
@@ -53,6 +53,8 @@ const COLOR_BARS_YUV: [(u8, u8, u8); 8] = [
 pub type OnCameraOpenFn = fn(u32, u32, u32, *mut libc::c_void);
 pub type OnCameraCloseFn = fn(*mut libc::c_void);
 pub type OnUsbListDevicesFn = fn(*mut libc::c_void) -> Vec<u8>;
+pub type OnUsbRequestFn =
+    fn(u16, u32, u32, *const u8, usize, *mut libc::c_void) -> Option<(u16, Vec<u8>)>;
 pub type OnPortalRequestFn = fn(u16, *const u8, usize, *mut libc::c_void) -> Option<Vec<u8>>;
 
 #[derive(Copy, Clone)]
@@ -60,6 +62,7 @@ pub struct BridgeCallbacks {
     pub on_camera_open: Option<OnCameraOpenFn>,
     pub on_camera_close: Option<OnCameraCloseFn>,
     pub on_usb_list_devices: Option<OnUsbListDevicesFn>,
+    pub on_usb_request: Option<OnUsbRequestFn>,
     pub on_portal_request: Option<OnPortalRequestFn>,
     pub user_data: *mut libc::c_void,
 }
@@ -516,8 +519,20 @@ fn handle_usb_client(fd: RawFd, cbs: BridgeCallbacks) {
             let _ = send_usb_resp(fd, STATUS_ERR, &[]);
             break;
         }
-        if req.payload_len > 0 && drain_bytes(fd, req.payload_len as usize, &RUNNING).is_err() {
-            break;
+        let mut req_payload = Vec::new();
+        if req.payload_len > 0 {
+            if matches!(
+                req.op,
+                USB_OP_OPEN | USB_OP_CLOSE | USB_OP_CONTROL | USB_OP_BULK_IO
+            ) {
+                req_payload.resize(req.payload_len as usize, 0);
+                match recv_full(fd, &mut req_payload, Some(&RUNNING), false) {
+                    Ok(true) => {}
+                    Ok(false) | Err(_) => break,
+                }
+            } else if drain_bytes(fd, req.payload_len as usize, &RUNNING).is_err() {
+                break;
+            }
         }
 
         let res = match req.op {
@@ -532,9 +547,43 @@ fn handle_usb_client(fd: RawFd, cbs: BridgeCallbacks) {
                     send_usb_resp(fd, STATUS_OK, &json)
                 }
             }
-            USB_OP_CLOSE => send_usb_resp(fd, STATUS_OK, &[]),
+            USB_OP_CLOSE => {
+                let resp = cbs.on_usb_request.and_then(|cb| {
+                    cb(
+                        req.op,
+                        req.dev_id,
+                        req.arg0 as u32,
+                        req_payload.as_ptr(),
+                        req_payload.len(),
+                        cbs.user_data,
+                    )
+                });
+                match resp {
+                    Some((status, body)) if body.len() <= USB_BLK_MAX_IO_BYTES as usize => {
+                        send_usb_resp(fd, status, &body)
+                    }
+                    None => send_usb_resp(fd, STATUS_OK, &[]),
+                    _ => send_usb_resp(fd, STATUS_ERR, &[]),
+                }
+            }
             USB_OP_OPEN | USB_OP_CONTROL | USB_OP_BULK_IO => {
-                send_usb_resp(fd, STATUS_UNSUPPORTED, &[])
+                let resp = cbs.on_usb_request.and_then(|cb| {
+                    cb(
+                        req.op,
+                        req.dev_id,
+                        req.arg0 as u32,
+                        req_payload.as_ptr(),
+                        req_payload.len(),
+                        cbs.user_data,
+                    )
+                });
+                match resp {
+                    Some((status, body)) if body.len() <= USB_BLK_MAX_IO_BYTES as usize => {
+                        send_usb_resp(fd, status, &body)
+                    }
+                    Some(_) => send_usb_resp(fd, STATUS_ERR, &[]),
+                    None => send_usb_resp(fd, STATUS_UNSUPPORTED, &[]),
+                }
             }
             _ => send_usb_resp(fd, STATUS_UNSUPPORTED, &[]),
         };
@@ -589,7 +638,7 @@ fn handle_portal_client(fd: RawFd, cbs: BridgeCallbacks) {
             }
         }
 
-        if !(PORTAL_OP_NOTIFY..=PORTAL_OP_SCREENCAST_STOP).contains(&hdr.op) {
+        if !(PORTAL_OP_NOTIFY..=PORTAL_OP_MAX).contains(&hdr.op) {
             if send_portal_resp(fd, hdr.op, PORTAL_FLAG_ERR, &[]).is_err() {
                 break;
             }
@@ -912,7 +961,7 @@ mod tests {
     use super::*;
     use caracal_proto::{
         CAMERA_DEFAULT_HEIGHT, CAMERA_DEFAULT_WIDTH, MAGIC_CAM, PORTAL_OP_NOTIFY,
-        PORTAL_OP_SECRET_GET,
+        PORTAL_OP_OPEN_FILE, PORTAL_OP_SAVE_FILE, PORTAL_OP_SECRET_GET,
     };
     use std::io::{Read, Write};
     use std::os::unix::fs::PermissionsExt;
@@ -970,11 +1019,30 @@ mod tests {
         dir
     }
 
+    fn test_on_usb_request(
+        op: u16,
+        dev_id: u32,
+        arg0: u32,
+        data: *const u8,
+        len: usize,
+        _ud: *mut libc::c_void,
+    ) -> Option<(u16, Vec<u8>)> {
+        let input = if !data.is_null() && len > 0 {
+            unsafe { core::slice::from_raw_parts(data, len) }
+        } else {
+            &[]
+        };
+        let mut out = format!("usb={op}:{dev_id}:{arg0}:").into_bytes();
+        out.extend_from_slice(input);
+        Some((STATUS_OK, out))
+    }
+
     fn test_callbacks() -> BridgeCallbacks {
         BridgeCallbacks {
             on_camera_open: Some(test_on_camera_open),
             on_camera_close: Some(test_on_camera_close),
             on_usb_list_devices: Some(test_on_usb_list),
+            on_usb_request: Some(test_on_usb_request),
             on_portal_request: Some(test_on_portal_req),
             user_data: ptr::null_mut(),
         }
@@ -1051,7 +1119,11 @@ mod tests {
         TEST_USB_LIST.store(0, Ordering::Release);
 
         let dir = temp_dir("usb");
-        assert_eq!(bridges_start(&dir, test_callbacks()), 0);
+        let cbs = BridgeCallbacks {
+            on_usb_request: None,
+            ..test_callbacks()
+        };
+        assert_eq!(bridges_start(&dir, cbs), 0);
 
         let sock_path = format!("{dir}/{USB_SOCK_NAME}");
         let mut stream = UnixStream::connect(&sock_path).unwrap();
@@ -1171,8 +1243,63 @@ mod tests {
         let mut resp_body2 = vec![0u8; resp_hdr2.payload_len as usize];
         stream.read_exact(&mut resp_body2).unwrap();
         assert_eq!(&resp_body2, b"op=3:key");
-        assert_eq!(TEST_PORTAL_OPS.load(Ordering::Acquire), 2);
 
+        for fop in [PORTAL_OP_OPEN_FILE, PORTAL_OP_SAVE_FILE] {
+            let fhdr = PortalHdr {
+                magic: MAGIC_PORTAL,
+                version: PROTO_VERSION,
+                op: fop,
+                payload_len: 4,
+                flags: 0,
+            };
+            stream.write_all(as_bytes(&fhdr)).unwrap();
+            stream.write_all(b"file").unwrap();
+            stream.read_exact(&mut resp_hdr_buf).unwrap();
+            let rh = from_bytes_copy::<PortalHdr>(&resp_hdr_buf).unwrap();
+            assert_eq!(rh.op, fop);
+            assert_eq!(rh.flags, PORTAL_FLAG_OK);
+            let mut rb = vec![0u8; rh.payload_len as usize];
+            stream.read_exact(&mut rb).unwrap();
+            assert_eq!(rb, format!("op={fop}:file").into_bytes());
+        }
+        assert_eq!(TEST_PORTAL_OPS.load(Ordering::Acquire), 4);
+
+        drop(stream);
+        bridges_stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn usb_transfer_opcode_roundtrip() {
+        let _guard = lock_unpoison(&TEST_LOCK);
+        let dir = temp_dir("usb_xfer");
+        assert_eq!(bridges_start(&dir, test_callbacks()), 0);
+        let sock_path = format!("{dir}/{USB_SOCK_NAME}");
+        let mut stream = UnixStream::connect(&sock_path).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        for op in [USB_OP_OPEN, USB_OP_CONTROL, USB_OP_BULK_IO, USB_OP_CLOSE] {
+            let payload = b"pkt";
+            let req = UsbReq {
+                magic: MAGIC_USB,
+                version: PROTO_VERSION,
+                op,
+                dev_id: 7,
+                payload_len: payload.len() as u32,
+                arg0: 2,
+                arg1: 0,
+            };
+            stream.write_all(as_bytes(&req)).unwrap();
+            stream.write_all(payload).unwrap();
+            let mut resp_buf = [0u8; size_of::<UsbResp>()];
+            stream.read_exact(&mut resp_buf).unwrap();
+            let resp = from_bytes_copy::<UsbResp>(&resp_buf).unwrap();
+            assert_eq!(resp.status, STATUS_OK);
+            let mut body = vec![0u8; resp.payload_len as usize];
+            stream.read_exact(&mut body).unwrap();
+            assert_eq!(body, format!("usb={op}:7:2:pkt").into_bytes());
+        }
         drop(stream);
         bridges_stop();
         let _ = std::fs::remove_dir_all(&dir);

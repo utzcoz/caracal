@@ -1411,6 +1411,7 @@ struct BridgeCallbackState {
     on_camera_open_mid: JMethodId,
     on_camera_close_mid: JMethodId,
     on_usb_list_devices_mid: JMethodId,
+    on_usb_request_mid: JMethodId,
     on_portal_request_mid: JMethodId,
 }
 
@@ -1424,6 +1425,7 @@ impl BridgeCallbackState {
             on_camera_open_mid: ptr::null_mut(),
             on_camera_close_mid: ptr::null_mut(),
             on_usb_list_devices_mid: ptr::null_mut(),
+            on_usb_request_mid: ptr::null_mut(),
             on_portal_request_mid: ptr::null_mut(),
         }
     }
@@ -1507,6 +1509,77 @@ fn on_usb_list_devices_trampoline(_user_data: *mut libc::c_void) -> Vec<u8> {
             read_jstring_cstring(env, jstr).map_or_else(|| b"[]".to_vec(), CString::into_bytes);
         jni_delete_local_ref(env, jstr);
         out
+    }
+}
+
+fn on_usb_request_trampoline(
+    op: u16,
+    dev_id: u32,
+    arg0: u32,
+    data_ptr: *const u8,
+    data_len: usize,
+    _user_data: *mut libc::c_void,
+) -> Option<(u16, Vec<u8>)> {
+    let (vm, cb, mid) = {
+        let st = lock_unpoison(&BRIDGE_CB_STATE);
+        (st.vm, st.cb_obj, st.on_usb_request_mid)
+    };
+    if vm.is_null() || cb.is_null() || mid.is_null() {
+        return None;
+    }
+
+    unsafe {
+        let guard = AttachedEnv::acquire(vm)?;
+        let env = guard.env;
+        let data_len_j = JSize::try_from(data_len).ok()?;
+        let jpayload = jni_new_byte_array(env, data_len_j);
+        if jpayload.is_null() {
+            if jni_exception_check(env) {
+                jni_exception_clear(env);
+            }
+            return None;
+        }
+        if data_len_j > 0 && !data_ptr.is_null() {
+            jni_set_byte_array_region(env, jpayload, 0, data_len_j, data_ptr.cast::<i8>());
+            if jni_exception_check(env) {
+                jni_exception_clear(env);
+                jni_delete_local_ref(env, jpayload);
+                return None;
+            }
+        }
+        let args = [
+            JValue { i: op as JInt },
+            JValue { i: dev_id as JInt },
+            JValue { i: arg0 as JInt },
+            JValue { l: jpayload },
+        ];
+        let jresp = jni_call_object_method_a(env, cb, mid, args.as_ptr());
+        jni_delete_local_ref(env, jpayload);
+        if jni_exception_check(env) {
+            jni_exception_clear(env);
+            log_warn("CaracalJNI: onUsbRequest threw an exception");
+            return None;
+        }
+        if jresp.is_null() {
+            return None;
+        }
+        let resp_len = jni_get_array_length(env, jresp);
+        if resp_len < 0 || (resp_len as u32) > caracal_proto::USB_BLK_MAX_IO_BYTES {
+            jni_delete_local_ref(env, jresp);
+            return None;
+        }
+        let mut out = vec![0u8; resp_len as usize];
+        if resp_len > 0 {
+            jni_get_byte_array_region(env, jresp, 0, resp_len, out.as_mut_ptr().cast::<i8>());
+            if jni_exception_check(env) {
+                jni_exception_clear(env);
+                jni_delete_local_ref(env, jresp);
+                return None;
+            }
+        }
+        jni_delete_local_ref(env, jresp);
+        let status = if out.starts_with(b"err:") { 1 } else { 0 };
+        Some((status, out))
     }
 }
 
@@ -1602,6 +1675,7 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalBridgesNative_nativeSt
     let mut new_open_mid: JMethodId = ptr::null_mut();
     let mut new_close_mid: JMethodId = ptr::null_mut();
     let mut new_usb_mid: JMethodId = ptr::null_mut();
+    let mut new_usb_req_mid: JMethodId = ptr::null_mut();
     let mut new_portal_mid: JMethodId = ptr::null_mut();
 
     if !callback.is_null() {
@@ -1633,6 +1707,11 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalBridgesNative_nativeSt
             jni_delete_local_ref(env, cb_cls);
             return -libc::ENOENT;
         }
+        new_usb_req_mid =
+            jni_get_method_id(env, cb_cls, c"onUsbRequest".as_ptr(), c"(III[B)[B".as_ptr());
+        if new_usb_req_mid.is_null() {
+            jni_exception_clear(env);
+        }
         new_portal_mid = jni_get_method_id(
             env,
             cb_cls,
@@ -1652,7 +1731,7 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalBridgesNative_nativeSt
         }
     }
 
-    let (prev_vm, prev_cb, prev_open, prev_close, prev_usb, prev_portal) = {
+    let (prev_vm, prev_cb, prev_open, prev_close, prev_usb, prev_usb_req, prev_portal) = {
         let mut st = lock_unpoison(&BRIDGE_CB_STATE);
         let prev = (
             st.vm,
@@ -1660,6 +1739,7 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalBridgesNative_nativeSt
             st.on_camera_open_mid,
             st.on_camera_close_mid,
             st.on_usb_list_devices_mid,
+            st.on_usb_request_mid,
             st.on_portal_request_mid,
         );
         st.vm = vm;
@@ -1667,6 +1747,7 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalBridgesNative_nativeSt
         st.on_camera_open_mid = new_open_mid;
         st.on_camera_close_mid = new_close_mid;
         st.on_usb_list_devices_mid = new_usb_mid;
+        st.on_usb_request_mid = new_usb_req_mid;
         st.on_portal_request_mid = new_portal_mid;
         prev
     };
@@ -1675,6 +1756,7 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalBridgesNative_nativeSt
         on_camera_open: Some(on_camera_open_trampoline),
         on_camera_close: Some(on_camera_close_trampoline),
         on_usb_list_devices: Some(on_usb_list_devices_trampoline),
+        on_usb_request: (!new_usb_req_mid.is_null()).then_some(on_usb_request_trampoline),
         on_portal_request: Some(on_portal_request_trampoline),
         user_data: ptr::null_mut(),
     };
@@ -1688,6 +1770,7 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalBridgesNative_nativeSt
             st.on_camera_open_mid = prev_open;
             st.on_camera_close_mid = prev_close;
             st.on_usb_list_devices_mid = prev_usb;
+            st.on_usb_request_mid = prev_usb_req;
             st.on_portal_request_mid = prev_portal;
         }
         if !new_cb.is_null() {
@@ -1717,6 +1800,7 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalBridgesNative_nativeSt
         st.on_camera_open_mid = ptr::null_mut();
         st.on_camera_close_mid = ptr::null_mut();
         st.on_usb_list_devices_mid = ptr::null_mut();
+        st.on_usb_request_mid = ptr::null_mut();
         st.on_portal_request_mid = ptr::null_mut();
         obj
     };
