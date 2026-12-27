@@ -127,6 +127,10 @@ xkb_keycodes "evdev_us" {
     <LWIN> = 133;
     <RWIN> = 134;
     <MENU> = 147;
+
+    indicator 1 = "Caps Lock";
+    indicator 2 = "Num Lock";
+    indicator 3 = "Scroll Lock";
 };
 
 xkb_types "complete" {
@@ -172,6 +176,19 @@ xkb_compatibility "complete" {
     interpret Caps_Lock+AnyOf(all) { action = LockMods(modifiers=Lock); };
     interpret Num_Lock+AnyOf(all) { action = LockMods(modifiers=Mod2); };
     interpret Any+AnyOf(all) { action = NoAction(); };
+
+    indicator "Caps Lock" {
+        whichModState = locked;
+        modifiers = Lock;
+    };
+    indicator "Num Lock" {
+        whichModState = locked;
+        modifiers = NumLock;
+    };
+    indicator "Scroll Lock" {
+        whichModState = locked;
+        modifiers = Mod3;
+    };
 };
 
 xkb_symbols "us" {
@@ -453,6 +470,9 @@ mod tests {
         assert!(text.contains("xkb_types"));
         assert!(text.contains("xkb_compatibility"));
         assert!(text.contains("xkb_symbols"));
+        assert!(text.contains("indicator 1 = \"Caps Lock\""));
+        assert!(text.contains("indicator 2 = \"Num Lock\""));
+        assert!(text.contains("indicator 3 = \"Scroll Lock\""));
     }
 
     #[test]
