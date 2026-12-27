@@ -330,6 +330,9 @@ struct WindowState {
     surface: wl_surface::WlSurface,
     xdg_surface: Option<xdg_surface::XdgSurface>,
     xdg_toplevel: Option<xdg_toplevel::XdgToplevel>,
+    is_xwayland_surface: bool,
+    is_subsurface: bool,
+    is_cursor: bool,
 
     pending_buffer: Option<Option<wl_buffer::WlBuffer>>,
     pending_callbacks: Vec<wl_callback::WlCallback>,
@@ -380,6 +383,9 @@ impl WindowState {
             surface,
             xdg_surface: None,
             xdg_toplevel: None,
+            is_xwayland_surface: false,
+            is_subsurface: false,
+            is_cursor: false,
             pending_buffer: None,
             pending_callbacks: Vec::new(),
             active_callbacks: Vec::new(),
@@ -414,6 +420,18 @@ impl WindowState {
             staging_stride: 0,
             has_staged_frame: false,
         }
+    }
+
+    fn is_presentable(&self, eff_w: u32, eff_h: u32) -> bool {
+        is_surface_presentable(
+            self.xdg_toplevel.is_some(),
+            self.xdg_surface.is_some(),
+            self.is_xwayland_surface,
+            self.is_subsurface,
+            self.is_cursor,
+            eff_w,
+            eff_h,
+        )
     }
 
     fn close_present(&mut self) {
@@ -615,6 +633,24 @@ impl Drop for WindowState {
     fn drop(&mut self) {
         self.close_present();
     }
+}
+
+fn is_surface_presentable(
+    has_xdg_toplevel: bool,
+    has_xdg_surface: bool,
+    is_xwayland_surface: bool,
+    is_subsurface: bool,
+    is_cursor: bool,
+    eff_w: u32,
+    eff_h: u32,
+) -> bool {
+    has_xdg_toplevel
+        || (is_xwayland_surface
+            && !is_subsurface
+            && !is_cursor
+            && !has_xdg_surface
+            && eff_w >= 32
+            && eff_h >= 32)
 }
 
 fn encode_toplevel_states(w: i32, h: i32) -> Vec<u8> {
@@ -826,7 +862,12 @@ impl CompState {
             win.width = w;
             win.height = h;
             win.created = true;
-            let tb = truncate_utf8_bytes(&win.title, TITLE_MAX - 1);
+            let title_str = if win.title.is_empty() && win.is_xwayland_surface {
+                "X11 Window"
+            } else {
+                win.title.as_str()
+            };
+            let tb = truncate_utf8_bytes(title_str, TITLE_MAX - 1);
             msg.title[..tb.len()].copy_from_slice(tb);
         }
         self.send_ctrl_msg(CTRL_WINDOW_CREATE, as_bytes(&msg));
@@ -1825,7 +1866,7 @@ impl Dispatch<wl_compositor::WlCompositor, ()> for CompState {
         _resource: &wl_compositor::WlCompositor,
         request: wl_compositor::Request,
         _data: &(),
-        _dh: &DisplayHandle,
+        dh: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
         match request {
@@ -1833,7 +1874,16 @@ impl Dispatch<wl_compositor::WlCompositor, ()> for CompState {
                 let win_id = state.next_win_id;
                 state.next_win_id += 1;
                 let surf = data_init.init(id, win_id);
-                let win = WindowState::new(client.id(), surf);
+                let mut win = WindowState::new(client.id(), surf);
+                if let Some(xw_pid) = state.xwayland.child_pid() {
+                    if client
+                        .get_credentials(dh)
+                        .ok()
+                        .is_some_and(|c| c.pid as u32 == xw_pid)
+                    {
+                        win.is_xwayland_surface = true;
+                    }
+                }
                 state.windows.insert(win_id, win);
                 state.window_order.push(win_id);
             }
@@ -1860,7 +1910,7 @@ impl GlobalDispatch<wl_subcompositor::WlSubcompositor, ()> for CompState {
 
 impl Dispatch<wl_subcompositor::WlSubcompositor, ()> for CompState {
     fn request(
-        _state: &mut Self,
+        state: &mut Self,
         _client: &Client,
         _resource: &wl_subcompositor::WlSubcompositor,
         request: wl_subcompositor::Request,
@@ -1868,7 +1918,12 @@ impl Dispatch<wl_subcompositor::WlSubcompositor, ()> for CompState {
         _dh: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
-        if let wl_subcompositor::Request::GetSubsurface { id, .. } = request {
+        if let wl_subcompositor::Request::GetSubsurface { id, surface, .. } = request {
+            if let Some(win_id) = surface.data::<u64>().copied() {
+                if let Some(win) = state.windows.get_mut(&win_id) {
+                    win.is_subsurface = true;
+                }
+            }
             data_init.init(id, ());
         }
     }
@@ -1976,6 +2031,19 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                 }
 
                 let Some(buffer) = pending_buf.unwrap() else {
+                    let unmap_xw = state.windows.get(&win_id).is_some_and(|win| {
+                        win.is_xwayland_surface && win.xdg_toplevel.is_none() && win.created
+                    });
+                    if unmap_xw {
+                        if let Some(win) = state.windows.get_mut(&win_id) {
+                            win.close_present();
+                        }
+                        state.send_window_destroy(win_id);
+                        if let Some(win) = state.windows.get_mut(&win_id) {
+                            win.created = false;
+                            win.destroyed_sent = false;
+                        }
+                    }
                     if let Some(win) = state.windows.get_mut(&win_id) {
                         win.fire_active_callbacks(now_ms);
                     }
@@ -2002,12 +2070,35 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                     }
                     compute_crop_rect(w, h, win.geom, win.buffer_scale)
                 };
-                let need_create = state
+                let (need_create, is_rootless_xw_create) = match state.windows.get(&win_id) {
+                    Some(win) if !win.created && win.is_presentable(eff_w, eff_h) => {
+                        (true, win.xdg_toplevel.is_none() && win.is_xwayland_surface)
+                    }
+                    _ => (false, false),
+                };
+                if need_create {
+                    if is_rootless_xw_create {
+                        if let Some(win) = state.windows.get(&win_id) {
+                            let cid = win.client_id.clone();
+                            let surf = win.surface.clone();
+                            for out in &state.outputs {
+                                if state.dh.get_client(out.id()).is_ok_and(|c| c.id() == cid) {
+                                    surf.enter(out);
+                                }
+                            }
+                        }
+                    }
+                    state.send_window_create(win_id, eff_w, eff_h);
+                } else if state
                     .windows
                     .get(&win_id)
-                    .is_some_and(|win| !win.created && win.xdg_toplevel.is_some());
-                if need_create {
-                    state.send_window_create(win_id, eff_w, eff_h);
+                    .is_some_and(|win| win.is_xwayland_surface && !win.created)
+                {
+                    buffer.release();
+                    if let Some(win) = state.windows.get_mut(&win_id) {
+                        win.fire_active_callbacks(now_ms);
+                    }
+                    return;
                 }
 
                 let mut should_set_focus = false;
@@ -2542,14 +2633,25 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for CompState {
 
 impl Dispatch<wl_pointer::WlPointer, ()> for CompState {
     fn request(
-        _state: &mut Self,
+        state: &mut Self,
         _client: &Client,
         _resource: &wl_pointer::WlPointer,
-        _request: wl_pointer::Request,
+        request: wl_pointer::Request,
         _data: &(),
         _dh: &DisplayHandle,
         _data_init: &mut DataInit<'_, Self>,
     ) {
+        if let wl_pointer::Request::SetCursor {
+            surface: Some(surf),
+            ..
+        } = request
+        {
+            if let Some(win_id) = surf.data::<u64>().copied() {
+                if let Some(win) = state.windows.get_mut(&win_id) {
+                    win.is_cursor = true;
+                }
+            }
+        }
     }
 
     fn destroyed(
@@ -2595,7 +2697,9 @@ impl GlobalDispatch<wl_output::WlOutput, ()> for CompState {
         send_output_metrics(&out, &state.display_metrics, true);
         let cid = _client.id();
         for win in state.windows.values() {
-            if win.client_id == cid && win.xdg_toplevel.is_some() {
+            if win.client_id == cid
+                && (win.xdg_toplevel.is_some() || (win.is_xwayland_surface && win.created))
+            {
                 win.surface.enter(&out);
             }
         }
@@ -3017,5 +3121,30 @@ mod tests {
             compute_crop_rect(500, 400, Some((0, 0, 0, 100)), 1),
             (0, 0, 500, 400)
         );
+    }
+
+    #[test]
+    fn surface_presentable_policy_filters_xwayland_helpers() {
+        assert!(is_surface_presentable(
+            true, true, false, false, false, 1, 1
+        ));
+        assert!(is_surface_presentable(
+            false, false, true, false, false, 640, 480
+        ));
+        assert!(!is_surface_presentable(
+            false, false, true, false, false, 1, 1
+        ));
+        assert!(!is_surface_presentable(
+            false, false, true, true, false, 640, 480
+        ));
+        assert!(!is_surface_presentable(
+            false, false, true, false, true, 64, 64
+        ));
+        assert!(!is_surface_presentable(
+            false, true, true, false, false, 640, 480
+        ));
+        assert!(!is_surface_presentable(
+            false, false, false, false, false, 640, 480
+        ));
     }
 }

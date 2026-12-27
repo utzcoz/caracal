@@ -136,14 +136,25 @@ impl XwaylandManager {
         }
     }
 
+    pub fn child_pid(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
+
     fn try_spawn_xwayland(wayland_display: &str) -> Option<Child> {
         if !Path::new(XWAYLAND_BIN).exists() {
             eprintln!("caracal-compositor: CARACAL_XWAYLAND=1 set but {XWAYLAND_BIN} not found");
             return None;
         }
+        let _ = std::fs::create_dir_all("/tmp/.X11-unix");
         let display_num = std::env::var("CARACAL_X11_DISPLAY").unwrap_or_else(|_| ":1".to_string());
+        if let Some(num) = display_num.strip_prefix(':') {
+            if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) {
+                let _ = std::fs::remove_file(format!("/tmp/.X{num}-lock"));
+                let _ = std::fs::remove_file(format!("/tmp/.X11-unix/X{num}"));
+            }
+        }
         match Command::new(XWAYLAND_BIN)
-            .args([display_num.as_str(), "-rootless", "-terminate", "-noreset"])
+            .args([display_num.as_str(), "-rootless", "-noreset"])
             .env("WAYLAND_DISPLAY", wayland_display)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
