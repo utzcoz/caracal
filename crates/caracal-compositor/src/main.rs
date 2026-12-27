@@ -14,9 +14,10 @@ use caracal_proto::{
     INPUT_AXIS_FIXED256, INPUT_BTN_TAP, INPUT_KEY, INPUT_KEY_HAS_MODS, INPUT_PTR_AXIS,
     INPUT_PTR_BUTTON, INPUT_PTR_LEAVE, INPUT_PTR_MOTION, INPUT_READY, INPUT_TOUCH_CANCEL,
     INPUT_TOUCH_DOWN, INPUT_TOUCH_FRAME, INPUT_TOUCH_MOTION, INPUT_TOUCH_UP, MAGIC_CTRL,
-    MAGIC_INPUT, MAGIC_META, MAGIC_TRLR, PRESENT_ACK, PRESENT_FMT_SWAPCHAIN, PRESENT_FRAME_MAGIC,
-    PRESENT_HELLO_SWAPCHAIN, PRESENT_RELEASE_MAGIC, PRESENT_REL_UNUSABLE, PRESENT_SWAPCHAIN_SLOTS,
-    PROTO_VERSION,
+    MAGIC_INPUT, MAGIC_META, MAGIC_TRLR, PRESENT_ACK, PRESENT_FMT_BGRA_PASSTHROUGH,
+    PRESENT_FMT_SLOT_DAMAGE, PRESENT_FMT_SWAPCHAIN, PRESENT_FRAME_BGRA, PRESENT_FRAME_MAGIC,
+    PRESENT_FRAME_OPAQUE, PRESENT_HELLO_SWAPCHAIN, PRESENT_RELEASE_MAGIC, PRESENT_REL_UNUSABLE,
+    PRESENT_SWAPCHAIN_SLOTS, PROTO_VERSION,
 };
 use clipboard::ClipboardState;
 use ime::ImeState;
@@ -149,20 +150,78 @@ fn send_all_blocking(fd: RawFd, data: &[u8]) -> Result<(), ()> {
     Ok(())
 }
 
-fn convert_bgra_to_rgba(
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum ShmPixelFormat {
+    Bgra, // Argb8888 (little-endian bytes [B, G, R, A])
+    Bgrx, // Xrgb8888 (little-endian bytes [B, G, R, X])
+    Rgba, // Abgr8888 (little-endian bytes [R, G, B, A])
+    Rgbx, // Xbgr8888 (little-endian bytes [R, G, B, X])
+}
+
+#[allow(clippy::too_many_arguments)]
+fn copy_shm_rect(
     src: &[u8],
     src_stride: usize,
     dst: &mut [u8],
     dst_stride: usize,
+    x0: usize,
+    y0: usize,
     w: usize,
     h: usize,
-    force_opaque: bool,
-) {
+    fmt: ShmPixelFormat,
+    passthrough_bgra: bool,
+) -> u16 {
+    let fmt_flags = if matches!(fmt, ShmPixelFormat::Bgra | ShmPixelFormat::Bgrx) {
+        PRESENT_FRAME_BGRA
+    } else {
+        0
+    } | if matches!(fmt, ShmPixelFormat::Bgrx | ShmPixelFormat::Rgbx) {
+        PRESENT_FRAME_OPAQUE
+    } else {
+        0
+    };
+    let raw_copy = match fmt {
+        ShmPixelFormat::Rgba => true,
+        ShmPixelFormat::Rgbx | ShmPixelFormat::Bgra | ShmPixelFormat::Bgrx => passthrough_bgra,
+    };
+    if w == 0 || h == 0 {
+        return if raw_copy { fmt_flags } else { 0 };
+    }
     let row_bytes = w * 4;
+    let x_byte = x0 * 4;
+    if raw_copy {
+        if x0 == 0 && src_stride == dst_stride && row_bytes == src_stride {
+            let start = y0 * src_stride;
+            let len = h * src_stride;
+            dst[start..start + len].copy_from_slice(&src[start..start + len]);
+        } else {
+            for y in y0..(y0 + h) {
+                let s_off = y * src_stride + x_byte;
+                let d_off = y * dst_stride + x_byte;
+                dst[d_off..d_off + row_bytes].copy_from_slice(&src[s_off..s_off + row_bytes]);
+            }
+        }
+        return fmt_flags;
+    }
+
+    if fmt == ShmPixelFormat::Rgbx {
+        for y in y0..(y0 + h) {
+            let srow = &src[y * src_stride + x_byte..y * src_stride + x_byte + row_bytes];
+            let drow = &mut dst[y * dst_stride + x_byte..y * dst_stride + x_byte + row_bytes];
+            let (schunks, _) = srow.as_chunks::<4>();
+            let (dchunks, _) = drow.as_chunks_mut::<4>();
+            for (sp, dp) in schunks.iter().zip(dchunks.iter_mut()) {
+                *dp = (u32::from_le_bytes(*sp) | 0xFF00_0000).to_le_bytes();
+            }
+        }
+        return 0;
+    }
+
+    let force_opaque = fmt == ShmPixelFormat::Bgrx;
     if force_opaque {
-        for y in 0..h {
-            let srow = &src[y * src_stride..y * src_stride + row_bytes];
-            let drow = &mut dst[y * dst_stride..y * dst_stride + row_bytes];
+        for y in y0..(y0 + h) {
+            let srow = &src[y * src_stride + x_byte..y * src_stride + x_byte + row_bytes];
+            let drow = &mut dst[y * dst_stride + x_byte..y * dst_stride + x_byte + row_bytes];
             let (schunks, _) = srow.as_chunks::<4>();
             let (dchunks, _) = drow.as_chunks_mut::<4>();
             for (sp, dp) in schunks.iter().zip(dchunks.iter_mut()) {
@@ -175,9 +234,9 @@ fn convert_bgra_to_rgba(
             }
         }
     } else {
-        for y in 0..h {
-            let srow = &src[y * src_stride..y * src_stride + row_bytes];
-            let drow = &mut dst[y * dst_stride..y * dst_stride + row_bytes];
+        for y in y0..(y0 + h) {
+            let srow = &src[y * src_stride + x_byte..y * src_stride + x_byte + row_bytes];
+            let drow = &mut dst[y * dst_stride + x_byte..y * dst_stride + x_byte + row_bytes];
             let (schunks, _) = srow.as_chunks::<4>();
             let (dchunks, _) = drow.as_chunks_mut::<4>();
             for (sp, dp) in schunks.iter().zip(dchunks.iter_mut()) {
@@ -188,6 +247,25 @@ fn convert_bgra_to_rgba(
             }
         }
     }
+    0
+}
+
+#[cfg(test)]
+fn convert_bgra_to_rgba(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    w: usize,
+    h: usize,
+    force_opaque: bool,
+) {
+    let fmt = if force_opaque {
+        ShmPixelFormat::Bgrx
+    } else {
+        ShmPixelFormat::Bgra
+    };
+    let _ = copy_shm_rect(src, src_stride, dst, dst_stride, 0, 0, w, h, fmt, false);
 }
 
 /// Premultiplied Porter-Duff source-over composite of `src` onto `dst` with clipping.
@@ -355,7 +433,16 @@ struct ShmBufferData {
     width: u32,
     height: u32,
     stride: usize,
-    force_opaque: bool,
+    fmt: ShmPixelFormat,
+}
+
+struct RetainedSwapBuffer {
+    buffer: wl_buffer::WlBuffer,
+    shm: Arc<ShmBufferData>,
+    cx: u32,
+    cy: u32,
+    eff_w: u32,
+    eff_h: u32,
 }
 
 struct SeatKeyboard {
@@ -453,10 +540,13 @@ struct WindowState {
     trailer: *mut PresentTrailer,
     swapchain_mode: bool,
     swapchain_fallback: bool,
+    host_supports_bgra: bool,
+    host_supports_slot_damage: bool,
     swap_slots: [SwapSlot; PRESENT_SWAPCHAIN_SLOTS as usize],
     next_slot: usize,
     release_buf: [u8; size_of::<PresentRelease>()],
     release_got: usize,
+    retained_swap_buf: Option<RetainedSwapBuffer>,
 
     // Staging buffer when commit arrives before present.sock handshake completes
     // or while all 3 swapchain slots are in flight.
@@ -508,10 +598,13 @@ impl WindowState {
             trailer: ptr::null_mut(),
             swapchain_mode: false,
             swapchain_fallback: false,
+            host_supports_bgra: false,
+            host_supports_slot_damage: false,
             swap_slots: [SwapSlot::empty(), SwapSlot::empty(), SwapSlot::empty()],
             next_slot: 0,
             release_buf: [0u8; size_of::<PresentRelease>()],
             release_got: 0,
+            retained_swap_buf: None,
             staging_rgba: Vec::new(),
             staging_w: 0,
             staging_h: 0,
@@ -552,9 +645,18 @@ impl WindowState {
         self.trailer = ptr::null_mut();
         self.present_ready = false;
         self.swapchain_mode = false;
+        self.host_supports_bgra = false;
+        self.host_supports_slot_damage = false;
         self.meta_got = 0;
         self.release_got = 0;
         self.next_slot = 0;
+        self.release_retained_swap_buf();
+    }
+
+    fn release_retained_swap_buf(&mut self) {
+        if let Some(ret) = self.retained_swap_buf.take() {
+            ret.buffer.release();
+        }
     }
 
     fn fire_active_callbacks(&mut self, time_ms: u32) {
@@ -574,14 +676,14 @@ impl WindowState {
         None
     }
 
-    fn send_present_frame(&mut self, slot: usize) -> bool {
+    fn send_present_frame(&mut self, slot: usize, flags: u16) -> bool {
         if self.present_fd < 0 {
             return false;
         }
         let pkt = PresentFrame {
             magic: PRESENT_FRAME_MAGIC,
             slot: slot as u8,
-            flags: 0,
+            flags,
         };
         let bytes = as_bytes(&pkt);
         let rc = unsafe {
@@ -635,15 +737,19 @@ impl WindowState {
                 return;
             }
             unsafe {
-                for y in 0..(copy_h as usize) {
-                    ptr::copy_nonoverlapping(
-                        rgba.as_ptr().add(y * src_stride),
-                        dst_ptr.add(y * dst_stride),
-                        row_bytes,
-                    );
+                if src_stride == dst_stride && row_bytes == src_stride {
+                    ptr::copy_nonoverlapping(rgba.as_ptr(), dst_ptr, row_bytes * (copy_h as usize));
+                } else {
+                    for y in 0..(copy_h as usize) {
+                        ptr::copy_nonoverlapping(
+                            rgba.as_ptr().add(y * src_stride),
+                            dst_ptr.add(y * dst_stride),
+                            row_bytes,
+                        );
+                    }
                 }
             }
-            let _ = self.send_present_frame(slot);
+            let _ = self.send_present_frame(slot, 0);
             return;
         }
 
@@ -657,10 +763,18 @@ impl WindowState {
 
         unsafe {
             let _ = trailer_write_lock(self.trailer);
-            for y in 0..(copy_h as usize) {
-                let dst_ptr = self.present_map.add(y * dst_stride);
-                let src_ptr = rgba.as_ptr().add(y * src_stride);
-                ptr::copy_nonoverlapping(src_ptr, dst_ptr, row_bytes);
+            if src_stride == dst_stride && row_bytes == src_stride {
+                ptr::copy_nonoverlapping(
+                    rgba.as_ptr(),
+                    self.present_map,
+                    row_bytes * (copy_h as usize),
+                );
+            } else {
+                for y in 0..(copy_h as usize) {
+                    let dst_ptr = self.present_map.add(y * dst_stride);
+                    let src_ptr = rgba.as_ptr().add(y * src_stride);
+                    ptr::copy_nonoverlapping(src_ptr, dst_ptr, row_bytes);
+                }
             }
             (*self.trailer).magic = MAGIC_TRLR;
             (*self.trailer).content_width = copy_w;
@@ -685,27 +799,30 @@ impl WindowState {
         }
     }
 
-    fn stage_bgra_frame(
+    fn stage_shm_frame(
         &mut self,
         src: &[u8],
         src_stride: usize,
         w: u32,
         h: u32,
-        force_opaque: bool,
+        fmt: ShmPixelFormat,
     ) {
         let dst_stride = (w as usize) * 4;
         let needed = dst_stride * (h as usize);
         if self.staging_rgba.len() < needed {
             self.staging_rgba.resize(needed, 0);
         }
-        convert_bgra_to_rgba(
+        let _ = copy_shm_rect(
             src,
             src_stride,
             &mut self.staging_rgba[..needed],
             dst_stride,
+            0,
+            0,
             w as usize,
             h as usize,
-            force_opaque,
+            fmt,
+            false,
         );
         self.staging_w = w;
         self.staging_h = h;
@@ -1403,6 +1520,38 @@ impl CompState {
                 win.close_present();
                 return;
             }
+            if let Some(ret) = win.retained_swap_buf.take() {
+                let pool_guard = ret.shm.pool.lock().unwrap();
+                let src_off = ret
+                    .shm
+                    .offset
+                    .saturating_add((ret.cy as usize).saturating_mul(ret.shm.stride))
+                    .saturating_add((ret.cx as usize).saturating_mul(4));
+                let min_end = src_off
+                    .saturating_add(
+                        ret.shm
+                            .stride
+                            .saturating_mul(ret.eff_h.saturating_sub(1) as usize),
+                    )
+                    .saturating_add((ret.eff_w as usize) * 4);
+                if ret.eff_w > 0 && ret.eff_h > 0 && min_end <= pool_guard.len {
+                    let src_slice = unsafe {
+                        std::slice::from_raw_parts(
+                            pool_guard.map.add(src_off),
+                            pool_guard.len - src_off,
+                        )
+                    };
+                    win.stage_shm_frame(
+                        src_slice,
+                        ret.shm.stride,
+                        ret.eff_w,
+                        ret.eff_h,
+                        ret.shm.fmt,
+                    );
+                }
+                drop(pool_guard);
+                ret.buffer.release();
+            }
             eprintln!(
                 "caracal-compositor: swapchain unavailable for token={}, falling back to single-MEMFD",
                 win.token
@@ -1480,7 +1629,61 @@ impl CompState {
                         let slot = rel.slot as usize;
                         if slot < win.swap_slots.len() {
                             win.swap_slots[slot].in_flight = false;
-                            win.flush_staged_frame();
+                            if let Some(ret) = win.retained_swap_buf.take() {
+                                let pool_guard = ret.shm.pool.lock().unwrap();
+                                let src_off = ret
+                                    .shm
+                                    .offset
+                                    .saturating_add(
+                                        (ret.cy as usize).saturating_mul(ret.shm.stride),
+                                    )
+                                    .saturating_add((ret.cx as usize).saturating_mul(4));
+                                let min_end = src_off
+                                    .saturating_add(
+                                        ret.shm
+                                            .stride
+                                            .saturating_mul(ret.eff_h.saturating_sub(1) as usize),
+                                    )
+                                    .saturating_add((ret.eff_w as usize) * 4);
+                                let copy_w = ret.eff_w.min(win.meta.width);
+                                let copy_h = ret.eff_h.min(win.meta.height);
+                                let dst_stride = win.meta.stride_bytes as usize;
+                                let dst_len = win.swap_slots[slot].size;
+                                let dst_ptr = win.swap_slots[slot].map;
+                                if ret.eff_w > 0
+                                    && ret.eff_h > 0
+                                    && min_end <= pool_guard.len
+                                    && !dst_ptr.is_null()
+                                    && dst_stride * (copy_h as usize) <= dst_len
+                                {
+                                    let src_slice = unsafe {
+                                        std::slice::from_raw_parts(
+                                            pool_guard.map.add(src_off),
+                                            pool_guard.len - src_off,
+                                        )
+                                    };
+                                    let dst_slice =
+                                        unsafe { std::slice::from_raw_parts_mut(dst_ptr, dst_len) };
+                                    let frame_flags = copy_shm_rect(
+                                        src_slice,
+                                        ret.shm.stride,
+                                        dst_slice,
+                                        dst_stride,
+                                        0,
+                                        0,
+                                        copy_w as usize,
+                                        copy_h as usize,
+                                        ret.shm.fmt,
+                                        win.host_supports_bgra,
+                                    );
+                                    let _ = win.send_present_frame(slot, frame_flags);
+                                }
+                                drop(pool_guard);
+                                ret.buffer.release();
+                                win.fire_active_callbacks(now_ms);
+                            } else {
+                                win.flush_staged_frame();
+                            }
                         }
                     }
                 }
@@ -1592,6 +1795,10 @@ impl CompState {
                                         } else {
                                             win.meta = meta;
                                             win.swapchain_mode = true;
+                                            win.host_supports_bgra =
+                                                (meta.format & PRESENT_FMT_BGRA_PASSTHROUGH) != 0;
+                                            win.host_supports_slot_damage =
+                                                (meta.format & PRESENT_FMT_SLOT_DAMAGE) != 0;
                                             win.present_ready = true;
                                             win.next_slot = 0;
                                             win.release_got = 0;
@@ -2456,14 +2663,17 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                             if win.base_rgba.len() != needed {
                                 win.base_rgba.resize(needed, 0);
                             }
-                            convert_bgra_to_rgba(
+                            let _ = copy_shm_rect(
                                 src_slice,
                                 shm_data.stride,
                                 &mut win.base_rgba[..needed],
                                 dst_stride,
+                                0,
+                                0,
                                 sw as usize,
                                 sh as usize,
-                                shm_data.force_opaque,
+                                shm_data.fmt,
+                                false,
                             );
                             win.base_w = sw;
                             win.base_h = sh;
@@ -2595,19 +2805,23 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                                 || (win.present_ready
                                     && (eff_w != win.meta.width || eff_h != win.meta.height)));
                         if has_subsurfaces {
+                            win.release_retained_swap_buf();
                             let dst_stride = (eff_w as usize) * 4;
                             let needed = dst_stride * (eff_h as usize);
                             if win.base_rgba.len() != needed {
                                 win.base_rgba.resize(needed, 0);
                             }
-                            convert_bgra_to_rgba(
+                            let _ = copy_shm_rect(
                                 src_slice,
                                 shm_data.stride,
                                 &mut win.base_rgba[..needed],
                                 dst_stride,
+                                0,
+                                0,
                                 eff_w as usize,
                                 eff_h as usize,
-                                shm_data.force_opaque,
+                                shm_data.fmt,
+                                false,
                             );
                             win.base_w = eff_w;
                             win.base_h = eff_h;
@@ -2623,15 +2837,16 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                             buffer.release();
                             win.fire_active_callbacks(now_ms);
                         } else if need_resize {
+                            win.release_retained_swap_buf();
                             win.width = eff_w;
                             win.height = eff_h;
                             win.resize_retries = 0;
-                            win.stage_bgra_frame(
+                            win.stage_shm_frame(
                                 src_slice,
                                 shm_data.stride,
                                 eff_w,
                                 eff_h,
-                                shm_data.force_opaque,
+                                shm_data.fmt,
                             );
                             let token = win.token;
                             win.close_present();
@@ -2651,14 +2866,17 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                                 let _ = trailer_write_lock(win.trailer);
                                 let dst_slice =
                                     std::slice::from_raw_parts_mut(win.present_map, dst_len);
-                                convert_bgra_to_rgba(
+                                let _ = copy_shm_rect(
                                     src_slice,
                                     shm_data.stride,
                                     dst_slice,
                                     dst_stride,
+                                    0,
+                                    0,
                                     copy_w as usize,
                                     copy_h as usize,
-                                    shm_data.force_opaque,
+                                    shm_data.fmt,
+                                    false,
                                 );
                                 (*win.trailer).magic = MAGIC_TRLR;
                                 (*win.trailer).content_width = copy_w;
@@ -2683,6 +2901,7 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                             win.fire_active_callbacks(now_ms);
                         } else if win.present_ready && win.swapchain_mode {
                             if let Some(slot) = win.acquire_free_swap_slot() {
+                                win.release_retained_swap_buf();
                                 let copy_w = eff_w.min(win.meta.width);
                                 let copy_h = eff_h.min(win.meta.height);
                                 let dst_stride = win.meta.stride_bytes as usize;
@@ -2691,35 +2910,51 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                                 if !dst_ptr.is_null() && dst_stride * (copy_h as usize) <= dst_len {
                                     let dst_slice =
                                         unsafe { std::slice::from_raw_parts_mut(dst_ptr, dst_len) };
-                                    convert_bgra_to_rgba(
+                                    let frame_flags = copy_shm_rect(
                                         src_slice,
                                         shm_data.stride,
                                         dst_slice,
                                         dst_stride,
+                                        0,
+                                        0,
                                         copy_w as usize,
                                         copy_h as usize,
-                                        shm_data.force_opaque,
+                                        shm_data.fmt,
+                                        win.host_supports_bgra,
                                     );
-                                    let _ = win.send_present_frame(slot);
+                                    let _ = win.send_present_frame(slot, frame_flags);
                                 }
+                                buffer.release();
+                                win.fire_active_callbacks(now_ms);
                             } else {
-                                win.stage_bgra_frame(
-                                    src_slice,
-                                    shm_data.stride,
+                                // All 3 slots in flight; retain latest wl_buffer without copying.
+                                drop(pool_guard);
+                                let retained = RetainedSwapBuffer {
+                                    buffer,
+                                    shm: shm_data,
+                                    cx,
+                                    cy,
                                     eff_w,
                                     eff_h,
-                                    shm_data.force_opaque,
-                                );
+                                };
+                                if let Some(old) = win.retained_swap_buf.replace(retained) {
+                                    old.buffer.release();
+                                }
+                                win.width = eff_w;
+                                win.height = eff_h;
+                                should_set_focus = true;
+                                if should_set_focus && state.focused_win.is_none() {
+                                    state.set_focus(Some(win_id));
+                                }
+                                return;
                             }
-                            buffer.release();
-                            win.fire_active_callbacks(now_ms);
                         } else {
-                            win.stage_bgra_frame(
+                            win.stage_shm_frame(
                                 src_slice,
                                 shm_data.stride,
                                 eff_w,
                                 eff_h,
-                                shm_data.force_opaque,
+                                shm_data.fmt,
                             );
                             buffer.release();
                             if win.present_fd < 0 {
@@ -2776,6 +3011,8 @@ impl GlobalDispatch<wl_shm::WlShm, ()> for CompState {
         let shm = data_init.init(resource, ());
         shm.format(wl_shm::Format::Argb8888);
         shm.format(wl_shm::Format::Xrgb8888);
+        shm.format(wl_shm::Format::Abgr8888);
+        shm.format(wl_shm::Format::Xbgr8888);
     }
 }
 
@@ -2822,7 +3059,10 @@ impl Dispatch<wl_shm_pool::WlShmPool, Arc<Mutex<ShmPoolData>>> for CompState {
                 format,
             } => {
                 let fmt = match format {
-                    WEnum::Value(f @ (wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888)) => f,
+                    WEnum::Value(wl_shm::Format::Argb8888) => ShmPixelFormat::Bgra,
+                    WEnum::Value(wl_shm::Format::Xrgb8888) => ShmPixelFormat::Bgrx,
+                    WEnum::Value(wl_shm::Format::Abgr8888) => ShmPixelFormat::Rgba,
+                    WEnum::Value(wl_shm::Format::Xbgr8888) => ShmPixelFormat::Rgbx,
                     _ => {
                         pool_res
                             .post_error(wl_shm::Error::InvalidFormat, "unsupported wl_shm format");
@@ -2857,7 +3097,7 @@ impl Dispatch<wl_shm_pool::WlShmPool, Arc<Mutex<ShmPoolData>>> for CompState {
                     width: width as u32,
                     height: height as u32,
                     stride: s_u,
-                    force_opaque: fmt == wl_shm::Format::Xrgb8888,
+                    fmt,
                 });
                 data_init.init(id, buf_data);
             }
@@ -3759,5 +3999,84 @@ mod tests {
         convert_bgra_to_rgba(&src, 12, &mut dst, 16, 2, 2, true);
         assert_eq!(&dst[0..8], &[30, 20, 10, 255, 70, 60, 50, 255]);
         assert_eq!(&dst[16..24], &[33, 22, 11, 255, 77, 66, 55, 255]);
+    }
+
+    #[test]
+    fn copy_shm_rect_handles_all_formats_passthrough_and_subrects() {
+        let src: [u8; 16] = [
+            10, 20, 30, 40, 50, 60, 70, 80, // row 0
+            11, 22, 33, 44, 55, 66, 77, 88, // row 1
+        ];
+        let mut dst = [0x99u8; 16];
+
+        // Rgba contiguous copy always returns 0 flags and preserves bytes.
+        let f = copy_shm_rect(
+            &src,
+            8,
+            &mut dst,
+            8,
+            0,
+            0,
+            2,
+            2,
+            ShmPixelFormat::Rgba,
+            false,
+        );
+        assert_eq!(f, 0);
+        assert_eq!(dst, src);
+
+        // Rgbx CPU copy forces alpha=255 without swapping R and B.
+        dst.fill(0);
+        let f = copy_shm_rect(
+            &src,
+            8,
+            &mut dst,
+            8,
+            0,
+            0,
+            2,
+            2,
+            ShmPixelFormat::Rgbx,
+            false,
+        );
+        assert_eq!(f, 0);
+        assert_eq!(&dst[0..8], &[10, 20, 30, 255, 50, 60, 70, 255]);
+        assert_eq!(&dst[8..16], &[11, 22, 33, 255, 55, 66, 77, 255]);
+
+        // Rgbx passthrough skips CPU loop and reports OPAQUE flag.
+        dst.fill(0);
+        let f = copy_shm_rect(&src, 8, &mut dst, 8, 0, 0, 2, 2, ShmPixelFormat::Rgbx, true);
+        assert_eq!(f, PRESENT_FRAME_OPAQUE);
+        assert_eq!(dst, src);
+
+        // Bgra passthrough reports BGRA flag and copies raw bytes.
+        dst.fill(0);
+        let f = copy_shm_rect(&src, 8, &mut dst, 8, 0, 0, 2, 2, ShmPixelFormat::Bgra, true);
+        assert_eq!(f, PRESENT_FRAME_BGRA);
+        assert_eq!(dst, src);
+
+        // Bgrx passthrough reports BGRA | OPAQUE.
+        dst.fill(0);
+        let f = copy_shm_rect(&src, 8, &mut dst, 8, 0, 0, 2, 2, ShmPixelFormat::Bgrx, true);
+        assert_eq!(f, PRESENT_FRAME_BGRA | PRESENT_FRAME_OPAQUE);
+        assert_eq!(dst, src);
+
+        // Partial sub-rect leaves untouched exterior bytes intact.
+        dst.fill(0xAA);
+        let f = copy_shm_rect(
+            &src,
+            8,
+            &mut dst,
+            8,
+            1,
+            1,
+            1,
+            1,
+            ShmPixelFormat::Bgra,
+            false,
+        );
+        assert_eq!(f, 0);
+        assert_eq!(&dst[0..12], &[0xAA; 12]);
+        assert_eq!(&dst[12..16], &[77, 66, 55, 88]);
     }
 }
