@@ -163,20 +163,28 @@ pub fn mem_read_cstr(pid: libc::pid_t, addr: u64, max_len: usize) -> Result<Vec<
     if addr == 0 || max_len == 0 {
         return Err(-libc::EFAULT);
     }
-    let mut out = Vec::with_capacity(max_len.min(256));
     let mut scratch = [0u8; 256];
     let limit = max_len - 1;
-    while out.len() < limit {
-        let cur = addr + out.len() as u64;
+    let mut out: Option<Vec<u8>> = None;
+    let mut read_len = 0usize;
+    while read_len < limit {
+        let cur = addr + read_len as u64;
         let page_rem = 4096usize - (cur as usize & 4095usize);
-        let chunk = (limit - out.len()).min(256).min(page_rem);
+        let chunk = (limit - read_len).min(256).min(page_rem);
         match mem_read(pid, cur, &mut scratch[..chunk]) {
             Ok(()) => {
                 if let Some(pos) = scratch[..chunk].iter().position(|&b| b == 0) {
-                    out.extend_from_slice(&scratch[..pos]);
-                    return Ok(out);
+                    return match out {
+                        None => Ok(scratch[..pos].to_vec()),
+                        Some(mut buf) => {
+                            buf.extend_from_slice(&scratch[..pos]);
+                            Ok(buf)
+                        }
+                    };
                 }
-                out.extend_from_slice(&scratch[..chunk]);
+                let buf = out.get_or_insert_with(|| Vec::with_capacity(limit.min(512)));
+                buf.extend_from_slice(&scratch[..chunk]);
+                read_len += chunk;
             }
             Err(e) => {
                 // Fall back to 1-byte reads near unmapped tails.
@@ -184,9 +192,11 @@ pub fn mem_read_cstr(pid: libc::pid_t, addr: u64, max_len: usize) -> Result<Vec<
                     let mut one = [0u8; 1];
                     mem_read(pid, cur, &mut one)?;
                     if one[0] == 0 {
-                        return Ok(out);
+                        return Ok(out.unwrap_or_default());
                     }
-                    out.push(one[0]);
+                    let buf = out.get_or_insert_with(|| Vec::with_capacity(limit.min(512)));
+                    buf.push(one[0]);
+                    read_len += 1;
                 } else {
                     return Err(e);
                 }

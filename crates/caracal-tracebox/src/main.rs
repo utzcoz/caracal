@@ -20,6 +20,7 @@ use std::mem::{offset_of, size_of};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 const MAX_SHEBANG_DEPTH: usize = 4;
@@ -172,6 +173,7 @@ struct VirtualLinks {
 }
 
 impl VirtualLinks {
+    #[cfg(test)]
     fn is_empty(&self) -> bool {
         self.path_to_group.is_empty()
     }
@@ -407,6 +409,14 @@ fn is_android_selinux_blocked_stat_norm_path(norm: &[u8]) -> bool {
         || norm.starts_with(b"/dev/snd/")
 }
 
+fn is_pseudo_abs_candidate(path: &[u8]) -> bool {
+    path.starts_with(b"/proc")
+        || path.starts_with(b"/sys")
+        || path.starts_with(b"/dev")
+        || path.starts_with(b"//")
+        || path.windows(2).any(|w| w == b"/.")
+}
+
 fn resolve_android_pseudo_norm_path(
     pid: libc::pid_t,
     dirfd: libc::c_int,
@@ -416,10 +426,13 @@ fn resolve_android_pseudo_norm_path(
         return None;
     }
     if guest_path[0] == b'/' {
+        if !is_pseudo_abs_candidate(guest_path) {
+            return None;
+        }
         return path_translate::path_normalize(guest_path).ok();
     }
     if dirfd >= 0 {
-        if let Some(base) = readlink_raw(&format!("/proc/{pid}/fd/{dirfd}")) {
+        if let Some(base) = readlink_proc_fd(pid, dirfd) {
             let is_pseudo = matches!(base.as_slice(), b"/sys" | b"/proc" | b"/dev")
                 || base.starts_with(b"/sys/")
                 || base.starts_with(b"/proc/")
@@ -441,9 +454,7 @@ fn is_android_devpts_norm_path(norm: &[u8]) -> bool {
 }
 
 fn is_android_devpts_fd(pid: libc::pid_t, fd: libc::c_int) -> bool {
-    fd >= 0
-        && readlink_raw(&format!("/proc/{pid}/fd/{fd}"))
-            .is_some_and(|p| is_android_devpts_norm_path(&p))
+    fd >= 0 && readlink_proc_fd(pid, fd).is_some_and(|p| is_android_devpts_norm_path(&p))
 }
 
 fn is_android_devpts_target(
@@ -526,8 +537,8 @@ fn is_android_selinux_blocked_open(
         return true;
     }
     if guest_path[0] == b'/' {
-        if let Some(fd) = parse_proc_fd_num(&norm) {
-            if let Some(target) = readlink_raw(&format!("/proc/{pid}/fd/{fd}")) {
+        if let Some(fd) = parse_proc_fd_num(&norm).and_then(|f| libc::c_int::try_from(f).ok()) {
+            if let Some(target) = readlink_proc_fd(pid, fd) {
                 return target.starts_with(b"/memfd:");
             }
         }
@@ -538,6 +549,7 @@ fn is_android_selinux_blocked_open(
 struct RunnerCfg {
     paths: Arc<Mutex<PathCtx>>,
     vlinks: Mutex<VirtualLinks>,
+    vlinks_nonempty: AtomicBool,
     loader_path: Vec<u8>,
     _cwd: Vec<u8>,
     cred: VirtCred,
@@ -554,10 +566,7 @@ impl RunnerCfg {
     }
 
     fn vlinks_is_empty(&self) -> bool {
-        self.vlinks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_empty()
+        !self.vlinks_nonempty.load(Ordering::Relaxed)
     }
 
     fn vlinks_record(&self, old_host: &[u8], new_host: &[u8]) {
@@ -565,9 +574,13 @@ impl RunnerCfg {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .record_link(old_host, new_host);
+        self.vlinks_nonempty.store(true, Ordering::Relaxed);
     }
 
     fn vlinks_live_nlink(&self, host: &[u8]) -> Option<u32> {
+        if self.vlinks_is_empty() {
+            return None;
+        }
         self.vlinks
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -697,6 +710,66 @@ fn access_exists(path: &[u8]) -> Result<(), i32> {
     }
 }
 
+fn write_dec_i64(out: &mut [u8], pos: usize, val: i64) -> Option<usize> {
+    if val < 0 {
+        return None;
+    }
+    let mut v = val as u64;
+    let mut tmp = [0u8; 20];
+    let mut n = 0usize;
+    loop {
+        tmp[n] = b'0' + (v % 10) as u8;
+        n += 1;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    if pos + n > out.len() {
+        return None;
+    }
+    for i in 0..n {
+        out[pos + i] = tmp[n - 1 - i];
+    }
+    Some(pos + n)
+}
+
+fn format_proc_fd_cstr(pid: libc::pid_t, fd: libc::c_int, out: &mut [u8; 48]) -> Option<usize> {
+    let prefix = b"/proc/";
+    out[..prefix.len()].copy_from_slice(prefix);
+    let mut pos = write_dec_i64(out, prefix.len(), i64::from(pid))?;
+    let mid = b"/fd/";
+    if pos + mid.len() > out.len() {
+        return None;
+    }
+    out[pos..pos + mid.len()].copy_from_slice(mid);
+    pos += mid.len();
+    pos = write_dec_i64(out, pos, i64::from(fd))?;
+    if pos >= out.len() {
+        return None;
+    }
+    out[pos] = 0;
+    Some(pos + 1)
+}
+
+fn readlink_proc_fd(pid: libc::pid_t, fd: libc::c_int) -> Option<Vec<u8>> {
+    let mut p = [0u8; 48];
+    let len = format_proc_fd_cstr(pid, fd, &mut p)?;
+    let mut buf = [0u8; PATH_MAX];
+    let n = unsafe {
+        libc::readlink(
+            p[..len].as_ptr().cast(),
+            buf.as_mut_ptr().cast(),
+            buf.len() - 1,
+        )
+    };
+    if n > 0 {
+        Some(buf[..n as usize].to_vec())
+    } else {
+        None
+    }
+}
+
 fn readlink_raw(path: &str) -> Option<Vec<u8>> {
     let cpath = CString::new(path).ok()?;
     let mut buf = [0u8; PATH_MAX];
@@ -738,67 +811,16 @@ fn pread_exact(fd: libc::c_int, buf: &mut [u8], off: u64) -> bool {
     true
 }
 
-fn read_elf_interp(host_path: &[u8]) -> Result<Vec<u8>, i32> {
-    let cpath = CString::new(host_path).map_err(|_| -libc::ENOENT)?;
-    let fd = unsafe { libc::open(cpath.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
-    if fd < 0 {
-        return Err(-mem_io::errno());
-    }
-
-    let result = (|| {
-        let mut eh_bytes = [0u8; size_of::<Elf64Ehdr>()];
-        if !pread_exact(fd, &mut eh_bytes, 0) {
-            return Err(-libc::ENOEXEC);
-        }
-        // SAFETY: eh_bytes is sized exactly to Elf64Ehdr and read from file header.
-        let eh: Elf64Ehdr = unsafe { std::ptr::read_unaligned(eh_bytes.as_ptr().cast()) };
-        if eh.e_ident[0..4] != ELFMAG || eh.e_ident[4] != ELFCLASS64 {
-            return Err(-libc::ENOEXEC);
-        }
-
-        let mut interp = Vec::new();
-        let limit = eh.e_phnum.min(64);
-        for i in 0..limit {
-            let mut ph_bytes = [0u8; size_of::<Elf64Phdr>()];
-            let ph_off = eh.e_phoff + u64::from(i) * u64::from(eh.e_phentsize);
-            if !pread_exact(fd, &mut ph_bytes, ph_off) {
-                break;
-            }
-            // SAFETY: ph_bytes is sized exactly to Elf64Phdr.
-            let ph: Elf64Phdr = unsafe { std::ptr::read_unaligned(ph_bytes.as_ptr().cast()) };
-            if ph.p_type == PT_INTERP && ph.p_filesz > 0 && (ph.p_filesz as usize) < PATH_MAX {
-                let mut raw = vec![0u8; ph.p_filesz as usize];
-                if pread_exact(fd, &mut raw, ph.p_offset) {
-                    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-                    interp = raw[..end].to_vec();
-                }
-                break;
-            }
-        }
-        Ok(interp)
-    })();
-
-    unsafe {
-        libc::close(fd);
-    }
-    result
+enum ExecTarget {
+    Shebang(Vec<u8>, Option<Vec<u8>>),
+    Elf(Vec<u8>),
 }
 
-fn parse_shebang(host_path: &[u8]) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
-    let cpath = CString::new(host_path).ok()?;
-    let fd = unsafe { libc::open(cpath.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
-    if fd < 0 {
+fn parse_shebang_bytes(buf: &[u8]) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
+    if buf.len() < 3 || buf[0] != b'#' || buf[1] != b'!' {
         return None;
     }
-    let mut line = [0u8; 511];
-    let n = unsafe { libc::pread(fd, line.as_mut_ptr().cast(), line.len(), 0) };
-    unsafe {
-        libc::close(fd);
-    }
-    if n < 3 || line[0] != b'#' || line[1] != b'!' {
-        return None;
-    }
-    let mut slice = &line[2..n as usize];
+    let mut slice = &buf[2..buf.len().min(513)];
     if let Some(nl) = slice.iter().position(|&b| b == b'\n') {
         slice = &slice[..nl];
     }
@@ -843,6 +865,72 @@ fn parse_shebang(host_path: &[u8]) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
     Some((interp, opt))
 }
 
+fn inspect_exec_target(host_path: &[u8]) -> Result<ExecTarget, i32> {
+    let cpath = CString::new(host_path).map_err(|_| -libc::ENOENT)?;
+    let fd = unsafe { libc::open(cpath.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(-mem_io::errno());
+    }
+
+    let result = (|| {
+        let mut head = [0u8; 4096];
+        let n = unsafe { libc::pread(fd, head.as_mut_ptr().cast(), head.len(), 0) };
+        if n <= 0 {
+            return Err(-libc::ENOEXEC);
+        }
+        let avail = &head[..n as usize];
+        if let Some((interp, opt)) = parse_shebang_bytes(avail) {
+            return Ok(ExecTarget::Shebang(interp, opt));
+        }
+        if avail.len() < size_of::<Elf64Ehdr>() {
+            return Err(-libc::ENOEXEC);
+        }
+        // SAFETY: avail.len() >= size_of::<Elf64Ehdr>().
+        let eh: Elf64Ehdr = unsafe { std::ptr::read_unaligned(avail.as_ptr().cast()) };
+        if eh.e_ident[0..4] != ELFMAG || eh.e_ident[4] != ELFCLASS64 {
+            return Err(-libc::ENOEXEC);
+        }
+
+        let mut interp = Vec::new();
+        let limit = eh.e_phnum.min(64);
+        let ph_sz = size_of::<Elf64Phdr>();
+        for i in 0..limit {
+            let ph_off = eh.e_phoff + u64::from(i) * u64::from(eh.e_phentsize);
+            let mut ph_bytes = [0u8; size_of::<Elf64Phdr>()];
+            let ph_end = ph_off.saturating_add(ph_sz as u64);
+            if (ph_end as usize) <= avail.len() && ph_off <= avail.len() as u64 {
+                ph_bytes.copy_from_slice(&avail[ph_off as usize..ph_end as usize]);
+            } else if !pread_exact(fd, &mut ph_bytes, ph_off) {
+                break;
+            }
+            // SAFETY: ph_bytes is sized exactly to Elf64Phdr.
+            let ph: Elf64Phdr = unsafe { std::ptr::read_unaligned(ph_bytes.as_ptr().cast()) };
+            if ph.p_type == PT_INTERP && ph.p_filesz > 0 && (ph.p_filesz as usize) < PATH_MAX {
+                let fsz = ph.p_filesz as usize;
+                let end_off = ph.p_offset.saturating_add(ph.p_filesz);
+                if (end_off as usize) <= avail.len() && ph.p_offset <= avail.len() as u64 {
+                    let raw = &avail[ph.p_offset as usize..end_off as usize];
+                    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+                    interp = raw[..end].to_vec();
+                } else {
+                    let mut raw = vec![0u8; fsz];
+                    if pread_exact(fd, &mut raw, ph.p_offset) {
+                        let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+                        interp = raw[..end].to_vec();
+                    }
+                }
+                break;
+            }
+        }
+        Ok(ExecTarget::Elf(interp))
+    })();
+
+    unsafe {
+        libc::close(fd);
+    }
+    result
+}
+
 #[allow(clippy::too_many_arguments)]
 fn resolve_host_path_ex_for_arg(
     cfg: &RunnerCfg,
@@ -859,7 +947,7 @@ fn resolve_host_path_ex_for_arg(
     }
     let guest_path = mem_read_cstr(pid, ptr, PATH_MAX).ok()?;
     if guest_path.is_empty() && allow_empty_dirfd {
-        return readlink_raw(&format!("/proc/{pid}/fd/{dirfd}")).map(|p| (p, false));
+        return readlink_proc_fd(pid, dirfd).map(|p| (p, false));
     }
     cfg.lock_paths()
         .guest_to_host_ex(pid, dirfd, &guest_path, follow_last)
@@ -1204,54 +1292,53 @@ fn handle_execve(cfg: &RunnerCfg, ps: &mut ProcState, cr: &mut CaracalRegs, is_e
         }
     }
 
-    // Handle #! scripts up to MAX_SHEBANG_DEPTH levels.
+    // Handle #! scripts up to MAX_SHEBANG_DEPTH levels and read ELF PT_INTERP in one pass.
     let mut cur_guest = guest_path;
     let mut cur_host = host_exec;
     let mut extra_args: Vec<Vec<u8>> = Vec::new();
     let mut depth = 0usize;
+    let mut guest_interp = Vec::new();
 
-    while depth < MAX_SHEBANG_DEPTH {
-        let Some((interp, opt)) = parse_shebang(&cur_host) else {
-            break;
-        };
-        if extra_args.len() + 3 >= MAX_SHEBANG_DEPTH * 2 {
-            break;
-        }
-        let interp_host =
-            match cfg
-                .lock_paths()
-                .guest_to_host(ps.pid, libc::AT_FDCWD, &interp, true)
+    loop {
+        match inspect_exec_target(&cur_host) {
+            Ok(ExecTarget::Elf(interp)) => {
+                guest_interp = interp;
+                break;
+            }
+            Ok(ExecTarget::Shebang(interp, opt))
+                if depth < MAX_SHEBANG_DEPTH && extra_args.len() + 3 < MAX_SHEBANG_DEPTH * 2 =>
             {
-                Ok(p) => p,
-                Err(_) => {
-                    handle_emulate_ret(ps, cr, -(libc::ENOENT as i64));
-                    return;
+                let interp_host =
+                    match cfg
+                        .lock_paths()
+                        .guest_to_host(ps.pid, libc::AT_FDCWD, &interp, true)
+                    {
+                        Ok(p) => p,
+                        Err(_) => {
+                            handle_emulate_ret(ps, cr, -(libc::ENOENT as i64));
+                            return;
+                        }
+                    };
+                // Keep script path as the last argument before original argv[1..].
+                extra_args.push(interp.clone());
+                if let Some(o) = opt {
+                    extra_args.push(o);
                 }
-            };
-
-        // Keep script path as the last argument before original argv[1..].
-        extra_args.push(interp.clone());
-        if let Some(o) = opt {
-            extra_args.push(o);
-        }
-        extra_args.push(cur_guest);
-
-        cur_guest = interp;
-        cur_host = interp_host;
-        depth += 1;
-        if parse_shebang(&cur_host).is_none() {
-            break;
+                extra_args.push(cur_guest);
+                cur_guest = interp;
+                cur_host = interp_host;
+                depth += 1;
+            }
+            Ok(ExecTarget::Shebang(_, _)) => {
+                // Reached max shebang depth; validate final target as ELF.
+                break;
+            }
+            Err(_) => {
+                handle_emulate_ret(ps, cr, -(libc::ENOEXEC as i64));
+                return;
+            }
         }
     }
-
-    // Inspect target ELF and resolve its PT_INTERP inside rootfs.
-    let guest_interp = match read_elf_interp(&cur_host) {
-        Ok(i) => i,
-        Err(_) => {
-            handle_emulate_ret(ps, cr, -(libc::ENOEXEC as i64));
-            return;
-        }
-    };
     if !guest_interp.is_empty() {
         let host_interp =
             cfg.lock_paths()
@@ -1503,14 +1590,22 @@ fn populate_and_protect_mmap(ps: &mut ProcState, cr: &mut CaracalRegs) -> bool {
     true // resume with PTRACE_SYSCALL (will stop at mprotect entry, then exit)
 }
 
-fn parse_maps_needs_anon_mprotect(maps_text: &str, start: u64, end: u64) -> bool {
+fn maps_file_needs_anon_mprotect(pid: libc::pid_t, start: u64, end: u64) -> bool {
+    use std::io::BufRead;
+    let Ok(file) = std::fs::File::open(format!("/proc/{pid}/maps")) else {
+        return false;
+    };
+    let mut reader = std::io::BufReader::new(file);
+    let mut line = String::with_capacity(192);
     let mut saw_private_path = false;
-    for line in maps_text.lines() {
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
         let mut parts = line.split_whitespace();
-        let Some(range) = parts.next() else {
-            continue;
-        };
-        let Some(perms) = parts.next() else {
+        let (Some(range), Some(perms)) = (parts.next(), parts.next()) else {
             continue;
         };
         let Some((lo_s, hi_s)) = range.split_once('-') else {
@@ -1521,7 +1616,45 @@ fn parse_maps_needs_anon_mprotect(maps_text: &str, start: u64, end: u64) -> bool
         else {
             continue;
         };
-        if vma_end <= start || vma_start >= end {
+        if vma_start >= end {
+            break;
+        }
+        if vma_end <= start {
+            continue;
+        }
+        if perms.as_bytes().get(3) != Some(&b'p') {
+            return false;
+        }
+        let _ = parts.next();
+        let _ = parts.next();
+        let _ = parts.next();
+        if parts.next().is_some_and(|path| path.starts_with('/')) {
+            saw_private_path = true;
+        }
+    }
+    saw_private_path
+}
+
+#[cfg(test)]
+fn parse_maps_needs_anon_mprotect(maps_text: &str, start: u64, end: u64) -> bool {
+    let mut saw_private_path = false;
+    for line in maps_text.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(range), Some(perms)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let Some((lo_s, hi_s)) = range.split_once('-') else {
+            continue;
+        };
+        let (Ok(vma_start), Ok(vma_end)) =
+            (u64::from_str_radix(lo_s, 16), u64::from_str_radix(hi_s, 16))
+        else {
+            continue;
+        };
+        if vma_start >= end {
+            break;
+        }
+        if vma_end <= start {
             continue;
         }
         if perms.as_bytes().get(3) != Some(&b'p') {
@@ -1556,10 +1689,7 @@ fn handle_mprotect_anon_exec_enter(ps: &mut ProcState, cr: &mut CaracalRegs) {
     if aligned_len == 0 || aligned_len > MAX_ANON_MPROTECT_LEN {
         return;
     }
-    let Ok(maps_text) = std::fs::read_to_string(format!("/proc/{}/maps", ps.pid)) else {
-        return;
-    };
-    if !parse_maps_needs_anon_mprotect(&maps_text, start, end) {
+    if !maps_file_needs_anon_mprotect(ps.pid, start, end) {
         return;
     }
     let mut saved = vec![0u8; aligned_len as usize];
@@ -1769,18 +1899,20 @@ fn handle_seccomp_stop_inner(
                 return;
             }
             libc::SYS_fstat => {
-                let fd = regs_get_arg(&cr, 0) as libc::c_int;
-                let guest_path = readlink_raw(&format!("/proc/{}/fd/{fd}", ps.pid))
-                    .map(|h| cfg.lock_paths().host_to_guest(&h));
+                let owner = if cfg.cred.is_fake_root() {
+                    (0, 0)
+                } else {
+                    let fd = regs_get_arg(&cr, 0) as libc::c_int;
+                    let guest_path =
+                        readlink_proc_fd(ps.pid, fd).map(|h| cfg.lock_paths().host_to_guest(&h));
+                    virtual_owner_for_guest_path(&cfg.cred, guest_path.as_deref())
+                };
                 ps.restore_arg0_idx = None;
                 ps.restore_arg0_val = 0;
                 ps.stat_buf_addr = regs_get_arg(&cr, 1);
                 ps.stat_is_statx = false;
                 ps.stat_nlink = None;
-                ps.stat_owner = Some(virtual_owner_for_guest_path(
-                    &cfg.cred,
-                    guest_path.as_deref(),
-                ));
+                ps.stat_owner = Some(owner);
                 ps.pend = Pend::StatFixup;
                 return;
             }
@@ -2075,22 +2207,28 @@ fn handle_seccomp_stop_inner(
         let need_owner = cfg.cred.enabled && matches!(nr, libc::SYS_newfstatat | SYS_STATX);
         let skip_rewrite = orig_ptr == 0 || (allow_empty_path && guest_path.is_empty());
         if skip_rewrite {
-            let empty_host =
-                if (need_nlink || need_owner) && allow_empty_path && guest_path.is_empty() {
-                    readlink_raw(&format!("/proc/{}/fd/{dirfd}", ps.pid))
-                } else {
-                    None
-                };
+            let empty_host = if (need_nlink || (need_owner && !cfg.cred.is_fake_root()))
+                && allow_empty_path
+                && guest_path.is_empty()
+            {
+                readlink_proc_fd(ps.pid, dirfd)
+            } else {
+                None
+            };
             let stat_nlink = if need_nlink {
                 empty_host.as_deref().and_then(|h| cfg.vlinks_live_nlink(h))
             } else {
                 None
             };
             let stat_owner = if need_owner && allow_empty_path && guest_path.is_empty() {
-                let gp = empty_host
-                    .as_deref()
-                    .map(|h| cfg.lock_paths().host_to_guest(h));
-                Some(virtual_owner_for_guest_path(&cfg.cred, gp.as_deref()))
+                if cfg.cred.is_fake_root() {
+                    Some((0, 0))
+                } else {
+                    let gp = empty_host
+                        .as_deref()
+                        .map(|h| cfg.lock_paths().host_to_guest(h));
+                    Some(virtual_owner_for_guest_path(&cfg.cred, gp.as_deref()))
+                }
             } else {
                 None
             };
@@ -2108,6 +2246,9 @@ fn handle_seccomp_stop_inner(
                 ps.pend = Pend::StatFixup;
             }
             return;
+        }
+        if nr == libc::SYS_unlinkat {
+            cfg.lock_paths().invalidate_symlink_cache();
         }
         match rewrite_guest_path_arg(
             cfg,
@@ -2128,11 +2269,15 @@ fn handle_seccomp_stop_inner(
                     None
                 };
                 let stat_owner = if need_owner {
-                    let gp = host_opt
-                        .as_deref()
-                        .map(|h| cfg.lock_paths().host_to_guest(h))
-                        .unwrap_or_else(|| guest_path.clone());
-                    Some(virtual_owner_for_guest_path(&cfg.cred, Some(&gp)))
+                    if cfg.cred.is_fake_root() {
+                        Some((0, 0))
+                    } else {
+                        let gp = host_opt
+                            .as_deref()
+                            .map(|h| cfg.lock_paths().host_to_guest(h))
+                            .unwrap_or_else(|| guest_path.clone());
+                        Some(virtual_owner_for_guest_path(&cfg.cred, Some(&gp)))
+                    }
                 } else {
                     None
                 };
@@ -2171,6 +2316,7 @@ fn handle_seccomp_stop_inner(
     }
 
     if nr == libc::SYS_symlinkat {
+        cfg.lock_paths().invalidate_symlink_cache();
         let newdirfd = regs_get_arg(&cr, 1) as libc::c_int;
         match rewrite_path_arg(cfg, ps.pid, &mut cr, 2, newdirfd, false, scratch, true) {
             Ok(Some(orig0)) => {
@@ -2186,6 +2332,7 @@ fn handle_seccomp_stop_inner(
     }
 
     if matches!(nr, libc::SYS_renameat | SYS_RENAMEAT2 | libc::SYS_linkat) {
+        cfg.lock_paths().invalidate_symlink_cache();
         let is_linkat = nr == libc::SYS_linkat;
         let d0 = regs_get_arg(&cr, 0) as libc::c_int;
         let d1 = regs_get_arg(&cr, 2) as libc::c_int;
@@ -2371,74 +2518,78 @@ fn handle_seccomp_stop_inner(
 
     if is_single_arg0 {
         #[cfg(target_arch = "x86_64")]
+        if matches!(nr, libc::SYS_unlink | libc::SYS_rmdir) {
+            cfg.lock_paths().invalidate_symlink_cache();
+        }
+        #[cfg(target_arch = "x86_64")]
         let chown_fallback = matches!(nr, libc::SYS_chown | libc::SYS_lchown)
             && should_emulate_chown_eperm(&cfg.cred, regs_get_arg(&cr, 1), regs_get_arg(&cr, 2));
         #[cfg(not(target_arch = "x86_64"))]
         let chown_fallback = false;
         #[cfg(target_arch = "x86_64")]
-        let (stat_nlink, stat_owner) = if matches!(nr, libc::SYS_stat | libc::SYS_lstat) {
-            let need_nlink = !cfg.vlinks_is_empty();
-            let need_owner = cfg.cred.enabled;
-            if need_nlink || need_owner {
-                let host_opt = resolve_host_path_for_arg(
+        let is_legacy_stat = matches!(nr, libc::SYS_stat | libc::SYS_lstat);
+        #[cfg(not(target_arch = "x86_64"))]
+        let is_legacy_stat = false;
+        let orig_ptr = regs_get_arg(&cr, 0);
+        let rewrite_res = if orig_ptr == 0 {
+            Ok((None, None))
+        } else {
+            match mem_read_cstr(ps.pid, orig_ptr, PATH_MAX) {
+                Ok(gp) => rewrite_guest_path_arg(
                     cfg,
                     ps.pid,
-                    &cr,
+                    &mut cr,
                     0,
+                    orig_ptr,
+                    &gp,
                     libc::AT_FDCWD,
                     follow_arg0,
-                    false,
-                );
-                let nlink = if need_nlink {
-                    host_opt.as_deref().and_then(|h| cfg.vlinks_live_nlink(h))
-                } else {
-                    None
-                };
-                let owner = if need_owner {
-                    let gp = host_opt
-                        .as_deref()
-                        .map(|h| cfg.lock_paths().host_to_guest(h));
-                    Some(virtual_owner_for_guest_path(&cfg.cred, gp.as_deref()))
-                } else {
-                    None
-                };
-                (nlink, owner)
-            } else {
-                (None, None)
+                    scratch,
+                    deny_ro0,
+                ),
+                Err(_) => Ok((None, None)),
             }
-        } else {
-            (None, None)
         };
-        #[cfg(not(target_arch = "x86_64"))]
-        let (stat_nlink, stat_owner): (Option<u32>, Option<(u32, u32)>) = (None, None);
-        match rewrite_path_arg(
-            cfg,
-            ps.pid,
-            &mut cr,
-            0,
-            libc::AT_FDCWD,
-            follow_arg0,
-            scratch,
-            deny_ro0,
-        ) {
-            Ok(Some(orig0)) => {
-                let _ = regs_set(ps.pid, &cr);
-                ps.restore_arg0_idx = Some(0);
-                ps.restore_arg0_val = orig0;
-                ps.pend = if chown_fallback {
-                    Pend::ChownFallback
-                } else if stat_nlink.is_some() || stat_owner.is_some() {
-                    ps.stat_buf_addr = regs_get_arg(&cr, 1);
-                    ps.stat_is_statx = false;
-                    ps.stat_nlink = stat_nlink;
-                    ps.stat_owner = stat_owner;
-                    Pend::StatFixup
+        match rewrite_res {
+            Ok((orig_opt, host_opt)) => {
+                let (stat_nlink, stat_owner) = if is_legacy_stat {
+                    let nlink = if !cfg.vlinks_is_empty() {
+                        host_opt.as_deref().and_then(|h| cfg.vlinks_live_nlink(h))
+                    } else {
+                        None
+                    };
+                    let owner = if cfg.cred.enabled {
+                        if cfg.cred.is_fake_root() {
+                            Some((0, 0))
+                        } else {
+                            let gp = host_opt
+                                .as_deref()
+                                .map(|h| cfg.lock_paths().host_to_guest(h));
+                            Some(virtual_owner_for_guest_path(&cfg.cred, gp.as_deref()))
+                        }
+                    } else {
+                        None
+                    };
+                    (nlink, owner)
                 } else {
-                    Pend::RestoreOne
+                    (None, None)
                 };
-            }
-            Ok(None) => {
-                if chown_fallback {
+                if let Some(orig0) = orig_opt {
+                    let _ = regs_set(ps.pid, &cr);
+                    ps.restore_arg0_idx = Some(0);
+                    ps.restore_arg0_val = orig0;
+                    ps.pend = if chown_fallback {
+                        Pend::ChownFallback
+                    } else if stat_nlink.is_some() || stat_owner.is_some() {
+                        ps.stat_buf_addr = regs_get_arg(&cr, 1);
+                        ps.stat_is_statx = false;
+                        ps.stat_nlink = stat_nlink;
+                        ps.stat_owner = stat_owner;
+                        Pend::StatFixup
+                    } else {
+                        Pend::RestoreOne
+                    };
+                } else if chown_fallback {
                     ps.restore_arg0_idx = None;
                     ps.restore_arg0_val = 0;
                     ps.pend = Pend::ChownFallback;
@@ -2460,6 +2611,7 @@ fn handle_seccomp_stop_inner(
     #[cfg(target_arch = "x86_64")]
     {
         if nr == libc::SYS_symlink {
+            cfg.lock_paths().invalidate_symlink_cache();
             match rewrite_path_arg(
                 cfg,
                 ps.pid,
@@ -2482,6 +2634,7 @@ fn handle_seccomp_stop_inner(
             return;
         }
         if nr == libc::SYS_rename || nr == libc::SYS_link {
+            cfg.lock_paths().invalidate_symlink_cache();
             let is_link = nr == libc::SYS_link;
             let (old_host, new_host_ex) = if is_link {
                 (
@@ -2721,6 +2874,7 @@ fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
                     if unsafe { libc::symlink(target_c.as_ptr(), link_c.as_ptr()) } != 0 {
                         return Err(mem_io::errno());
                     }
+                    cfg.lock_paths().invalidate_symlink_cache();
                     Ok(())
                 })();
                 if let Err(err) = link_ok {
@@ -3047,6 +3201,7 @@ fn main() -> ExitCode {
     let cfg = RunnerCfg {
         paths,
         vlinks: Mutex::new(VirtualLinks::default()),
+        vlinks_nonempty: AtomicBool::new(false),
         loader_path,
         _cwd: cwd,
         cred,

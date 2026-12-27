@@ -1,9 +1,15 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::CString;
+use std::time::{Duration, Instant};
 
 pub const MAX_BINDS: usize = 32;
 pub const PATH_MAX: usize = 4096;
 const NAME_MAX: usize = 255;
 const MAX_SYMLINK_DEPTH: usize = 40;
+const SYMLINK_CACHE_MAX_ENTRIES: usize = 2048;
+const SYMLINK_CACHE_TTL: Duration = Duration::from_millis(500);
+const SYMLINK_CACHE_TTL_CHECK_STRIDE: u32 = 64;
 
 struct BindEntry {
     host: Vec<u8>,
@@ -11,9 +17,63 @@ struct BindEntry {
     readonly: bool,
 }
 
+struct SymlinkCache {
+    entries: HashMap<Vec<u8>, Option<Vec<u8>>>,
+    last_refresh: Instant,
+    checks: u32,
+}
+
+impl SymlinkCache {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            last_refresh: Instant::now(),
+            checks: 0,
+        }
+    }
+
+    fn maybe_expire(&mut self) {
+        self.checks = self.checks.wrapping_add(1);
+        if self.checks & (SYMLINK_CACHE_TTL_CHECK_STRIDE - 1) == 0
+            && !self.entries.is_empty()
+            && self.last_refresh.elapsed() >= SYMLINK_CACHE_TTL
+        {
+            self.entries.clear();
+            self.last_refresh = Instant::now();
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.last_refresh = Instant::now();
+    }
+
+    fn get(&mut self, key: &[u8]) -> Option<Option<&[u8]>> {
+        self.maybe_expire();
+        self.entries.get(key).map(|v| v.as_deref())
+    }
+
+    fn insert(&mut self, key: &[u8], val: Option<Vec<u8>>) {
+        if self.entries.len() >= SYMLINK_CACHE_MAX_ENTRIES {
+            self.entries.clear();
+            self.last_refresh = Instant::now();
+        }
+        self.entries.insert(key.to_vec(), val);
+    }
+}
+
 pub struct PathCtx {
     pub rootfs: Vec<u8>,
     binds: Vec<BindEntry>,
+    bind_first_bytes: [bool; 256],
+    has_root_bind: bool,
+    symlink_cache: RefCell<SymlinkCache>,
+}
+
+enum ReadlinkRes {
+    Link(Vec<u8>),
+    NotLink,
+    Missing,
 }
 
 fn starts_with_dir(path: &[u8], prefix: &[u8]) -> bool {
@@ -117,22 +177,85 @@ fn canonicalize_bind_host(host: &[u8]) -> Result<Vec<u8>, i32> {
     Ok(norm)
 }
 
-fn read_proc_link(pid: libc::pid_t, sub: &str) -> Result<Vec<u8>, i32> {
-    let p = CString::new(format!("/proc/{pid}/{sub}")).map_err(|_| -libc::EINVAL)?;
+fn write_dec_i64(out: &mut [u8], pos: usize, val: i64) -> Option<usize> {
+    if val < 0 {
+        return None;
+    }
+    let mut v = val as u64;
+    let mut tmp = [0u8; 20];
+    let mut n = 0usize;
+    loop {
+        tmp[n] = b'0' + (v % 10) as u8;
+        n += 1;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    if pos + n > out.len() {
+        return None;
+    }
+    for i in 0..n {
+        out[pos + i] = tmp[n - 1 - i];
+    }
+    Some(pos + n)
+}
+
+fn readlink_cstr_buf(cpath: &[u8]) -> Result<Vec<u8>, i32> {
     let mut buf = [0u8; PATH_MAX];
-    let n = unsafe { libc::readlink(p.as_ptr(), buf.as_mut_ptr().cast(), buf.len() - 1) };
+    let n = unsafe {
+        libc::readlink(
+            cpath.as_ptr().cast(),
+            buf.as_mut_ptr().cast(),
+            buf.len() - 1,
+        )
+    };
     if n < 0 {
         return Err(-crate::mem_io::errno());
     }
     Ok(buf[..n as usize].to_vec())
 }
 
-fn readlink_host_cstr(path_nul: &[u8]) -> Option<Vec<u8>> {
+fn read_proc_cwd(pid: libc::pid_t) -> Result<Vec<u8>, i32> {
+    let mut p = [0u8; 48];
+    let prefix = b"/proc/";
+    p[..prefix.len()].copy_from_slice(prefix);
+    let mut pos = write_dec_i64(&mut p, prefix.len(), i64::from(pid)).ok_or(-libc::EINVAL)?;
+    let suffix = b"/cwd\0";
+    if pos + suffix.len() > p.len() {
+        return Err(-libc::EINVAL);
+    }
+    p[pos..pos + suffix.len()].copy_from_slice(suffix);
+    pos += suffix.len();
+    readlink_cstr_buf(&p[..pos])
+}
+
+fn read_proc_fd(pid: libc::pid_t, dirfd: libc::c_int) -> Result<Vec<u8>, i32> {
+    let mut p = [0u8; 48];
+    let prefix = b"/proc/";
+    p[..prefix.len()].copy_from_slice(prefix);
+    let mut pos = write_dec_i64(&mut p, prefix.len(), i64::from(pid)).ok_or(-libc::EINVAL)?;
+    let mid = b"/fd/";
+    if pos + mid.len() > p.len() {
+        return Err(-libc::EINVAL);
+    }
+    p[pos..pos + mid.len()].copy_from_slice(mid);
+    pos += mid.len();
+    pos = write_dec_i64(&mut p, pos, i64::from(dirfd)).ok_or(-libc::EINVAL)?;
+    if pos >= p.len() {
+        return Err(-libc::EINVAL);
+    }
+    p[pos] = 0;
+    pos += 1;
+    readlink_cstr_buf(&p[..pos])
+}
+
+fn readlink_host_cstr(path_nul: &[u8]) -> ReadlinkRes {
     if path_nul.len() <= 1 || path_nul.last() != Some(&0) {
-        return None;
+        return ReadlinkRes::Missing;
     }
     if path_nul[..path_nul.len() - 1].contains(&0) {
-        return None;
+        return ReadlinkRes::Missing;
     }
     let mut buf = [0u8; PATH_MAX];
     let n = unsafe {
@@ -143,9 +266,18 @@ fn readlink_host_cstr(path_nul: &[u8]) -> Option<Vec<u8>> {
         )
     };
     if n > 0 {
-        Some(buf[..n as usize].to_vec())
+        ReadlinkRes::Link(buf[..n as usize].to_vec())
+    } else if n == 0 {
+        ReadlinkRes::NotLink
     } else {
-        None
+        let e = crate::mem_io::errno();
+        if e == libc::EINVAL {
+            ReadlinkRes::NotLink
+        } else if e == libc::ENOENT || e == libc::ENOTDIR {
+            ReadlinkRes::Missing
+        } else {
+            ReadlinkRes::NotLink
+        }
     }
 }
 
@@ -165,7 +297,58 @@ impl PathCtx {
         Ok(Self {
             rootfs: r,
             binds: Vec::new(),
+            bind_first_bytes: [false; 256],
+            has_root_bind: false,
+            symlink_cache: RefCell::new(SymlinkCache::new()),
         })
+    }
+
+    fn rebuild_bind_index(&mut self) {
+        self.binds.sort_by_key(|a| std::cmp::Reverse(a.guest.len()));
+        self.bind_first_bytes = [false; 256];
+        self.has_root_bind = false;
+        for b in &self.binds {
+            if b.guest == b"/" {
+                self.has_root_bind = true;
+            } else if let Some(&fb) = b.guest.get(1) {
+                self.bind_first_bytes[usize::from(fb)] = true;
+            }
+        }
+        self.symlink_cache.borrow_mut().clear();
+    }
+
+    pub fn invalidate_symlink_cache(&self) {
+        self.symlink_cache.borrow_mut().clear();
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn has_override_bind(&self, norm_guest: &[u8]) -> bool {
+        if !self.has_root_bind {
+            let Some(&fb) = norm_guest.get(1) else {
+                return false;
+            };
+            if !self.bind_first_bytes[usize::from(fb)] {
+                return false;
+            }
+        }
+        self.binds
+            .iter()
+            .any(|b| b.host != b.guest && starts_with_dir(norm_guest, &b.guest))
+    }
+
+    fn has_bind_under(&self, norm_guest: &[u8]) -> bool {
+        if norm_guest == b"/" {
+            return !self.binds.is_empty();
+        }
+        let Some(&fb) = norm_guest.get(1) else {
+            return false;
+        };
+        if !self.bind_first_bytes[usize::from(fb)] {
+            return false;
+        }
+        self.binds
+            .iter()
+            .any(|b| starts_with_dir(&b.guest, norm_guest))
     }
 
     pub fn add_bind(&mut self, host: &[u8], guest: &[u8]) -> Result<(), i32> {
@@ -183,6 +366,7 @@ impl PathCtx {
         if let Some(existing) = self.binds.iter_mut().find(|b| b.guest == gnorm) {
             existing.host = hnorm;
             existing.readonly = readonly;
+            self.rebuild_bind_index();
             return Ok(());
         }
         if self.binds.len() >= MAX_BINDS {
@@ -193,6 +377,7 @@ impl PathCtx {
             guest: gnorm,
             readonly,
         });
+        self.rebuild_bind_index();
         Ok(())
     }
 
@@ -203,6 +388,7 @@ impl PathCtx {
         }
         if let Some(idx) = self.binds.iter().position(|b| b.guest == gnorm) {
             self.binds.remove(idx);
+            self.rebuild_bind_index();
             Ok(())
         } else {
             Err(-libc::ENOENT)
@@ -270,28 +456,30 @@ impl PathCtx {
         out: &mut Vec<u8>,
     ) -> Result<(bool, bool), i32> {
         out.clear();
-        let mut best: Option<usize> = None;
-        let mut best_len = 0usize;
-        for (i, b) in self.binds.iter().enumerate() {
-            if starts_with_dir(norm_guest, &b.guest) && b.guest.len() > best_len {
-                best = Some(i);
-                best_len = b.guest.len();
-            }
-        }
-        if let Some(idx) = best {
-            let b = &self.binds[idx];
-            let rest = &norm_guest[b.guest.len()..];
-            if b.host == b"/" {
-                if rest.is_empty() {
-                    out.push(b'/');
+        let may_match_bind = self.has_root_bind
+            || norm_guest
+                .get(1)
+                .is_some_and(|&fb| self.bind_first_bytes[usize::from(fb)]);
+        if may_match_bind {
+            // `binds` is sorted by `guest.len()` descending, so the first match is the longest.
+            if let Some(b) = self
+                .binds
+                .iter()
+                .find(|b| starts_with_dir(norm_guest, &b.guest))
+            {
+                let rest = &norm_guest[b.guest.len()..];
+                if b.host == b"/" {
+                    if rest.is_empty() {
+                        out.push(b'/');
+                    } else {
+                        out.extend_from_slice(rest);
+                    }
                 } else {
+                    out.extend_from_slice(&b.host);
                     out.extend_from_slice(rest);
                 }
-            } else {
-                out.extend_from_slice(&b.host);
-                out.extend_from_slice(rest);
+                return Ok((true, b.readonly));
             }
-            return Ok((true, b.readonly));
         }
 
         if norm_guest == b"/" {
@@ -334,9 +522,9 @@ impl PathCtx {
             guest_path.to_vec()
         } else {
             let base_host = if dirfd == libc::AT_FDCWD {
-                read_proc_link(pid, "cwd")?
+                read_proc_cwd(pid)?
             } else {
-                read_proc_link(pid, &format!("fd/{dirfd}"))?
+                read_proc_fd(pid, dirfd)?
             };
             let base_guest = self.host_to_guest(&base_host);
             if base_guest.len() + 1 + guest_path.len() >= PATH_MAX {
@@ -355,6 +543,7 @@ impl PathCtx {
         let mut candidate_host: Vec<u8> = Vec::with_capacity(self.rootfs.len() + pending.len() + 2);
         let mut sym_depth = 0usize;
         let mut pos = 0usize;
+        let mut ancestor_missing = false;
 
         while pos < pending.len() {
             while pos < pending.len() && pending[pos] == b'/' {
@@ -388,6 +577,7 @@ impl PathCtx {
                         }
                     }
                 }
+                ancestor_missing = false;
                 continue;
             }
 
@@ -414,13 +604,47 @@ impl PathCtx {
                 if is_last {
                     return Ok((candidate_host, readonly));
                 }
+                ancestor_missing = false;
                 continue;
             }
 
-            if !is_last || follow_last_symlink {
-                candidate_host.push(0);
-                let link_opt = readlink_host_cstr(&candidate_host);
-                candidate_host.pop();
+            if (!is_last || follow_last_symlink) && !ancestor_missing {
+                let cached = self
+                    .symlink_cache
+                    .borrow_mut()
+                    .get(&resolved_guest)
+                    .map(|opt| opt.map(|slice| slice.to_vec()));
+                let link_opt = match cached {
+                    Some(opt) => opt,
+                    None => {
+                        candidate_host.push(0);
+                        let res = readlink_host_cstr(&candidate_host);
+                        candidate_host.pop();
+                        match res {
+                            ReadlinkRes::Link(target) => {
+                                self.symlink_cache
+                                    .borrow_mut()
+                                    .insert(&resolved_guest, Some(target.clone()));
+                                Some(target)
+                            }
+                            ReadlinkRes::NotLink => {
+                                self.symlink_cache
+                                    .borrow_mut()
+                                    .insert(&resolved_guest, None);
+                                None
+                            }
+                            ReadlinkRes::Missing => {
+                                // Do not cache missing paths so newly created files/symlinks
+                                // are immediately visible. Skip deeper readlinks unless a bind
+                                // could still exist underneath this guest prefix.
+                                if !self.has_bind_under(&resolved_guest) {
+                                    ancestor_missing = true;
+                                }
+                                None
+                            }
+                        }
+                    }
+                };
                 if let Some(link_target) = link_opt {
                     resolved_guest.truncate(prev_len);
                     sym_depth += 1;
@@ -440,6 +664,7 @@ impl PathCtx {
                     new_pending.extend_from_slice(rem);
                     pending = new_pending;
                     pos = 0;
+                    ancestor_missing = false;
                     continue;
                 }
             }
@@ -718,6 +943,81 @@ mod tests {
             ctx.guest_to_host_ex(pid, libc::AT_FDCWD, b"/mnt/future", false),
             Ok((real_future_bytes, false))
         );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn symlink_cache_invalidation_missing_paths_and_override_bind() {
+        let uniq = format!(
+            "caracal-cache-{}-{}",
+            unsafe { libc::getpid() },
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let root = std::env::temp_dir().join(uniq);
+        std::fs::create_dir_all(root.join("dir")).unwrap();
+        std::fs::write(root.join("dir/a.txt"), b"a").unwrap();
+        std::fs::write(root.join("dir/b.txt"), b"b").unwrap();
+        std::os::unix::fs::symlink("/dir/a.txt", root.join("link")).unwrap();
+
+        let mut ctx = PathCtx::new(root.to_str().unwrap().as_bytes()).unwrap();
+        let pid = unsafe { libc::getpid() };
+        let canon = root.canonicalize().unwrap();
+        let a_path = canon
+            .join("dir/a.txt")
+            .to_str()
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+        let b_path = canon
+            .join("dir/b.txt")
+            .to_str()
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+
+        // Populate cache and confirm hit returns target a.
+        assert_eq!(
+            ctx.guest_to_host_ex(pid, libc::AT_FDCWD, b"/link", true),
+            Ok((a_path.clone(), false))
+        );
+        // Replace symlink on disk; before invalidation cache still returns target a.
+        std::fs::remove_file(root.join("link")).unwrap();
+        std::os::unix::fs::symlink("/dir/b.txt", root.join("link")).unwrap();
+        assert_eq!(
+            ctx.guest_to_host_ex(pid, libc::AT_FDCWD, b"/link", true),
+            Ok((a_path, false))
+        );
+        // After invalidation, lookup sees target b.
+        ctx.invalidate_symlink_cache();
+        assert_eq!(
+            ctx.guest_to_host_ex(pid, libc::AT_FDCWD, b"/link", true),
+            Ok((b_path.clone(), false))
+        );
+
+        // Missing components must not poison newly created symlinks.
+        let _ = ctx.guest_to_host_ex(pid, libc::AT_FDCWD, b"/newdir/later_link", true);
+        std::fs::create_dir_all(root.join("newdir")).unwrap();
+        std::os::unix::fs::symlink("/dir/b.txt", root.join("newdir/later_link")).unwrap();
+        assert_eq!(
+            ctx.guest_to_host_ex(pid, libc::AT_FDCWD, b"/newdir/later_link", true),
+            Ok((b_path, false))
+        );
+
+        // Override bind detects synthetic overrides while ignoring identity binds like /proc:/proc.
+        ctx.add_default_binds();
+        assert!(!ctx.has_override_bind(b"/proc/sys/fs/inotify/max_user_watches"));
+        let synth = root.join("dir/a.txt");
+        ctx.add_bind(
+            synth.to_str().unwrap().as_bytes(),
+            b"/proc/sys/fs/inotify/max_user_watches",
+        )
+        .unwrap();
+        assert!(ctx.has_override_bind(b"/proc/sys/fs/inotify/max_user_watches"));
+        assert!(!ctx.has_override_bind(b"/proc/bus/pci/devices"));
 
         let _ = std::fs::remove_dir_all(&root);
     }
