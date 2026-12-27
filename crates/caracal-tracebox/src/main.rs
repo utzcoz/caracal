@@ -345,6 +345,20 @@ fn is_android_cgroup_norm_path(norm: &[u8]) -> bool {
         || norm.starts_with(b"/dev/stune/")
 }
 
+fn is_android_selinux_blocked_stat_norm_path(norm: &[u8]) -> bool {
+    is_android_cgroup_norm_path(norm)
+        || norm == b"/sys/devices/system/clocksource"
+        || norm.starts_with(b"/sys/devices/system/clocksource/")
+}
+
+fn is_android_selinux_blocked_stat_path(guest_path: &[u8]) -> bool {
+    let Ok(norm) = path_translate::path_normalize(guest_path) else {
+        return false;
+    };
+    is_android_selinux_blocked_stat_norm_path(&norm)
+}
+
+#[cfg(test)]
 fn is_android_cgroup_path(guest_path: &[u8]) -> bool {
     let Ok(norm) = path_translate::path_normalize(guest_path) else {
         return false;
@@ -375,7 +389,7 @@ fn is_android_selinux_blocked_static_path(norm_path: &[u8]) -> bool {
         || norm_path.starts_with(b"/sys/class/dmi/")
         || norm_path == b"/sys/firmware/dmi"
         || norm_path.starts_with(b"/sys/firmware/dmi/")
-        || is_android_cgroup_norm_path(norm_path)
+        || is_android_selinux_blocked_stat_norm_path(norm_path)
     {
         return true;
     }
@@ -1919,7 +1933,7 @@ fn handle_seccomp_stop_inner(
                 nr,
                 libc::SYS_newfstatat | SYS_STATX | libc::SYS_faccessat | SYS_FACCESSAT2
             )
-            && is_android_cgroup_path(&guest_path)
+            && is_android_selinux_blocked_stat_path(&guest_path)
         {
             handle_emulate_ret(ps, &mut cr, -(libc::ENOENT as i64));
             return;
@@ -2164,7 +2178,7 @@ fn handle_seccomp_stop_inner(
         let orig_ptr = regs_get_arg(&cr, 0);
         if orig_ptr != 0 {
             if let Ok(gp) = mem_read_cstr(ps.pid, orig_ptr, PATH_MAX) {
-                if is_android_cgroup_path(&gp) {
+                if is_android_selinux_blocked_stat_path(&gp) {
                     handle_emulate_ret(ps, &mut cr, -(libc::ENOENT as i64));
                     return;
                 }
@@ -2200,7 +2214,7 @@ fn handle_seccomp_stop_inner(
         let orig_ptr = regs_get_arg(&cr, 0);
         if orig_ptr != 0 {
             if let Ok(gp) = mem_read_cstr(ps.pid, orig_ptr, PATH_MAX) {
-                if is_android_cgroup_path(&gp) {
+                if is_android_selinux_blocked_stat_path(&gp) {
                     handle_emulate_ret(ps, &mut cr, -(libc::ENOENT as i64));
                     return;
                 }
@@ -3938,6 +3952,18 @@ mod tests {
         assert!(is_android_selinux_blocked_static_path(b"/sys/firmware/dmi"));
         assert!(is_android_selinux_blocked_static_path(
             b"/sys/firmware/dmi/tables/DMI"
+        ));
+        assert!(is_android_selinux_blocked_static_path(
+            b"/sys/devices/system/clocksource"
+        ));
+        assert!(is_android_selinux_blocked_static_path(
+            b"/sys/devices/system/clocksource/clocksource0/current_clocksource"
+        ));
+        assert!(is_android_selinux_blocked_stat_path(
+            b"/sys/devices/system/clocksource"
+        ));
+        assert!(is_android_selinux_blocked_stat_path(
+            b"/sys/devices/system/clocksource/clocksource0/current_clocksource"
         ));
         assert!(is_android_selinux_blocked_static_path(
             b"/sys/fs/cgroup/memory.max"
