@@ -45,7 +45,10 @@ internal fun resolveEffectiveLaunchExec(exec: String, quirkProfile: String = "")
                 "printf '[Behavior]\\nOpenAfterStart=true\\n\\n[Dialogs]\\nFirstRun=false\\n' " +
                 "> \"\$CFG\"; " +
                 "fi; exec $trimmed"
-        basename == "goldendict" -> "export GOLDENDICT_FORCE_WAYLAND=1; exec $trimmed"
+        basename == "goldendict" ->
+            "export GOLDENDICT_FORCE_WAYLAND=1 " +
+                "QTWEBENGINE_CHROMIUM_FLAGS=\"$QTWEBENGINE_CHROMIUM_FLAGS_DEFAULT " +
+                "--disable-gpu --disable-gpu-compositing\"; exec $trimmed"
         basename == "libreoffice" && "--nologo" !in trimmed -> "$trimmed --nologo"
         else -> trimmed
     }

@@ -75,7 +75,9 @@ class RenderAndLaunchConfigTest {
         assertEquals("libreoffice --nologo", resolveEffectiveLaunchExec("libreoffice"))
         assertEquals("libreoffice --nologo", resolveEffectiveLaunchExec("libreoffice --nologo"))
         assertEquals(
-            "export GOLDENDICT_FORCE_WAYLAND=1; exec goldendict",
+            "export GOLDENDICT_FORCE_WAYLAND=1 " +
+                "QTWEBENGINE_CHROMIUM_FLAGS=\"$QTWEBENGINE_CHROMIUM_FLAGS_DEFAULT " +
+                "--disable-gpu --disable-gpu-compositing\"; exec goldendict",
             resolveEffectiveLaunchExec("goldendict"),
         )
         assertEquals("kate", resolveEffectiveLaunchExec("kate"))
