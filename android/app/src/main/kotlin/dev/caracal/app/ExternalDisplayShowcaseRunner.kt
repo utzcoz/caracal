@@ -88,15 +88,16 @@ internal class ExternalDisplayShowcaseRunner(
 
         val sessionDir = CaracalHostService.sessionDir(appContext).apply { mkdirs() }
         val xdgDir = CaracalHostService.xdgDir(appContext).apply { mkdirs() }
+        val capsDir = File(appContext.filesDir, "run/caps").apply { mkdirs() }
+        val dirs = GuestDirs(rootfs, sessionDir, xdgDir, capsDir)
         CaracalHostService.setTargetDisplayId(extDisplayId)
         CaracalHostService.setAutoLaunchWindowActivity(false)
         check(startBroker(sessionDir)) { "Host broker failed to start" }
+        bindGpuService(capsDir, session)
 
         session.compProc =
             startGuest(
-                rootfs,
-                sessionDir,
-                xdgDir,
+                dirs,
                 "caracal-compositor",
                 mapOf("CARACAL_PRESENT_SWAPCHAIN" to "1"),
             )
@@ -117,11 +118,13 @@ internal class ExternalDisplayShowcaseRunner(
         )
         session.clientProc =
             startGuest(
-                rootfs,
-                sessionDir,
-                xdgDir,
+                dirs,
                 "test_wl_client",
-                mapOf("CARACAL_DEMO_MAX_FRAMES" to "5000"),
+                mapOf(
+                    "CARACAL_DEMO_MAX_FRAMES" to "5000",
+                    "CARACAL_DEMO_ZERO_COPY" to "1",
+                    "CARACAL_CAPS_DIR" to "/run/caracal-host/caps",
+                ),
             )
 
         val token = ExternalDisplayHelpers.awaitWindowToken(FRAME_WAIT_MS)
@@ -146,6 +149,8 @@ internal class ExternalDisplayShowcaseRunner(
         if (session.activeToken != 0L) CaracalHostNative.nativeSetWindowSurface(session.activeToken, null)
         session.clientProc?.destroyForcibly()
         session.compProc?.destroyForcibly()
+        session.gpuBridge?.unbind()
+        session.gpuBridge = null
         session.virtualDisplay?.release()
         windowReader.close()
         displayReader.close()
@@ -220,6 +225,21 @@ internal class ExternalDisplayShowcaseRunner(
         }
     }
 
+    private fun bindGpuService(capsDir: File, session: SessionState) {
+        val gpuBridge = CaracalGpuBridge(appContext, log)
+        session.gpuBridge = gpuBridge
+        val gpuSock = File(capsDir, "gpu.sock")
+        if (gpuBridge.bind()) {
+            val gpuReady =
+                ExternalDisplayHelpers.awaitCondition(BROKER_TIMEOUT_MS) {
+                    gpuBridge.awaitConnected(GPU_POLL_MS) && gpuSock.exists()
+                }
+            log("ExtDisplay: :gpu ready=$gpuReady summary='${gpuBridge.getSummary()}'")
+        } else {
+            log("ExtDisplay: :gpu bind returned false; zero-copy may fall back to shm")
+        }
+    }
+
     private fun startBroker(sessionDir: File): Boolean {
         val ctrlSock = File(sessionDir, "ctrl.sock")
         CaracalHostService.start(appContext)
@@ -229,29 +249,29 @@ internal class ExternalDisplayShowcaseRunner(
     }
 
     private fun startGuest(
-        rootfs: File,
-        sessionDir: File,
-        xdgDir: File,
+        dirs: GuestDirs,
         name: String,
         extraEnv: Map<String, String>,
     ): Process {
         val guestBin =
             listOf("/usr/local/bin/$name", "/usr/bin/$name").firstOrNull {
-                File(rootfs, it.removePrefix("/")).exists()
+                File(dirs.rootfs, it.removePrefix("/")).exists()
             } ?: error("Missing guest binary $name")
         val args =
             listOf(
                 backend.traceboxFile.absolutePath,
                 "-r",
-                rootfs.absolutePath,
+                dirs.rootfs.absolutePath,
                 "-l",
                 backend.loaderFile.absolutePath,
                 "-0",
                 "--anon-exec",
                 "-b",
-                "${sessionDir.absolutePath}:/run/caracal-host/session",
+                "${dirs.caps.absolutePath}:/run/caracal-host/caps",
                 "-b",
-                "${xdgDir.absolutePath}:/run/xdg",
+                "${dirs.session.absolutePath}:/run/caracal-host/session",
+                "-b",
+                "${dirs.xdg.absolutePath}:/run/xdg",
                 "--",
                 guestBin,
             )
@@ -285,8 +305,16 @@ internal class ExternalDisplayShowcaseRunner(
         }
     }
 
+    private data class GuestDirs(
+        val rootfs: File,
+        val session: File,
+        val xdg: File,
+        val caps: File,
+    )
+
     private class SessionState {
         var virtualDisplay: VirtualDisplay? = null
+        var gpuBridge: CaracalGpuBridge? = null
         var compProc: Process? = null
         var clientProc: Process? = null
         var presentation: Presentation? = null
@@ -304,6 +332,7 @@ internal class ExternalDisplayShowcaseRunner(
         private const val SCALE_1X_FIXED16 = 65_536
         private const val REFRESH_MHZ = 60_000
         private const val BROKER_TIMEOUT_MS = 5_000L
+        private const val GPU_POLL_MS = 100L
         private const val FRAME_WAIT_MS = 15_000L
         private const val ANIMATION_WAIT_MS = 120L
     }

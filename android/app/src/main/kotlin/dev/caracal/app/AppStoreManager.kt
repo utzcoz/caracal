@@ -122,6 +122,7 @@ class AppStoreManager(
         private const val TAG = "CaracalStore"
         internal const val GUEST_STAGE_DIR = "/tmp/store-install"
         internal const val GUEST_SESSION_DIR = "/run/caracal-host/session"
+        internal const val GUEST_CAPS_DIR = "/run/caracal-host/caps"
         internal const val GUEST_XDG_DIR = "/run/user/1000"
 
         fun detectInstalledPackages(
@@ -234,9 +235,12 @@ private object CompositorLifecycle {
     private const val POLL_MS = 50L
     val lock = Any()
     @Volatile var process: Process? = null
+    @Volatile var gpuBridge: CaracalGpuBridge? = null
 
     fun stop(sessionDir: File, xdgDir: File) {
         synchronized(lock) {
+            gpuBridge?.unbind()
+            gpuBridge = null
             process?.destroyForcibly()
             process = null
             val pidFile = File(sessionDir, PID_FILE)
@@ -368,6 +372,7 @@ private object StoreRuntime {
                 else -> {
                     ensureGuestRuntimeDirs(env.rootfsDir)
                     CompositorLifecycle.stop(sessionDir, xdgDir)
+                    ensureGpuBridge(env, onOutput)
                     val xwaylandPresent = File(env.rootfsDir, "usr/bin/Xwayland").isFile
                     val audioBridgeAvailable = isAudioBridgeAvailable(env.rootfsDir)
                     val pidPath = "${AppStoreManager.GUEST_SESSION_DIR}/${CompositorLifecycle.PID_FILE}"
@@ -414,6 +419,7 @@ private object StoreRuntime {
         onOutput: (String) -> Unit,
     ): StoreOpResult {
         ensureGuestRuntimeDirs(env.rootfsDir)
+        val capsDir = File(env.appContext.filesDir, "run/caps").apply { mkdirs() }
         val resolved = app.resolveFor(hostArch)
         val effectiveExec = resolveEffectiveLaunchExec(resolved.exec, app.quirkProfile)
         val shimPresent = File(env.rootfsDir, GUEST_SHIM_SO.removePrefix("/")).isFile
@@ -422,6 +428,7 @@ private object StoreRuntime {
             mapOf(
                 "XDG_RUNTIME_DIR" to AppStoreManager.GUEST_XDG_DIR,
                 "WAYLAND_DISPLAY" to "wayland-0",
+                "CARACAL_CAPS_DIR" to AppStoreManager.GUEST_CAPS_DIR,
                 "GDK_BACKEND" to "wayland",
                 "QT_QPA_PLATFORM" to "wayland",
                 "QT_QPA_PLATFORMTHEME" to "kde",
@@ -441,7 +448,11 @@ private object StoreRuntime {
         val spec =
             ShellLaunchSpec(
                 command = launchCmd,
-                binds = listOf(xdgDir.absolutePath to AppStoreManager.GUEST_XDG_DIR),
+                binds =
+                    listOf(
+                        xdgDir.absolutePath to AppStoreManager.GUEST_XDG_DIR,
+                        capsDir.absolutePath to AppStoreManager.GUEST_CAPS_DIR,
+                    ),
                 extraEnv =
                     baseEnv +
                         resolveQuirkLaunchEnv(app.quirkProfile, env.rootfsDir) +
@@ -508,6 +519,17 @@ private object StoreRuntime {
         if (existing != null) return existing
         runCatching { RootfsProvisioner.applyGuestOverlay(env.appContext, env.rootfsDir) }
         return candidates.firstOrNull { File(env.rootfsDir, it.removePrefix("/")).exists() }
+    }
+
+    private fun ensureGpuBridge(env: StoreEnvironment, onOutput: (String) -> Unit) {
+        File(env.appContext.filesDir, "run/caps").mkdirs()
+        if (CompositorLifecycle.gpuBridge == null) {
+            val bridge = CaracalGpuBridge(env.appContext) { onOutput(it) }
+            if (bridge.bind()) {
+                CompositorLifecycle.gpuBridge = bridge
+                bridge.awaitConnected(COMPOSITOR_TIMEOUT_MS)
+            }
+        }
     }
 
     private fun ensureGuestRuntimeDirs(rootfsDir: File) {
