@@ -22,13 +22,17 @@ private val WINE_EXECUTABLES = setOf("wine", "winecfg")
 internal const val QTWEBENGINE_CHROMIUM_FLAGS_DEFAULT = "--no-sandbox --no-zygote --disable-gpu-sandbox"
 internal const val QTWEBENGINE_SOFTWARE_GPU_FLAGS = "--disable-gpu --disable-gpu-compositing"
 
-internal fun resolveEffectiveLaunchExec(exec: String, quirkProfile: String = ""): String {
+internal fun resolveEffectiveLaunchExec(
+    exec: String,
+    quirkProfile: String = "",
+    hasHardwareVulkanIcd: Boolean = true,
+): String {
     val trimmed = exec.trim()
     val basename = trimmed.substringBefore(' ').substringAfterLast('/')
     return when {
         trimmed == "mpv" -> "mpv --player-operation-mode=pseudo-gui"
         basename in CHROMIUM_FAMILY_EXECUTABLES || quirkProfile in CHROMIUM_QUIRK_PROFILES ->
-            buildChromiumLaunchExec(trimmed)
+            buildChromiumLaunchExec(trimmed, hasHardwareVulkanIcd)
         trimmed.startsWith("foot -e ") && (trimmed.contains(" --version") || trimmed.contains(" --help")) ->
             "foot --hold -e " + trimmed.removePrefix("foot -e ")
         basename in WINE_EXECUTABLES ->
@@ -55,12 +59,16 @@ internal fun resolveEffectiveLaunchExec(exec: String, quirkProfile: String = "")
     }
 }
 
-private fun buildChromiumLaunchExec(trimmed: String): String {
+private fun buildChromiumLaunchExec(trimmed: String, hasHardwareVulkanIcd: Boolean): String {
     val extras = buildList {
         if ("--ozone-platform" !in trimmed) add("--ozone-platform=wayland")
         if ("--no-sandbox" !in trimmed) add("--no-sandbox")
         if ("--no-zygote" !in trimmed) add("--no-zygote")
         if ("--disable-gpu-sandbox" !in trimmed) add("--disable-gpu-sandbox")
+        if (!hasHardwareVulkanIcd && "--disable-gpu" !in trimmed) {
+            add("--disable-gpu")
+            add("--disable-gpu-compositing")
+        }
     }
     return if (extras.isEmpty()) trimmed else "$trimmed ${extras.joinToString(" ")}"
 }

@@ -7,6 +7,13 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import dev.caracal.protocol.CaracalBridgesNative
 
+data class SharedFolderMount(
+    val uriString: String,
+    val hostPath: String,
+    val guestName: String,
+    val readOnly: Boolean = true,
+)
+
 object SafMountManager {
     private const val PRIMARY_VOLUME_PREFIX = "primary:"
     private const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
@@ -35,6 +42,12 @@ object SafMountManager {
         } else {
             null
         }
+    }
+
+    fun sanitizeGuestFolderName(raw: String): String {
+        val base = raw.trimEnd('/').substringAfterLast('/').trim()
+        val cleaned = base.replace(Regex("""[^A-Za-z0-9._-]"""), "_").trim('.').trim('_')
+        return cleaned.ifEmpty { "shared" }
     }
 
     fun sendLateBind(

@@ -273,7 +273,8 @@ private object CompositorLifecycle {
         }
     }
 
-    private val ORPHAN_CMDLINE_MARKERS = listOf("caracal-compositor", "caracal-audio-fwd", "caracal.pa")
+    private val ORPHAN_CMDLINE_MARKERS =
+        listOf("caracal-compositor", "caracal-audio-fwd", "caracal.pa", "unix:path=/run/user/1000/bus")
 
     private fun readCmdline(procEntry: File): String =
         try {
@@ -369,46 +370,53 @@ private object StoreRuntime {
                     onOutput("Missing caracal-compositor in rootfs")
                     false
                 }
-                else -> {
-                    ensureGuestRuntimeDirs(env.rootfsDir)
-                    CompositorLifecycle.stop(sessionDir, xdgDir)
-                    ensureGpuBridge(env, onOutput)
-                    val xwaylandPresent = File(env.rootfsDir, "usr/bin/Xwayland").isFile
-                    val audioBridgeAvailable = isAudioBridgeAvailable(env.rootfsDir)
-                    val pidPath = "${AppStoreManager.GUEST_SESSION_DIR}/${CompositorLifecycle.PID_FILE}"
-                    val compositorEnv = buildMap {
-                        put("CARACAL_HOST_DIR", AppStoreManager.GUEST_SESSION_DIR)
-                        put("XDG_RUNTIME_DIR", AppStoreManager.GUEST_XDG_DIR)
-                        put("WAYLAND_DISPLAY", "wayland-0")
-                        put("PULSE_SERVER", GUEST_PULSE_SERVER)
-                        put("CARACAL_PRESENT_SWAPCHAIN", "1")
-                        if (xwaylandPresent) {
-                            put("CARACAL_XWAYLAND", "1")
-                        }
-                    }
-                    val spec =
-                        ShellLaunchSpec(
-                            command = buildCompositorLaunchCommand(pidPath, compBin, audioBridgeAvailable),
-                            binds =
-                                listOf(
-                                    sessionDir.absolutePath to AppStoreManager.GUEST_SESSION_DIR,
-                                    xdgDir.absolutePath to AppStoreManager.GUEST_XDG_DIR,
-                                ),
-                            extraEnv = compositorEnv,
-                            persona = TraceboxPersona.COMPOSITOR,
-                        )
-                    CompositorLifecycle.process = startDetachedShell(env, spec, onOutput, "compositor")
-                    val connected =
-                        awaitCondition(COMPOSITOR_TIMEOUT_MS) { CaracalHostNative.nativeIsCtrlConnected() }
-                    if (connected && xwaylandPresent) {
-                        awaitCondition(XWAYLAND_TIMEOUT_MS) {
-                            File(env.rootfsDir, "tmp/.X11-unix/X1").exists()
-                        }
-                    }
-                    connected
-                }
+                else -> launchCompositorProcess(env, sessionDir, xdgDir, compBin, onOutput)
             }
         }
+    }
+
+    private fun launchCompositorProcess(
+        env: StoreEnvironment,
+        sessionDir: File,
+        xdgDir: File,
+        compBin: String,
+        onOutput: (String) -> Unit,
+    ): Boolean {
+        ensureGuestRuntimeDirs(env.rootfsDir)
+        CompositorLifecycle.stop(sessionDir, xdgDir)
+        ensureGpuBridge(env, onOutput)
+        val xwaylandPresent = File(env.rootfsDir, "usr/bin/Xwayland").isFile
+        val audioBridgeAvailable = isAudioBridgeAvailable(env.rootfsDir)
+        val sharedDbusAvailable = File(env.rootfsDir, "usr/bin/dbus-daemon").isFile
+        val pidPath = "${AppStoreManager.GUEST_SESSION_DIR}/${CompositorLifecycle.PID_FILE}"
+        val compositorEnv = buildMap {
+            put("CARACAL_HOST_DIR", AppStoreManager.GUEST_SESSION_DIR)
+            put("XDG_RUNTIME_DIR", AppStoreManager.GUEST_XDG_DIR)
+            put("WAYLAND_DISPLAY", "wayland-0")
+            put("PULSE_SERVER", GUEST_PULSE_SERVER)
+            put("CARACAL_PRESENT_SWAPCHAIN", "1")
+            if (xwaylandPresent) {
+                put("CARACAL_XWAYLAND", "1")
+            }
+        }
+        val spec =
+            ShellLaunchSpec(
+                command =
+                    buildCompositorLaunchCommand(pidPath, compBin, audioBridgeAvailable, sharedDbusAvailable),
+                binds =
+                    listOf(
+                        sessionDir.absolutePath to AppStoreManager.GUEST_SESSION_DIR,
+                        xdgDir.absolutePath to AppStoreManager.GUEST_XDG_DIR,
+                    ),
+                extraEnv = compositorEnv,
+                persona = TraceboxPersona.COMPOSITOR,
+            )
+        CompositorLifecycle.process = startDetachedShell(env, spec, onOutput, "compositor")
+        val connected = awaitCondition(COMPOSITOR_TIMEOUT_MS) { CaracalHostNative.nativeIsCtrlConnected() }
+        if (connected && xwaylandPresent) {
+            awaitCondition(XWAYLAND_TIMEOUT_MS) { File(env.rootfsDir, "tmp/.X11-unix/X1").exists() }
+        }
+        return connected
     }
 
     fun launchDesktopApp(
@@ -421,7 +429,8 @@ private object StoreRuntime {
         ensureGuestRuntimeDirs(env.rootfsDir)
         val capsDir = File(env.appContext.filesDir, "run/caps").apply { mkdirs() }
         val resolved = app.resolveFor(hostArch)
-        val effectiveExec = resolveEffectiveLaunchExec(resolved.exec, app.quirkProfile)
+        val hasVulkanIcd = File(env.rootfsDir, "usr/share/vulkan/icd.d/virtio_icd.json").isFile
+        val effectiveExec = resolveEffectiveLaunchExec(resolved.exec, app.quirkProfile, hasVulkanIcd)
         val shimPresent = File(env.rootfsDir, GUEST_SHIM_SO.removePrefix("/")).isFile
         val launchCmd = buildGuestLaunchCommand(effectiveExec, shimPresent)
         val baseEnv =
@@ -445,14 +454,17 @@ private object StoreRuntime {
                 "PULSE_SERVER" to GUEST_PULSE_SERVER,
                 "CARACAL_QUIRK_PROFILE" to app.quirkProfile,
             )
+        val capBinds =
+            resolveCapabilityBinds(
+                capsDir = capsDir,
+                cameraEnabled = CapabilityPreferences.isCameraBridgeEnabled(env.appContext),
+                usbEnabled = CapabilityPreferences.isUsbBridgeEnabled(env.appContext),
+            )
+        val folderBinds = resolveSharedFolderBinds(CapabilityPreferences.getSharedFolders(env.appContext))
         val spec =
             ShellLaunchSpec(
                 command = launchCmd,
-                binds =
-                    listOf(
-                        xdgDir.absolutePath to AppStoreManager.GUEST_XDG_DIR,
-                        capsDir.absolutePath to AppStoreManager.GUEST_CAPS_DIR,
-                    ),
+                binds = listOf(xdgDir.absolutePath to AppStoreManager.GUEST_XDG_DIR) + capBinds + folderBinds,
                 extraEnv =
                     baseEnv +
                         resolveQuirkLaunchEnv(app.quirkProfile, env.rootfsDir) +
@@ -540,6 +552,8 @@ private object StoreRuntime {
             File(rootfsDir, "var/lib/xkb").mkdirs()
         }
         File(rootfsDir, "usr/local/share/fonts/android").mkdirs()
+        File(rootfsDir, "run/caracal-host/caps").mkdirs()
+        File(rootfsDir, "mnt/android").mkdirs()
     }
 
     private fun awaitCondition(timeoutMs: Long, predicate: () -> Boolean): Boolean {
@@ -567,10 +581,43 @@ internal fun buildGuestLaunchCommand(
         }
     return "cd $qDir 2>/dev/null || cd /; export PWD=\$(pwd) $ldVars; " +
         "[ -f /etc/profile.d/caracal-locale.sh ] && . /etc/profile.d/caracal-locale.sh; " +
+        "if [ -z \"\${DBUS_SESSION_BUS_ADDRESS:-}\" ] && [ -S /run/user/1000/bus ]; then " +
+        "export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus; fi; " +
         "if [ -z \"\${DBUS_SESSION_BUS_ADDRESS:-}\" ] && " +
         "command -v dbus-run-session >/dev/null 2>&1; then " +
         "exec dbus-run-session -- /bin/sh -c $qExec; fi; $exec"
 }
+
+internal fun resolveCapabilityBinds(
+    capsDir: File,
+    cameraEnabled: Boolean,
+    usbEnabled: Boolean,
+): List<Pair<String, String>> = buildList {
+    val allowed = buildList {
+        add("gpu.sock")
+        add("portal.sock")
+        if (cameraEnabled) add("camera.sock")
+        if (usbEnabled) add("usb.sock")
+    }
+    for (name in allowed) {
+        val sock = File(capsDir, name)
+        if (sock.exists()) {
+            add(sock.absolutePath to "${AppStoreManager.GUEST_CAPS_DIR}/$name")
+        }
+    }
+}
+
+internal fun resolveSharedFolderBinds(mounts: List<SharedFolderMount>): List<Pair<String, String>> =
+    mounts.mapNotNull { mount ->
+        val host = File(mount.hostPath)
+        if (host.exists()) {
+            val suffix = if (mount.readOnly) ":ro" else ""
+            val safeName = SafMountManager.sanitizeGuestFolderName(mount.guestName)
+            host.absolutePath to "/mnt/android/$safeName$suffix"
+        } else {
+            null
+        }
+    }
 
 internal fun isAudioBridgeAvailable(rootfsDir: File): Boolean =
     File(rootfsDir, "usr/bin/pulseaudio").isFile &&
@@ -581,7 +628,16 @@ internal fun buildCompositorLaunchCommand(
     pidPath: String,
     compBin: String,
     audioBridgeAvailable: Boolean,
+    sharedDbusAvailable: Boolean = false,
 ): String {
+    val dbusSetup =
+        if (sharedDbusAvailable) {
+            "mkdir -p /run/user/1000; rm -f /run/user/1000/bus; " +
+                "dbus-daemon --session --address=unix:path=/run/user/1000/bus --nofork " +
+                ">/dev/null 2>&1 & "
+        } else {
+            ""
+        }
     val audioSetup =
         if (audioBridgeAvailable) {
             "mkdir -p /run/user/1000/pulse; " +
@@ -592,7 +648,7 @@ internal fun buildCompositorLaunchCommand(
         } else {
             ""
         }
-    return "echo $$ > $pidPath; export LD_LIBRARY_PATH=/usr/local/lib; ${audioSetup}exec $compBin"
+    return "echo $$ > $pidPath; export LD_LIBRARY_PATH=/usr/local/lib; $dbusSetup${audioSetup}exec $compBin"
 }
 
 internal fun syntheticProcFileSpecs(
@@ -640,6 +696,12 @@ private object StoreProcessBuilder {
                 add("-l")
                 add(env.backend.loaderFile.absolutePath)
                 addAll(personaFlags(spec.persona))
+                if (
+                    spec.persona == TraceboxPersona.USER &&
+                        !CapabilityPreferences.isGuestNetworkEnabled(env.appContext)
+                ) {
+                    add("--no-net")
+                }
                 add("--anon-exec")
                 for ((host, guest) in allBinds) {
                     add("-b")
@@ -663,13 +725,13 @@ private object StoreProcessBuilder {
         if (!HostDnsResolver.shouldBindDynamicResolv(env.rootfsDir)) return emptyList()
         val hostResolv = File(env.appContext.filesDir, "run/resolv.conf")
         val resolvFile = HostDnsResolver.syncResolvConf(env.appContext, hostResolv)
-        return listOf(resolvFile.absolutePath to "/etc/resolv.conf")
+        return listOf(resolvFile.absolutePath to "/etc/resolv.conf:ro")
     }
 
     private fun resolveHostFontBinds(): List<Pair<String, String>> {
         val hostFonts = File("/system/fonts")
         return if (hostFonts.isDirectory) {
-            listOf(hostFonts.absolutePath to "/usr/local/share/fonts/android")
+            listOf(hostFonts.absolutePath to "/usr/local/share/fonts/android:ro")
         } else {
             emptyList()
         }
@@ -688,7 +750,7 @@ private object StoreProcessBuilder {
                 file.writeText(content())
                 file.setReadable(true, false)
             }
-            file.absolutePath to guestPath
+            file.absolutePath to "$guestPath:ro"
         }
     }
 
