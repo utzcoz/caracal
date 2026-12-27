@@ -37,6 +37,9 @@ pub const QUIRK_PROFILES: &[AppQuirkProfile] = &[
             "--enable-features=UseOzonePlatform",
             "--enable-webgl",
             "--ignore-gpu-blocklist",
+            "--no-sandbox",
+            "--no-zygote",
+            "--disable-gpu-sandbox",
         ],
     },
     AppQuirkProfile {
@@ -51,6 +54,9 @@ pub const QUIRK_PROFILES: &[AppQuirkProfile] = &[
         gpu_ozone_flags: &[
             "--ozone-platform=wayland",
             "--enable-features=UseOzonePlatform,WaylandWindowDecorations",
+            "--no-sandbox",
+            "--no-zygote",
+            "--disable-gpu-sandbox",
         ],
     },
     AppQuirkProfile {
@@ -93,9 +99,19 @@ pub const QUIRK_PROFILES: &[AppQuirkProfile] = &[
 ];
 
 pub fn find_profile(app: &str) -> Option<&'static AppQuirkProfile> {
+    let lower = app.to_ascii_lowercase();
+    let canonical = match lower.as_str() {
+        "chrome"
+        | "google-chrome"
+        | "google-chrome-stable"
+        | "google-chrome-beta"
+        | "google-chrome-unstable"
+        | "chromium-browser" => "chromium",
+        _ => lower.as_str(),
+    };
     QUIRK_PROFILES
         .iter()
-        .find(|p| p.name.eq_ignore_ascii_case(app))
+        .find(|p| p.name.eq_ignore_ascii_case(canonical))
 }
 
 pub fn print_all_quirks() {
@@ -144,6 +160,19 @@ mod tests {
             find_profile("CHROMIUM").unwrap().display_mode,
             DisplayMode::Wayland
         );
+        for alias in [
+            "google-chrome",
+            "google-chrome-stable",
+            "chrome",
+            "chromium-browser",
+        ] {
+            let p = find_profile(alias).expect("chrome alias must resolve");
+            assert_eq!(p.name, "chromium");
+            assert_eq!(p.display_mode, DisplayMode::Wayland);
+            assert!(p.gpu_ozone_flags.contains(&"--no-sandbox"));
+            assert!(p.gpu_ozone_flags.contains(&"--no-zygote"));
+            assert!(p.gpu_ozone_flags.contains(&"--disable-gpu-sandbox"));
+        }
         assert_eq!(DisplayMode::Wayland.as_str(), "wayland");
         assert_eq!(DisplayMode::Xwayland.as_str(), "xwayland");
         for profile in QUIRK_PROFILES {
