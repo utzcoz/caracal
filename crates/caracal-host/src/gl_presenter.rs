@@ -680,6 +680,9 @@ void main() {\n\
         }
 
         pub(crate) fn unbind_surface(&mut self) {
+            if self.surface == EGL_NO_SURFACE && self.bound_win.is_null() {
+                return;
+            }
             if let Some(a) = api() {
                 unsafe {
                     if self.surface != EGL_NO_SURFACE {
@@ -987,9 +990,9 @@ void main() {\n\
     impl Drop for GlPresenter {
         fn drop(&mut self) {
             self.unbind_surface();
-            if let Some(a) = api() {
-                unsafe {
-                    if self.ctx != EGL_NO_CONTEXT {
+            if self.ctx != EGL_NO_CONTEXT {
+                if let Some(a) = api() {
+                    unsafe {
                         if self.tex != 0 || self.program != 0 {
                             let _ = (a.egl_make_current)(
                                 a.dpy,
