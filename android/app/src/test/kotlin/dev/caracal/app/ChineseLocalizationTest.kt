@@ -16,6 +16,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -318,6 +319,32 @@ class ChineseLocalizationTest {
         composeRule.onNodeWithText("搜索应用").performTextInput("视频")
         composeRule.onAllNodesWithText("VLC Media Player")[0].assertIsDisplayed()
         composeRule.onNodeWithText("Foot Terminal").assertDoesNotExist()
+    }
+
+    @Test
+    fun resolveGuestLocaleEnvMapsChineseAndOtherLocalesSafely() {
+        val zhCn = resolveGuestLocaleEnv(Locale.SIMPLIFIED_CHINESE)
+        assertEquals("zh_CN.UTF-8", zhCn["CARACAL_LOCALE"])
+        assertEquals("zh_CN:zh", zhCn["LANGUAGE"])
+        assertEquals("C.UTF-8", zhCn["LANG"])
+        assertEquals("wayland", zhCn["GTK_IM_MODULE"])
+        assertEquals("wayland", zhCn["QT_IM_MODULE"])
+
+        val zhHk = resolveGuestLocaleEnv(Locale.forLanguageTag("zh-HK"))
+        assertEquals("zh_HK.UTF-8", zhHk["CARACAL_LOCALE"])
+        assertEquals("zh_HK:zh_TW:zh", zhHk["LANGUAGE"])
+
+        val zhTw = resolveGuestLocaleEnv(Locale.TRADITIONAL_CHINESE)
+        assertEquals("zh_TW.UTF-8", zhTw["CARACAL_LOCALE"])
+        assertEquals("zh_TW:zh_HK:zh", zhTw["LANGUAGE"])
+
+        val enUs = resolveGuestLocaleEnv(Locale.US)
+        assertEquals("en_US.UTF-8", enUs["CARACAL_LOCALE"])
+        assertEquals("en_US:en", enUs["LANGUAGE"])
+
+        val jaJp = resolveGuestLocaleEnv(Locale.JAPAN)
+        assertEquals("ja_JP.UTF-8", jaJp["CARACAL_LOCALE"])
+        assertEquals("ja_JP:ja", jaJp["LANGUAGE"])
     }
 
     private fun verifyDebAndWindowChrome(

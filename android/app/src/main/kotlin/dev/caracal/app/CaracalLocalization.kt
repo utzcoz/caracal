@@ -7,6 +7,7 @@ import android.os.LocaleList
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import java.util.Locale
 
 internal enum class AppLanguage(val tag: String?) {
     SYSTEM(null),
@@ -50,6 +51,22 @@ internal object AppLanguageManager {
                 LocaleList.forLanguageTags(language.tag)
             }
         manager.applicationLocales = localeList
+    }
+
+    fun resolveEffectiveLocale(context: Context): Locale {
+        val appLocales =
+            try {
+                context.getSystemService(LocaleManager::class.java)?.applicationLocales
+            } catch (_: SecurityException) {
+                null
+            } catch (_: IllegalStateException) {
+                null
+            }
+        if (appLocales != null && !appLocales.isEmpty) {
+            return appLocales[0]
+        }
+        val configLocales = context.resources.configuration.locales
+        return if (!configLocales.isEmpty) configLocales[0] else Locale.getDefault()
     }
 }
 

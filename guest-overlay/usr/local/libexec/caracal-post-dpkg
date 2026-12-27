@@ -59,8 +59,9 @@ fi
 
 if command -v fc-cache >/dev/null 2>&1; then
     fonts_dir="/usr/share/fonts"
+    fontconf_dir="/etc/fonts/conf.d"
     stamp="${STAMP_DIR}/fontconfig"
-    if needs_refresh "${stamp}" "${fonts_dir}"; then
+    if needs_refresh "${stamp}" "${fonts_dir}" || needs_refresh "${stamp}" "${fontconf_dir}"; then
         fc-cache -s >/dev/null 2>&1 || true
         touch_stamp "${stamp}"
     fi

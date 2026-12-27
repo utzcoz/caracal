@@ -4,8 +4,10 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import android.text.InputType
 import android.view.Display
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
 import java.nio.ByteBuffer
@@ -157,13 +159,46 @@ class CaracalLogicTest {
         assertTrue(withShim.contains("cd '/home/caracal' 2>/dev/null || cd /; export PWD=$(pwd)"))
         assertTrue(withShim.contains("LD_LIBRARY_PATH=/usr/local/lib"))
         assertTrue(withShim.contains("LD_PRELOAD=/usr/local/lib/libcaracal_shim.so"))
+        assertTrue(withShim.contains(". /etc/profile.d/caracal-locale.sh"))
         assertTrue(withShim.endsWith("; libreoffice"))
 
         val withoutShim = buildGuestLaunchCommand("libreoffice", shimPresent = false)
         assertTrue(withoutShim.contains("cd '/home/caracal' 2>/dev/null || cd /; export PWD=$(pwd)"))
         assertTrue(withoutShim.contains("LD_LIBRARY_PATH=/usr/local/lib"))
         assertFalse(withoutShim.contains("LD_PRELOAD"))
+        assertTrue(withoutShim.contains(". /etc/profile.d/caracal-locale.sh"))
         assertTrue(withoutShim.endsWith("; libreoffice"))
+    }
+
+    @Test
+    fun surfaceViewInputConnectionHandlesChineseComposingAndBackspaces() {
+        val committed = mutableListOf<String>()
+        var backspaces = 0
+        val surface =
+            CaracalSurfaceView(context).apply {
+                imeCommitHandler = { committed.add(it) }
+                backspaceHandler = { backspaces += 1 }
+            }
+        val attrs = EditorInfo()
+        val ic = surface.onCreateInputConnection(attrs)
+        assertEquals(0, attrs.inputType and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+        assertTrue((attrs.imeOptions and EditorInfo.IME_FLAG_NO_FULLSCREEN) != 0)
+
+        ic.setComposingText("nihao", 1)
+        ic.commitText("你好", 1)
+        assertEquals(listOf("你好"), committed)
+
+        ic.setComposingText("test", 1)
+        ic.finishComposingText()
+        assertEquals(listOf("你好", "test"), committed)
+
+        ic.setComposingText("ni", 1)
+        ic.setComposingText("", 1)
+        ic.finishComposingText()
+        assertEquals(listOf("你好", "test"), committed)
+
+        ic.deleteSurroundingText(2, 0)
+        assertEquals(2, backspaces)
     }
 
     @Test

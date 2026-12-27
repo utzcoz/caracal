@@ -23,6 +23,8 @@ internal class CaracalSurfaceView(
     }
 
     var inputListener: InputListener? = null
+    internal var imeCommitHandler: ((String) -> Unit)? = null
+    internal var backspaceHandler: (() -> Unit)? = null
 
     init {
         setOnContextClickListener { true }
@@ -62,10 +64,23 @@ internal class CaracalSurfaceView(
     }
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
-        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_NONE
+        outAttrs.inputType = InputType.TYPE_CLASS_TEXT
+        outAttrs.imeOptions =
+            EditorInfo.IME_FLAG_NO_EXTRACT_UI or
+                EditorInfo.IME_FLAG_NO_FULLSCREEN or
+                EditorInfo.IME_ACTION_NONE
         return object : BaseInputConnection(this, true) {
+            private var composingText: String = ""
+
+            override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                composingText = text?.toString().orEmpty()
+                return super.setComposingText(text, newCursorPosition)
+            }
+
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                composingText = ""
+                editable?.clear()
+                super.finishComposingText()
                 val value = text?.toString()
                 if (!value.isNullOrEmpty()) {
                     sendImeCommitSafely(value)
@@ -73,15 +88,32 @@ internal class CaracalSurfaceView(
                 return true
             }
 
-            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-                if (beforeLength > 0) {
-                    repeat(beforeLength) {
-                        sendBackspaceSafely()
-                    }
-                    return true
+            override fun finishComposingText(): Boolean {
+                val pending = composingText
+                composingText = ""
+                editable?.clear()
+                val result = super.finishComposingText()
+                if (pending.isNotEmpty()) {
+                    sendImeCommitSafely(pending)
                 }
-                return super.deleteSurroundingText(beforeLength, afterLength)
+                return result
             }
+
+            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean =
+                when {
+                    composingText.isNotEmpty() -> {
+                        val result = super.deleteSurroundingText(beforeLength, afterLength)
+                        composingText = editable?.toString().orEmpty()
+                        result
+                    }
+                    beforeLength > 0 -> {
+                        repeat(beforeLength) {
+                            sendBackspaceSafely()
+                        }
+                        true
+                    }
+                    else -> super.deleteSurroundingText(beforeLength, afterLength)
+                }
 
             override fun sendKeyEvent(event: KeyEvent): Boolean {
                 if (inputListener?.onSurfaceKeyEvent(event) == true) return true
@@ -91,6 +123,11 @@ internal class CaracalSurfaceView(
     }
 
     private fun sendBackspaceSafely() {
+        val overrideHandler = backspaceHandler
+        if (overrideHandler != null) {
+            overrideHandler()
+            return
+        }
         val evdev = InputEventMapper.androidKeyToEvdev(KeyEvent.KEYCODE_DEL)
         try {
             CaracalHostNative.nativeSendInput(CaracalWindowActivity.INPUT_KEY, evdev, 1, 0, 0, 0, 0)
@@ -101,6 +138,11 @@ internal class CaracalSurfaceView(
     }
 
     private fun sendImeCommitSafely(text: String) {
+        val overrideHandler = imeCommitHandler
+        if (overrideHandler != null) {
+            overrideHandler(text)
+            return
+        }
         try {
             CaracalHostNative.nativeSendImeCommit(text)
         } catch (e: UnsatisfiedLinkError) {

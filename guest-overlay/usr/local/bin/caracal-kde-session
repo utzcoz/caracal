@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [ -f /etc/profile.d/caracal-locale.sh ]; then
+    . /etc/profile.d/caracal-locale.sh
+fi
+
 export XDG_CURRENT_DESKTOP=KDE
 export XDG_SESSION_DESKTOP=KDE
 export XDG_SESSION_TYPE=wayland

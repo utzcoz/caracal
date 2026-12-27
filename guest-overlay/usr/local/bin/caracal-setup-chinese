@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Install optional Debian CJK fonts and generate Chinese UTF-8 glibc locales inside Caracal.
+echo "Installing fonts-noto-cjk and locales..."
+sudo caracal-apt update
+sudo caracal-apt install -y --no-install-recommends fonts-noto-cjk locales
+
+if [ -f /etc/locale.gen ]; then
+    for loc in "zh_CN.UTF-8 UTF-8" "zh_HK.UTF-8 UTF-8" "zh_TW.UTF-8 UTF-8"; do
+        esc=$(printf '%s' "$loc" | sed 's/[.[\*^$()+?{|]/\\&/g')
+        if grep -q "^#\s*${esc}$" /etc/locale.gen; then
+            sudo sed -i "s/^#\s*${esc}$/${loc}/" /etc/locale.gen
+        elif ! grep -q "^${esc}$" /etc/locale.gen; then
+            printf '%s\n' "$loc" | sudo tee -a /etc/locale.gen >/dev/null
+        fi
+    done
+fi
+
+if command -v locale-gen >/dev/null 2>&1; then
+    echo "Generating zh_CN.UTF-8, zh_HK.UTF-8, and zh_TW.UTF-8 locales..."
+    sudo locale-gen
+fi
+
+if command -v fc-cache >/dev/null 2>&1; then
+    echo "Refreshing fontconfig cache..."
+    sudo fc-cache -f
+fi
+
+echo "Done. Restart Linux apps to pick up the new Chinese locales and CJK fonts."

@@ -399,32 +399,34 @@ private object StoreRuntime {
     ): StoreOpResult {
         File(env.rootfsDir, SubsystemMigrator.DEFAULT_HOME.removePrefix("/")).mkdirs()
         File(env.rootfsDir, "tmp").mkdirs()
+        File(env.rootfsDir, "usr/local/share/fonts/android").mkdirs()
         val resolved = app.resolveFor(hostArch)
         val shimPresent = File(env.rootfsDir, GUEST_SHIM_SO.removePrefix("/")).isFile
         val launchCmd = buildGuestLaunchCommand(resolved.exec, shimPresent)
+        val baseEnv =
+            mapOf(
+                "XDG_RUNTIME_DIR" to AppStoreManager.GUEST_XDG_DIR,
+                "WAYLAND_DISPLAY" to "wayland-0",
+                "GDK_BACKEND" to "wayland",
+                "QT_QPA_PLATFORM" to "wayland",
+                "QT_QPA_PLATFORMTHEME" to "kde",
+                "QT_STYLE_OVERRIDE" to "breeze",
+                "XDG_CURRENT_DESKTOP" to "KDE",
+                "XDG_SESSION_DESKTOP" to "KDE",
+                "KDE_SESSION_VERSION" to "6",
+                "SDL_VIDEODRIVER" to "wayland",
+                "SAL_USE_VCLPLUGIN" to "gtk3",
+                "XDG_CONFIG_HOME" to "${SubsystemMigrator.DEFAULT_HOME}/.config",
+                "XDG_CACHE_HOME" to "${SubsystemMigrator.DEFAULT_HOME}/.cache",
+                "XDG_DATA_HOME" to "${SubsystemMigrator.DEFAULT_HOME}/.local/share",
+                "PULSE_SERVER" to GUEST_PULSE_SERVER,
+                "CARACAL_QUIRK_PROFILE" to app.quirkProfile,
+            )
         val spec =
             ShellLaunchSpec(
                 command = launchCmd,
                 binds = listOf(xdgDir.absolutePath to AppStoreManager.GUEST_XDG_DIR),
-                extraEnv =
-                    mapOf(
-                        "XDG_RUNTIME_DIR" to AppStoreManager.GUEST_XDG_DIR,
-                        "WAYLAND_DISPLAY" to "wayland-0",
-                        "GDK_BACKEND" to "wayland",
-                        "QT_QPA_PLATFORM" to "wayland",
-                        "QT_QPA_PLATFORMTHEME" to "kde",
-                        "QT_STYLE_OVERRIDE" to "breeze",
-                        "XDG_CURRENT_DESKTOP" to "KDE",
-                        "XDG_SESSION_DESKTOP" to "KDE",
-                        "KDE_SESSION_VERSION" to "6",
-                        "SDL_VIDEODRIVER" to "wayland",
-                        "SAL_USE_VCLPLUGIN" to "gtk3",
-                        "XDG_CONFIG_HOME" to "${SubsystemMigrator.DEFAULT_HOME}/.config",
-                        "XDG_CACHE_HOME" to "${SubsystemMigrator.DEFAULT_HOME}/.cache",
-                        "XDG_DATA_HOME" to "${SubsystemMigrator.DEFAULT_HOME}/.local/share",
-                        "PULSE_SERVER" to GUEST_PULSE_SERVER,
-                        "CARACAL_QUIRK_PROFILE" to app.quirkProfile,
-                    ),
+                extraEnv = baseEnv + resolveGuestLocaleEnv(env.appContext),
                 persona = TraceboxPersona.USER,
             )
         onOutput("Launching ${app.name} (${hostArch.catalogArch}): ${resolved.exec}")
@@ -511,14 +513,16 @@ internal fun buildGuestLaunchCommand(
         } else {
             "LD_LIBRARY_PATH=/usr/local/lib"
         }
-    return "cd $qDir 2>/dev/null || cd /; export PWD=\$(pwd) $ldVars; $exec"
+    return "cd $qDir 2>/dev/null || cd /; export PWD=\$(pwd) $ldVars; " +
+        "[ -f /etc/profile.d/caracal-locale.sh ] && . /etc/profile.d/caracal-locale.sh; $exec"
 }
 
 private object StoreProcessBuilder {
     private const val USER_GROUPS = "1000,27,29,44,46"
 
     fun build(env: StoreEnvironment, spec: ShellLaunchSpec): ProcessBuilder {
-        val allBinds = spec.binds + resolveDnsBinds(env) + resolveProcVersionBind(env)
+        val allBinds =
+            spec.binds + resolveDnsBinds(env) + resolveHostFontBinds() + resolveProcVersionBind(env)
         val args =
             ArrayList<String>().apply {
                 add(env.backend.traceboxFile.absolutePath)
@@ -550,6 +554,15 @@ private object StoreProcessBuilder {
         val hostResolv = File(env.appContext.filesDir, "run/resolv.conf")
         val resolvFile = HostDnsResolver.syncResolvConf(env.appContext, hostResolv)
         return listOf(resolvFile.absolutePath to "/etc/resolv.conf")
+    }
+
+    private fun resolveHostFontBinds(): List<Pair<String, String>> {
+        val hostFonts = File("/system/fonts")
+        return if (hostFonts.isDirectory) {
+            listOf(hostFonts.absolutePath to "/usr/local/share/fonts/android")
+        } else {
+            emptyList()
+        }
     }
 
     private fun resolveProcVersionBind(env: StoreEnvironment): Pair<String, String> {
