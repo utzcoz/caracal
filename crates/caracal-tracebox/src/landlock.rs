@@ -34,6 +34,11 @@ const LANDLOCK_ACCESS_FS_ABI_V1_ALL: u64 = LANDLOCK_ACCESS_FS_EXECUTE
 const LANDLOCK_ACCESS_FS_RO_EXEC: u64 =
     LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
 
+const LANDLOCK_ACCESS_FS_DEV_RW: u64 = LANDLOCK_ACCESS_FS_READ_FILE
+    | LANDLOCK_ACCESS_FS_WRITE_FILE
+    | LANDLOCK_ACCESS_FS_READ_DIR
+    | LANDLOCK_ACCESS_FS_TRUNCATE;
+
 const LANDLOCK_ACCESS_FS_FILE_ONLY: u64 = LANDLOCK_ACCESS_FS_EXECUTE
     | LANDLOCK_ACCESS_FS_WRITE_FILE
     | LANDLOCK_ACCESS_FS_READ_FILE
@@ -205,6 +210,7 @@ pub fn apply_profile(
     {
         let handled = handled_fs_for_abi(abi);
         let ro_exec = LANDLOCK_ACCESS_FS_RO_EXEC & handled;
+        let dev_rw = LANDLOCK_ACCESS_FS_DEV_RW & handled;
         let rw_all = handled;
 
         let ruleset_attr = LandlockRulesetAttr {
@@ -226,7 +232,8 @@ pub fn apply_profile(
         let sys_dirs: &[&[u8]] = &[
             b"/usr", b"/bin", b"/sbin", b"/lib", b"/lib64", b"/etc", b"/var", b"/opt",
         ];
-        let host_pseudo: &[&[u8]] = &[b"/proc", b"/sys", b"/dev"];
+        let host_pseudo: &[&[u8]] = &[b"/proc", b"/sys"];
+        let host_dev: &[&[u8]] = &[b"/dev", b"/dev/pts"];
 
         match profile {
             LandlockProfile::None => unreachable!(),
@@ -237,6 +244,9 @@ pub fn apply_profile(
                 add_path_rule(ruleset_fd, loader_dir, ro_exec);
                 for p in host_pseudo {
                     add_path_rule(ruleset_fd, p, ro_exec);
+                }
+                for p in host_dev {
+                    add_path_rule(ruleset_fd, p, dev_rw);
                 }
                 for sub in [
                     b"/home/caracal".as_slice(),
@@ -259,6 +269,9 @@ pub fn apply_profile(
                 for p in host_pseudo {
                     add_path_rule(ruleset_fd, p, ro_exec);
                 }
+                for p in host_dev {
+                    add_path_rule(ruleset_fd, p, dev_rw);
+                }
                 for sub in [b"/tmp".as_slice(), b"/dev/shm", b"/.s"] {
                     add_rootfs_sub_rule(ruleset_fd, rootfs, sub, rw_all);
                 }
@@ -270,6 +283,9 @@ pub fn apply_profile(
                 add_path_rule(ruleset_fd, loader_dir, ro_exec);
                 for p in host_pseudo {
                     add_path_rule(ruleset_fd, p, ro_exec);
+                }
+                for p in host_dev {
+                    add_path_rule(ruleset_fd, p, dev_rw);
                 }
                 add_path_rule(ruleset_fd, rootfs, rw_all);
                 for bind in rw_binds {
@@ -346,5 +362,20 @@ mod tests {
         let v3 = handled_fs_for_abi(3);
         assert_ne!(v3 & LANDLOCK_ACCESS_FS_REFER, 0);
         assert_ne!(v3 & LANDLOCK_ACCESS_FS_TRUNCATE, 0);
+
+        let dev_v1 = LANDLOCK_ACCESS_FS_DEV_RW & v1;
+        assert_ne!(dev_v1 & LANDLOCK_ACCESS_FS_READ_FILE, 0);
+        assert_ne!(dev_v1 & LANDLOCK_ACCESS_FS_WRITE_FILE, 0);
+        assert_ne!(dev_v1 & LANDLOCK_ACCESS_FS_READ_DIR, 0);
+        assert_eq!(dev_v1 & LANDLOCK_ACCESS_FS_TRUNCATE, 0);
+        assert_eq!(dev_v1 & LANDLOCK_ACCESS_FS_EXECUTE, 0);
+        assert_eq!(dev_v1 & LANDLOCK_ACCESS_FS_MAKE_REG, 0);
+        assert_eq!(dev_v1 & LANDLOCK_ACCESS_FS_REMOVE_FILE, 0);
+
+        let dev_v3 = LANDLOCK_ACCESS_FS_DEV_RW & v3;
+        assert_ne!(dev_v3 & LANDLOCK_ACCESS_FS_TRUNCATE, 0);
+        assert_eq!(dev_v3 & LANDLOCK_ACCESS_FS_EXECUTE, 0);
+        assert_eq!(dev_v3 & LANDLOCK_ACCESS_FS_MAKE_REG, 0);
+        assert_eq!(dev_v3 & LANDLOCK_ACCESS_FS_REMOVE_FILE, 0);
     }
 }

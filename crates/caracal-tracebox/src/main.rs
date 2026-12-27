@@ -342,6 +342,13 @@ fn is_write_open_flags(flags: u64) -> bool {
         || (flags & ((libc::O_CREAT | libc::O_TRUNC | libc::O_APPEND) as u64)) != 0
 }
 
+// Linux __O_TMPFILE (0o20000000) | O_DIRECTORY across x86_64 and aarch64.
+const O_TMPFILE_MASK: u64 = 0o2000_0000 | (libc::O_DIRECTORY as u64);
+
+fn is_o_tmpfile_flags(flags: u64) -> bool {
+    (flags & O_TMPFILE_MASK) == O_TMPFILE_MASK
+}
+
 fn is_open_nofollow(flags: u64) -> bool {
     let excl = (libc::O_CREAT | libc::O_EXCL) as u64;
     (flags & (libc::O_NOFOLLOW as u64)) != 0 || (flags & excl) == excl
@@ -1540,6 +1547,15 @@ fn handle_seccomp_stop_inner(
         } else {
             0
         };
+        let open_flags = match nr {
+            libc::SYS_openat => arg2,
+            SYS_OPENAT2 => open2_flags,
+            _ => 0,
+        };
+        if matches!(nr, libc::SYS_openat | SYS_OPENAT2) && is_o_tmpfile_flags(open_flags) {
+            handle_emulate_ret(ps, &mut cr, -(libc::EOPNOTSUPP as i64));
+            return;
+        }
         let follow = single_at_follow_symlink(nr, open2_flags, arg2, arg3, arg4);
         let deny_ro = match nr {
             libc::SYS_openat => is_write_open_flags(arg2),
@@ -1711,6 +1727,12 @@ fn handle_seccomp_stop_inner(
             ps.link_follow = follow0;
             ps.pend = Pend::LinkFallback;
         }
+        return;
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    if nr == libc::SYS_open && is_o_tmpfile_flags(regs_get_arg(&cr, 1)) {
+        handle_emulate_ret(ps, &mut cr, -(libc::EOPNOTSUPP as i64));
         return;
     }
 
@@ -3177,5 +3199,13 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn o_tmpfile_flags_detection() {
+        assert!(is_o_tmpfile_flags(O_TMPFILE_MASK));
+        assert!(is_o_tmpfile_flags(O_TMPFILE_MASK | (libc::O_RDWR as u64)));
+        assert!(!is_o_tmpfile_flags(libc::O_DIRECTORY as u64));
+        assert!(!is_o_tmpfile_flags((libc::O_RDWR | libc::O_CREAT) as u64));
     }
 }
