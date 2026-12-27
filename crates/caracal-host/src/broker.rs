@@ -1280,6 +1280,7 @@ struct BlitGeomCache {
     win_addr: usize,
     width: u32,
     height: u32,
+    packed_scratch: Vec<u8>,
 }
 
 impl BlitGeomCache {
@@ -1288,6 +1289,7 @@ impl BlitGeomCache {
             win_addr: 0,
             width: 0,
             height: 0,
+            packed_scratch: Vec::new(),
         }
     }
 }
@@ -1344,10 +1346,31 @@ unsafe fn blit_rgba_to_native_window(
             let bg_u32 = u32::from_ne_bytes(BG);
             let total_rows = buf.height as usize;
             let row_px = buf.width as usize;
-            for y in 0..total_rows {
+            let top_end = (off_y as usize).min(total_rows);
+            let bot_start = (off_y as usize)
+                .saturating_add(fit_h as usize)
+                .min(total_rows);
+            let left_end = (off_x as usize).min(row_px);
+            let right_start = (off_x as usize).saturating_add(fit_w as usize).min(row_px);
+
+            for y in 0..top_end {
                 let row = dst_base.add(y * dst_stride_bytes).cast::<u32>();
-                for x in 0..row_px {
-                    *row.add(x) = bg_u32;
+                std::slice::from_raw_parts_mut(row, row_px).fill(bg_u32);
+            }
+            for y in bot_start..total_rows {
+                let row = dst_base.add(y * dst_stride_bytes).cast::<u32>();
+                std::slice::from_raw_parts_mut(row, row_px).fill(bg_u32);
+            }
+            if left_end > 0 || right_start < row_px {
+                for y in top_end..bot_start {
+                    let row = dst_base.add(y * dst_stride_bytes).cast::<u32>();
+                    if left_end > 0 {
+                        std::slice::from_raw_parts_mut(row, left_end).fill(bg_u32);
+                    }
+                    if right_start < row_px {
+                        std::slice::from_raw_parts_mut(row.add(right_start), row_px - right_start)
+                            .fill(bg_u32);
+                    }
                 }
             }
         }
@@ -1403,7 +1426,10 @@ unsafe fn blit_rgba_to_native_window(
             } else {
                 let packed_stride = (fit_w as usize) * 4;
                 let packed_len = packed_stride.saturating_mul(fit_h as usize);
-                let mut packed = vec![0u8; packed_len];
+                if geom.packed_scratch.len() < packed_len {
+                    geom.packed_scratch.resize(packed_len, 0);
+                }
+                let packed = &mut geom.packed_scratch[..packed_len];
                 let neural_ok = cb.is_some_and(|f| {
                     f(
                         src_map,
@@ -1424,7 +1450,7 @@ unsafe fn blit_rgba_to_native_window(
                         src_h,
                         src_stride_bytes,
                         scratch,
-                        &mut packed,
+                        packed,
                         fit_w,
                         fit_h,
                         packed_stride,
