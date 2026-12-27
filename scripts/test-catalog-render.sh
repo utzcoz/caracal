@@ -653,6 +653,10 @@ try:
 
         if install_ok:
             print(f"[{i}/{total}] {app_id} ({quirk}) launch+render...", flush=True)
+            shot_host = os.path.join(screenshot_dir, f"{app_id}.png")
+            if os.path.exists(shot_host):
+                os.remove(shot_host)
+            adb_shell(f"run-as {app_pkg} rm -f cache/catalog-renders/{app_id}.png", timeout=15)
             adb_shell(f"am force-stop {app_pkg}", timeout=15)
             adb_shell("logcat -c", timeout=15)
             t_l = time.monotonic()
