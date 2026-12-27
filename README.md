@@ -170,10 +170,12 @@ flowchart TD
 
 ### 1. Build Native Rust Libraries & Run Local Tests
 
+Works on both **Linux** and **macOS** (Apple Silicon & Intel). On macOS, Android native builds run directly after adding the Rust Android targets (`rustup target add aarch64-linux-android x86_64-linux-android`) with the Android NDK installed; Linux host builds and `ptrace`/`LD_PRELOAD` tests automatically run via Docker when available.
+
 ```bash
-./scripts/build-native.sh --host
-./scripts/build-native.sh --android   # Builds x86_64 + arm64-v8a jniLibs
-./scripts/test-local.sh
+./scripts/build-native.sh --android   # Builds x86_64 + arm64-v8a jniLibs (Linux & macOS)
+./scripts/build-native.sh --host      # Native on Linux; Docker-backed on macOS
+./scripts/test-local.sh               # Full suite on Linux; cross-platform + Docker on macOS
 ```
 
 ### 2. Build & Verify Android APKs
@@ -192,7 +194,7 @@ gradle spotlessCheck detekt \
 <summary><strong>Cross-compiling arm64 guest rootfs &amp; running real-device test suites</strong></summary>
 
 ```bash
-# Cross-compile guest binaries and Debian 13 arm64 bundle via Docker
+# Cross-compile guest binaries and Debian 13 arm64 bundle via Docker (Linux & macOS)
 ./scripts/build-guest-arm64.sh
 
 # All-in-one showcase using the normal final APK (app-only VirtualDisplay PNG)
@@ -202,8 +204,8 @@ gradle spotlessCheck detekt \
 ./scripts/test-device.sh --reuse-rootfs <adb-serial>
 
 # Linux operation pressure tests and on-device performance benchmarks
-./scripts/test-pressure-pixel.sh --reuse-rootfs <adb-serial>
-./scripts/bench-perf-pixel.sh --reuse-rootfs <adb-serial>
+./scripts/test-pressure-pixel.sh --serial <adb-serial>
+./scripts/bench-perf-pixel.sh --serial <adb-serial>
 ```
 
 </details>
