@@ -71,7 +71,7 @@ class CaracalHostService : Service() {
         activeInstance = this
         desktopBridgeSync = DesktopBridgeSync(applicationContext, mainHandler)
         bridgeManager = CaracalBridgeManager(applicationContext)
-        procTelemetry = ProcTelemetryUpdater(File(filesDir, "run"))
+        procTelemetry = ProcTelemetryUpdater(File(filesDir, "run/proc"))
         val upscaler = LiteRtFrameUpscaler(applicationContext)
         frameUpscaler = upscaler
         try {

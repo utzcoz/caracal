@@ -22,6 +22,13 @@ private val WINE_EXECUTABLES = setOf("wine", "winecfg")
 internal const val QTWEBENGINE_CHROMIUM_FLAGS_DEFAULT = "--no-sandbox --no-zygote --disable-gpu-sandbox"
 internal const val QTWEBENGINE_SOFTWARE_GPU_FLAGS = "--disable-gpu --disable-gpu-compositing"
 
+private val EXACT_LAUNCH_REWRITES =
+    mapOf(
+        "mpv" to "mpv --player-operation-mode=pseudo-gui",
+        "mc" to "mc --nosubshell",
+        "foot -e mc" to "foot -e mc --nosubshell",
+    )
+
 internal fun resolveEffectiveLaunchExec(
     exec: String,
     quirkProfile: String = "",
@@ -29,8 +36,10 @@ internal fun resolveEffectiveLaunchExec(
 ): String {
     val trimmed = exec.trim()
     val basename = trimmed.substringBefore(' ').substringAfterLast('/')
+    EXACT_LAUNCH_REWRITES[trimmed]?.let {
+        return it
+    }
     return when {
-        trimmed == "mpv" -> "mpv --player-operation-mode=pseudo-gui"
         basename in CHROMIUM_FAMILY_EXECUTABLES || quirkProfile in CHROMIUM_QUIRK_PROFILES ->
             buildChromiumLaunchExec(trimmed, hasHardwareVulkanIcd)
         trimmed.startsWith("foot -e ") && (trimmed.contains(" --version") || trimmed.contains(" --help")) ->
@@ -65,6 +74,7 @@ private fun buildChromiumLaunchExec(trimmed: String, hasHardwareVulkanIcd: Boole
         if ("--no-sandbox" !in trimmed) add("--no-sandbox")
         if ("--no-zygote" !in trimmed) add("--no-zygote")
         if ("--disable-gpu-sandbox" !in trimmed) add("--disable-gpu-sandbox")
+        if ("--password-store" !in trimmed) add("--password-store=basic")
         if (!hasHardwareVulkanIcd && "--disable-gpu" !in trimmed) {
             add("--disable-gpu")
             add("--disable-gpu-compositing")
@@ -131,6 +141,9 @@ internal fun resolveExtraRuntimePackages(spec: CatalogManager.ResolvedAppSpec): 
     }
     if (spec.app.quirkProfile in setOf("gtk-xwayland", "x11-xwayland", "gl-wayland")) {
         if ("xwayland" !in existing) extras.add("xwayland")
+    }
+    if ("labplot" in existing && "cantor-backend-python3" !in existing) {
+        extras.add("cantor-backend-python3")
     }
     return extras.toList()
 }

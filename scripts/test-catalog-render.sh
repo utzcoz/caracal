@@ -544,6 +544,8 @@ try:
             for extra in ("foot", "foot-terminfo"):
                 if extra not in install_pkgs:
                     install_pkgs.append(extra)
+        if "labplot" in install_pkgs and "cantor-backend-python3" not in install_pkgs:
+            install_pkgs.append("cantor-backend-python3")
 
         optional_pkgs = []
         if quirk == "qt-wayland":

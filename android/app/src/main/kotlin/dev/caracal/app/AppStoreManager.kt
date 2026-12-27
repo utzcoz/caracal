@@ -625,6 +625,7 @@ private object StoreRuntime {
         }
         File(rootfsDir, "usr/local/share/fonts/android").mkdirs()
         File(rootfsDir, "run/caracal-host/caps").mkdirs()
+        File(rootfsDir, "run/caracal-host/proc").mkdirs()
         File(rootfsDir, "mnt/android").mkdirs()
     }
 
@@ -820,20 +821,21 @@ private object StoreProcessBuilder {
     }
 
     private fun resolveProcBinds(env: StoreEnvironment): List<Pair<String, String>> {
-        val runDir = File(env.appContext.filesDir, "run")
-        runDir.mkdirs()
+        val procDir = File(env.appContext.filesDir, "run/proc")
+        procDir.mkdirs()
         val kernel = System.getProperty("os.version") ?: "6.1.0"
         val cpuCount = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         val bootEpochSec = (System.currentTimeMillis() / MS_PER_SEC).coerceAtLeast(1L)
         val procFiles = syntheticProcFileSpecs(kernel, cpuCount, bootEpochSec)
-        return procFiles.map { (name, guestPath, content) ->
-            val file = File(runDir, name)
+        val fileBinds = procFiles.map { (name, guestPath, content) ->
+            val file = File(procDir, name)
             if (!file.isFile || file.length() == 0L) {
                 file.writeText(content())
                 file.setReadable(true, false)
             }
             file.absolutePath to "$guestPath:ro"
         }
+        return listOf(procDir.absolutePath to "/run/caracal-host/proc:ro") + fileBinds
     }
 
     private const val MS_PER_SEC = 1000L

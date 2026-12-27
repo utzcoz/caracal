@@ -168,6 +168,22 @@ class PermissionsAndCompatTest {
         val stat = ProcTelemetryUpdater.buildDynamicProcStat(2, 1700000000L, 5000L)
         assertTrue(stat.contains("cpu0 100 0 50 5000"))
         assertTrue(stat.contains("cpu1 100 0 50 5000"))
+
+        val tmp = Files.createTempDirectory("caracal-proc-dir-").toFile()
+        try {
+            val procDir = File(tmp, "run/proc")
+            val updater = ProcTelemetryUpdater(procDir)
+            updater.start()
+            try {
+                assertTrue(File(procDir, "proc-stat").isFile)
+                assertTrue(File(procDir, "proc-loadavg").isFile)
+                assertTrue(File(procDir, "proc-uptime").isFile)
+            } finally {
+                updater.stop()
+            }
+        } finally {
+            tmp.deleteRecursively()
+        }
     }
 
     @Test

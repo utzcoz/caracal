@@ -25,8 +25,42 @@ if [ -f /etc/xdg/kdeglobals ] && { [ ! -f "$XDG_CONFIG_HOME/kdeglobals" ] || ! g
     cp /etc/xdg/kdeglobals "$XDG_CONFIG_HOME/kdeglobals"
 fi
 
+start_activity_manager() {
+    local kam=""
+    for cand in /usr/lib/*/libexec/kactivitymanagerd /usr/libexec/kactivitymanagerd /usr/bin/kactivitymanagerd; do
+        if [ -x "$cand" ]; then
+            kam="$cand"
+            break
+        fi
+    done
+    if [ -z "$kam" ]; then
+        return 0
+    fi
+    if command -v dbus-send >/dev/null 2>&1; then
+        if dbus-send --session --dest=org.freedesktop.DBus --type=method_call --print-reply \
+            /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner string:org.kde.ActivityManager \
+            2>/dev/null | grep -q 'boolean true'; then
+            return 0
+        fi
+    fi
+    QT_QPA_PLATFORM=offscreen "$kam" >/dev/null 2>&1 &
+    if command -v dbus-send >/dev/null 2>&1; then
+        local i=0
+        while [ "$i" -lt 20 ]; do
+            if dbus-send --session --dest=org.freedesktop.DBus --type=method_call --print-reply \
+                /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner string:org.kde.ActivityManager \
+                2>/dev/null | grep -q 'boolean true'; then
+                break
+            fi
+            sleep 0.1
+            i=$((i + 1))
+        done
+    fi
+}
+
 run_session() {
     if command -v plasmashell >/dev/null 2>&1; then
+        start_activity_manager
         exec plasmashell --no-respawn
     elif command -v startplasma-wayland >/dev/null 2>&1; then
         exec startplasma-wayland

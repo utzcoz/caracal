@@ -81,25 +81,33 @@ class RenderAndLaunchConfigTest {
             resolveEffectiveLaunchExec("goldendict"),
         )
         assertEquals("kate", resolveEffectiveLaunchExec("kate"))
+        assertEquals("mc --nosubshell", resolveEffectiveLaunchExec("mc"))
+        assertEquals("foot -e mc --nosubshell", resolveEffectiveLaunchExec("foot -e mc"))
+        val expectedChromium =
+            "chromium --ozone-platform=wayland --no-sandbox --no-zygote " +
+                "--disable-gpu-sandbox --password-store=basic"
+        assertEquals(expectedChromium, resolveEffectiveLaunchExec("chromium"))
+        assertEquals(expectedChromium, resolveEffectiveLaunchExec("chromium --ozone-platform=wayland"))
         assertEquals(
-            "chromium --ozone-platform=wayland --no-sandbox --no-zygote --disable-gpu-sandbox",
-            resolveEffectiveLaunchExec("chromium"),
-        )
-        assertEquals(
-            "chromium --ozone-platform=wayland --no-sandbox --no-zygote --disable-gpu-sandbox",
-            resolveEffectiveLaunchExec("chromium --ozone-platform=wayland"),
-        )
-        assertEquals(
-            "chromium --ozone-platform=wayland --no-sandbox --no-zygote --disable-gpu-sandbox",
+            expectedChromium,
             resolveEffectiveLaunchExec(
                 "chromium --ozone-platform=wayland --no-sandbox --no-zygote --disable-gpu-sandbox",
+            ),
+        )
+        assertEquals(
+            "chromium --ozone-platform=wayland --no-sandbox --no-zygote --disable-gpu-sandbox " +
+                "--password-store=gnome-libsecret",
+            resolveEffectiveLaunchExec(
+                "chromium --ozone-platform=wayland --no-sandbox --no-zygote --disable-gpu-sandbox " +
+                    "--password-store=gnome-libsecret",
             ),
         )
     }
 
     @Test
     fun resolveEffectiveLaunchExecHandlesChromeElectronAndProfileAliases() {
-        val flags = "--ozone-platform=wayland --no-sandbox --no-zygote --disable-gpu-sandbox"
+        val flags =
+            "--ozone-platform=wayland --no-sandbox --no-zygote --disable-gpu-sandbox --password-store=basic"
         assertEquals("chromium-browser $flags", resolveEffectiveLaunchExec("chromium-browser"))
         assertEquals("google-chrome $flags", resolveEffectiveLaunchExec("google-chrome"))
         assertEquals("google-chrome-stable $flags", resolveEffectiveLaunchExec("google-chrome-stable"))
@@ -279,6 +287,22 @@ class RenderAndLaunchConfigTest {
         assertEquals(
             listOf("xwayland"),
             resolveExtraRuntimePackages(gitkApp.resolveFor(HostArchitecture.X86_64)),
+        )
+
+        val labplotApp =
+            CatalogManager.CatalogApp(
+                id = "labplot",
+                name = "LabPlot",
+                summary = "Scientific plotting",
+                packageName = "labplot",
+                version = "2.12",
+                exec = "labplot",
+                packages = listOf("labplot"),
+                quirkProfile = "qt-wayland",
+            )
+        assertEquals(
+            listOf("qt6-wayland", "qtwayland5", "cantor-backend-python3"),
+            resolveExtraRuntimePackages(labplotApp.resolveFor(HostArchitecture.X86_64)),
         )
     }
 }
