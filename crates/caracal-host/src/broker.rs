@@ -12,12 +12,18 @@ use caracal_proto::{
     as_bytes, check_peercred, from_bytes_copy, recv_with_fds, send_with_fds, trailer_offset,
     trailer_read_lock, trailer_read_unlock, validate_hdr, CtrlClipboardHdr, CtrlDisplayMetrics,
     CtrlImeCommitHdr, CtrlWindowCreate, CtrlWindowId, CtrlWindowResize, InputMsg, MsgHdr,
-    PresentFrame, PresentHello, PresentMeta, PresentRelease, PresentTrailer, CTRL_CLIPBOARD_SET,
-    CTRL_DISPLAY_METRICS, CTRL_IME_COMMIT, CTRL_MAX_CLIP_BYTES, CTRL_WINDOW_ACTIVATE,
-    CTRL_WINDOW_CREATE, CTRL_WINDOW_DESTROY, CTRL_WINDOW_RESIZE, CTRL_WINDOW_TITLE, MAGIC_CTRL,
-    MAGIC_INPUT, MAGIC_META, MAGIC_TRLR, PRESENT_ACK, PRESENT_FMT_RGBA8888, PRESENT_FMT_SWAPCHAIN,
-    PRESENT_FRAME_HAS_FENCE, PRESENT_FRAME_MAGIC, PRESENT_HELLO_SWAPCHAIN, PRESENT_RELEASE_MAGIC,
-    PRESENT_REL_UNUSABLE, PRESENT_SWAPCHAIN_SLOTS, PRESENT_TRAILER_BYTES, PROTO_VERSION,
+    PresentDamage, PresentFrame, PresentHello, PresentMeta, PresentRelease, PresentTrailer,
+    CTRL_CLIPBOARD_SET, CTRL_DISPLAY_METRICS, CTRL_IME_COMMIT, CTRL_MAX_CLIP_BYTES,
+    CTRL_WINDOW_ACTIVATE, CTRL_WINDOW_CREATE, CTRL_WINDOW_DESTROY, CTRL_WINDOW_RESIZE,
+    CTRL_WINDOW_TITLE, MAGIC_CTRL, MAGIC_INPUT, MAGIC_META, MAGIC_TRLR, PRESENT_ACK,
+    PRESENT_FMT_BGRA_PASSTHROUGH, PRESENT_FMT_RGBA8888, PRESENT_FMT_SLOT_DAMAGE,
+    PRESENT_FMT_SWAPCHAIN, PRESENT_FRAME_HAS_DAMAGE, PRESENT_FRAME_HAS_FENCE, PRESENT_FRAME_MAGIC,
+    PRESENT_HELLO_SWAPCHAIN, PRESENT_RELEASE_MAGIC, PRESENT_REL_UNUSABLE, PRESENT_SWAPCHAIN_SLOTS,
+    PRESENT_TRAILER_BYTES, PROTO_VERSION,
+};
+
+use crate::gl_presenter::{
+    gl_present_available, pixel_to_rgba, swizzle_buffer_to_rgba, GlPresenter, PresentParams,
 };
 
 use crate::{log_error, log_info, log_warn};
@@ -1181,10 +1187,23 @@ fn wait_fence_fd(fd: RawFd, timeout_ms: libc::c_int) {
     }
 }
 
+#[cfg(test)]
 fn recv_frame_with_fence(
     fd: RawFd,
     running: &AtomicBool,
 ) -> Result<(PresentFrame, Option<RawFd>), i32> {
+    loop {
+        if let Some(res) = recv_frame_with_fence_poll(fd, running, 200)? {
+            return Ok(res);
+        }
+    }
+}
+
+fn recv_frame_with_fence_poll(
+    fd: RawFd,
+    running: &AtomicBool,
+    timeout_ms: libc::c_int,
+) -> Result<Option<(PresentFrame, Option<RawFd>)>, i32> {
     let mut buf = [0u8; size_of::<PresentFrame>()];
     let mut got = 0usize;
     let mut fence_fd: Option<RawFd> = None;
@@ -1203,7 +1222,7 @@ fn recv_frame_with_fence(
             events: libc::POLLIN,
             revents: 0,
         };
-        let pr = unsafe { libc::poll(&mut pfd, 1, 200) };
+        let pr = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
         if pr < 0 {
             let err = last_errno();
             if err == libc::EINTR {
@@ -1217,6 +1236,14 @@ fn recv_frame_with_fence(
             return Err(-err);
         }
         if pr == 0 {
+            if got == 0 {
+                if let Some(ffd) = fence_fd.take() {
+                    unsafe {
+                        libc::close(ffd);
+                    }
+                }
+                return Ok(None);
+            }
             continue;
         }
         let mut fds = [-1 as RawFd; 4];
@@ -1273,7 +1300,7 @@ fn recv_frame_with_fence(
         }
         return Err(-libc::EPROTO);
     };
-    Ok((frame, fence_fd))
+    Ok(Some((frame, fence_fd)))
 }
 
 struct BlitGeomCache {
@@ -1281,6 +1308,7 @@ struct BlitGeomCache {
     width: u32,
     height: u32,
     packed_scratch: Vec<u8>,
+    swizzle_scratch: Vec<u8>,
 }
 
 impl BlitGeomCache {
@@ -1290,6 +1318,7 @@ impl BlitGeomCache {
             width: 0,
             height: 0,
             packed_scratch: Vec::new(),
+            swizzle_scratch: Vec::new(),
         }
     }
 }
@@ -1301,6 +1330,7 @@ unsafe fn blit_rgba_to_native_window(
     src_w: u32,
     src_h: u32,
     src_stride_bytes: usize,
+    frame_flags: u16,
     out_w: u32,
     out_h: u32,
     scratch: &mut Vec<u8>,
@@ -1375,16 +1405,39 @@ unsafe fn blit_rgba_to_native_window(
             }
         }
 
-        let src_len = src_stride_bytes.saturating_mul(src_h as usize);
+        let (eff_src_ptr, eff_src_stride) = if frame_flags != 0 {
+            let raw_len = src_stride_bytes.saturating_mul(src_h as usize);
+            let raw_slice = std::slice::from_raw_parts(src_map, raw_len);
+            let st = swizzle_buffer_to_rgba(
+                raw_slice,
+                src_stride_bytes,
+                src_w,
+                src_h,
+                frame_flags,
+                &mut geom.swizzle_scratch,
+            );
+            (geom.swizzle_scratch.as_ptr(), st)
+        } else {
+            (src_map, src_stride_bytes)
+        };
+        let src_len = eff_src_stride.saturating_mul(src_h as usize);
         let dst_off_bytes = (off_y as usize) * dst_stride_bytes + (off_x as usize) * 4;
         if fit_w == src_w && fit_h == src_h {
             let row_bytes = (fit_w as usize) * 4;
-            for y in 0..(fit_h as usize) {
+            if off_x == 0 && eff_src_stride == dst_stride_bytes && row_bytes == eff_src_stride {
                 ptr::copy_nonoverlapping(
-                    src_map.add(y * src_stride_bytes),
-                    dst_base.add(dst_off_bytes + y * dst_stride_bytes),
-                    row_bytes,
+                    eff_src_ptr,
+                    dst_base.add(dst_off_bytes),
+                    row_bytes * (fit_h as usize),
                 );
+            } else {
+                for y in 0..(fit_h as usize) {
+                    ptr::copy_nonoverlapping(
+                        eff_src_ptr.add(y * eff_src_stride),
+                        dst_base.add(dst_off_bytes + y * dst_stride_bytes),
+                        row_bytes,
+                    );
+                }
             }
         } else if UPSCALE_ENABLED.load(Ordering::Relaxed)
             && fit_w > src_w
@@ -1398,10 +1451,10 @@ unsafe fn blit_rgba_to_native_window(
                 let dst_len = dst_stride_bytes.saturating_mul(rem_rows);
                 let neural_ok = cb.is_some_and(|f| {
                     f(
-                        src_map,
+                        eff_src_ptr,
                         src_w,
                         src_h,
-                        src_stride_bytes,
+                        eff_src_stride,
                         dst_ptr,
                         fit_w,
                         fit_h,
@@ -1409,13 +1462,13 @@ unsafe fn blit_rgba_to_native_window(
                     )
                 });
                 if !neural_ok {
-                    let src_slice = std::slice::from_raw_parts(src_map, src_len);
+                    let src_slice = std::slice::from_raw_parts(eff_src_ptr, src_len);
                     let dst_slice = std::slice::from_raw_parts_mut(dst_ptr, dst_len);
                     upscale_rgba_cas(
                         src_slice,
                         src_w,
                         src_h,
-                        src_stride_bytes,
+                        eff_src_stride,
                         scratch,
                         dst_slice,
                         fit_w,
@@ -1432,10 +1485,10 @@ unsafe fn blit_rgba_to_native_window(
                 let packed = &mut geom.packed_scratch[..packed_len];
                 let neural_ok = cb.is_some_and(|f| {
                     f(
-                        src_map,
+                        eff_src_ptr,
                         src_w,
                         src_h,
-                        src_stride_bytes,
+                        eff_src_stride,
                         packed.as_mut_ptr(),
                         fit_w,
                         fit_h,
@@ -1443,12 +1496,12 @@ unsafe fn blit_rgba_to_native_window(
                     )
                 });
                 if !neural_ok {
-                    let src_slice = std::slice::from_raw_parts(src_map, src_len);
+                    let src_slice = std::slice::from_raw_parts(eff_src_ptr, src_len);
                     upscale_rgba_cas(
                         src_slice,
                         src_w,
                         src_h,
-                        src_stride_bytes,
+                        eff_src_stride,
                         scratch,
                         packed,
                         fit_w,
@@ -1465,14 +1518,14 @@ unsafe fn blit_rgba_to_native_window(
                 }
             }
         } else {
-            let src_slice = std::slice::from_raw_parts(src_map, src_len);
+            let src_slice = std::slice::from_raw_parts(eff_src_ptr, src_len);
             let dst_len = dst_stride_bytes.saturating_mul(buf.height as usize);
             let dst_full = std::slice::from_raw_parts_mut(dst_base, dst_len);
             scale_rgba_fit(
                 src_slice,
                 src_w,
                 src_h,
-                src_stride_bytes,
+                eff_src_stride,
                 &mut dst_full[dst_off_bytes..],
                 fit_w,
                 fit_h,
@@ -1483,11 +1536,39 @@ unsafe fn blit_rgba_to_native_window(
     ANativeWindow_unlockAndPost(win) == 0
 }
 
+fn detach_gl_if_win_changed(token: u64, gl_presenter: &mut GlPresenter) {
+    if !gl_presenter.has_surface() {
+        return;
+    }
+    let slot_idx_opt = {
+        let wins = lock_unpoison(&WINDOWS);
+        wins.iter().position(|w| w.in_use && w.token == token)
+    };
+    let Some(slot_idx) = slot_idx_opt else {
+        gl_presenter.unbind_surface();
+        return;
+    };
+    let _geom = lock_unpoison(&SURFACE_BLIT_LOCKS[slot_idx]);
+    let current_win = {
+        let wins = lock_unpoison(&WINDOWS);
+        let wslot = &wins[slot_idx];
+        if wslot.in_use && wslot.token == token {
+            wslot.native_win
+        } else {
+            ptr::null_mut()
+        }
+    };
+    if current_win != gl_presenter.bound_win() {
+        gl_presenter.unbind_surface();
+    }
+}
+
 fn present_swapchain_loop(cfd: RawFd, token: u64, width: u32, height: u32, session_dir: &str) {
     let _ = probe_android_surface_control();
 
     let stride_bytes = width * 4;
-    let Some(slot_size) = (stride_bytes as usize).checked_mul(height as usize) else {
+    let tr_off = trailer_offset(stride_bytes, height);
+    let Some(slot_size) = tr_off.checked_add(PRESENT_TRAILER_BYTES as usize) else {
         log_error("CaracalBroker: present.sock swapchain size overflow");
         return;
     };
@@ -1533,13 +1614,18 @@ fn present_swapchain_loop(cfd: RawFd, token: u64, width: u32, height: u32, sessi
         slots[i].size = slot_size;
     }
 
+    let use_gl = gl_present_available();
+    let mut meta_format = PRESENT_FMT_RGBA8888 | PRESENT_FMT_SWAPCHAIN | PRESENT_FMT_SLOT_DAMAGE;
+    if use_gl {
+        meta_format |= PRESENT_FMT_BGRA_PASSTHROUGH;
+    }
     let meta = PresentMeta {
         magic: MAGIC_META,
         width,
         height,
         stride_bytes,
         size: slot_size_u32,
-        format: PRESENT_FMT_RGBA8888 | PRESENT_FMT_SWAPCHAIN,
+        format: meta_format,
         count: PRESENT_SWAPCHAIN_SLOTS,
     };
     match send_with_fds(cfd, as_bytes(&meta), &slot_fds) {
@@ -1558,14 +1644,20 @@ fn present_swapchain_loop(cfd: RawFd, token: u64, width: u32, height: u32, sessi
 
     set_window_present_mode(token, PRESENT_MODE_SWAPCHAIN);
     log_info(&format!(
-        "CaracalBroker: present.sock swapchain bound token=0x{token:x} {width}x{height} slots={SWAPCHAIN_SLOTS} slot_size={slot_size}"
+        "CaracalBroker: present.sock swapchain bound token=0x{token:x} {width}x{height} slots={SWAPCHAIN_SLOTS} slot_size={slot_size} gl={use_gl}"
     ));
 
     let mut upscale_scratch = Vec::new();
+    let mut gl_presenter = GlPresenter::new();
 
     while RUNNING.load(Ordering::Acquire) {
-        let (frame, fence_fd) = match recv_frame_with_fence(cfd, &RUNNING) {
-            Ok(res) => res,
+        let poll_ms = if gl_presenter.has_surface() { 50 } else { 200 };
+        let (frame, fence_fd) = match recv_frame_with_fence_poll(cfd, &RUNNING, poll_ms) {
+            Ok(Some(res)) => res,
+            Ok(None) => {
+                detach_gl_if_win_changed(token, &mut gl_presenter);
+                continue;
+            }
             Err(_) => break,
         };
         let fence_guard = OwnedFd(fence_fd.unwrap_or(-1));
@@ -1583,14 +1675,26 @@ fn present_swapchain_loop(cfd: RawFd, token: u64, width: u32, height: u32, sessi
         }
 
         let slot_map = slots[frame.slot as usize].map;
-        let mut px00 = 0u32;
+        let slot_len = slots[frame.slot as usize].size;
+        let mut raw_px00 = 0u32;
         unsafe {
             ptr::copy_nonoverlapping(
                 slot_map,
-                (&mut px00 as *mut u32).cast::<u8>(),
+                (&mut raw_px00 as *mut u32).cast::<u8>(),
                 size_of::<u32>(),
             );
         }
+        let px00 = pixel_to_rgba(raw_px00, frame.flags);
+        let damage = if (frame.flags & PRESENT_FRAME_HAS_DAMAGE) != 0
+            && tr_off + size_of::<PresentDamage>() <= slot_len
+        {
+            let slice = unsafe {
+                std::slice::from_raw_parts(slot_map.add(tr_off), size_of::<PresentDamage>())
+            };
+            from_bytes_copy::<PresentDamage>(slice).filter(|d| d.magic == MAGIC_TRLR)
+        } else {
+            None
+        };
 
         let slot_idx_opt = {
             let mut wins = lock_unpoison(&WINDOWS);
@@ -1620,18 +1724,40 @@ fn present_swapchain_loop(cfd: RawFd, token: u64, width: u32, height: u32, sessi
                 }
             };
             if !win.is_null() {
+                let upscale_on = UPSCALE_ENABLED.load(Ordering::Relaxed);
+                let cb = if upscale_on {
+                    *lock_unpoison(&FRAME_UPSCALER)
+                } else {
+                    None
+                };
+                let params = PresentParams {
+                    src_map: slot_map,
+                    src_w: width,
+                    src_h: height,
+                    src_stride_bytes: stride_bytes as usize,
+                    out_w,
+                    out_h,
+                    frame_flags: frame.flags,
+                    damage,
+                    upscale_enabled: upscale_on,
+                };
                 let ok = unsafe {
-                    blit_rgba_to_native_window(
-                        win,
-                        slot_map,
-                        width,
-                        height,
-                        stride_bytes as usize,
-                        out_w,
-                        out_h,
-                        &mut upscale_scratch,
-                        &mut geom,
-                    )
+                    if gl_presenter.present(win, &params, cb, &mut geom.packed_scratch) {
+                        true
+                    } else {
+                        blit_rgba_to_native_window(
+                            win,
+                            slot_map,
+                            width,
+                            height,
+                            stride_bytes as usize,
+                            frame.flags,
+                            out_w,
+                            out_h,
+                            &mut upscale_scratch,
+                            &mut geom,
+                        )
+                    }
                 };
                 unsafe {
                     ANativeWindow_release(win);
@@ -1639,8 +1765,11 @@ fn present_swapchain_loop(cfd: RawFd, token: u64, width: u32, height: u32, sessi
                 if !ok {
                     rel_flags |= PRESENT_REL_UNUSABLE;
                 }
+            } else if gl_presenter.has_surface() {
+                gl_presenter.unbind_surface();
             }
         } else {
+            gl_presenter.unbind_surface();
             rel_flags |= PRESENT_REL_UNUSABLE;
         }
 
@@ -1662,6 +1791,7 @@ fn present_swapchain_loop(cfd: RawFd, token: u64, width: u32, height: u32, sessi
         }
     }
 
+    gl_presenter.unbind_surface();
     log_info(&format!(
         "CaracalBroker: present.sock swapchain disconnected token=0x{token:x}"
     ));
@@ -1743,6 +1873,7 @@ fn present_memfd_loop(cfd: RawFd, token: u64, width: u32, height: u32, session_d
     ));
 
     let mut upscale_scratch = Vec::new();
+    let mut gl_presenter = GlPresenter::new();
 
     while RUNNING.load(Ordering::Acquire) {
         let mut pfd = libc::pollfd {
@@ -1750,7 +1881,8 @@ fn present_memfd_loop(cfd: RawFd, token: u64, width: u32, height: u32, session_d
             events: libc::POLLIN,
             revents: 0,
         };
-        let pr = unsafe { libc::poll(&mut pfd, 1, 200) };
+        let poll_ms = if gl_presenter.has_surface() { 50 } else { 200 };
+        let pr = unsafe { libc::poll(&mut pfd, 1, poll_ms) };
         if pr < 0 {
             if last_errno() == libc::EINTR {
                 continue;
@@ -1758,6 +1890,7 @@ fn present_memfd_loop(cfd: RawFd, token: u64, width: u32, height: u32, session_d
             break;
         }
         if pr == 0 {
+            detach_gl_if_win_changed(token, &mut gl_presenter);
             continue;
         }
 
@@ -1817,25 +1950,50 @@ fn present_memfd_loop(cfd: RawFd, token: u64, width: u32, height: u32, session_d
                     }
                 };
                 if !win.is_null() {
-                    let _ = blit_rgba_to_native_window(
-                        win,
-                        map,
+                    let upscale_on = UPSCALE_ENABLED.load(Ordering::Relaxed);
+                    let cb = if upscale_on {
+                        *lock_unpoison(&FRAME_UPSCALER)
+                    } else {
+                        None
+                    };
+                    let params = PresentParams {
+                        src_map: map,
                         src_w,
                         src_h,
-                        stride_bytes as usize,
+                        src_stride_bytes: stride_bytes as usize,
                         out_w,
                         out_h,
-                        &mut upscale_scratch,
-                        &mut geom,
-                    );
+                        frame_flags: 0,
+                        damage: None,
+                        upscale_enabled: upscale_on,
+                    };
+                    if !gl_presenter.present(win, &params, cb, &mut geom.packed_scratch) {
+                        let _ = blit_rgba_to_native_window(
+                            win,
+                            map,
+                            src_w,
+                            src_h,
+                            stride_bytes as usize,
+                            0,
+                            out_w,
+                            out_h,
+                            &mut upscale_scratch,
+                            &mut geom,
+                        );
+                    }
                     ANativeWindow_release(win);
+                } else if gl_presenter.has_surface() {
+                    gl_presenter.unbind_surface();
                 }
+            } else if gl_presenter.has_surface() {
+                gl_presenter.unbind_surface();
             }
 
             trailer_read_unlock(tr);
         }
     }
 
+    gl_presenter.unbind_surface();
     log_info(&format!(
         "CaracalBroker: present.sock disconnected token=0x{token:x}"
     ));

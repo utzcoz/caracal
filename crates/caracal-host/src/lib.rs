@@ -3,6 +3,7 @@
 mod audio_aaudio;
 mod bridges;
 mod broker;
+mod gl_presenter;
 mod upscaler;
 
 use std::ffi::{CStr, CString};
