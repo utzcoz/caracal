@@ -365,6 +365,15 @@ private object StoreRuntime {
                 else -> {
                     CompositorLifecycle.stop(sessionDir, xdgDir)
                     val pidPath = "${AppStoreManager.GUEST_SESSION_DIR}/${CompositorLifecycle.PID_FILE}"
+                    val compositorEnv = buildMap {
+                        put("CARACAL_HOST_DIR", AppStoreManager.GUEST_SESSION_DIR)
+                        put("XDG_RUNTIME_DIR", AppStoreManager.GUEST_XDG_DIR)
+                        put("WAYLAND_DISPLAY", "wayland-0")
+                        put("PULSE_SERVER", GUEST_PULSE_SERVER)
+                        if (File(env.rootfsDir, "usr/bin/Xwayland").isFile) {
+                            put("CARACAL_XWAYLAND", "1")
+                        }
+                    }
                     val spec =
                         ShellLaunchSpec(
                             command =
@@ -374,13 +383,7 @@ private object StoreRuntime {
                                     sessionDir.absolutePath to AppStoreManager.GUEST_SESSION_DIR,
                                     xdgDir.absolutePath to AppStoreManager.GUEST_XDG_DIR,
                                 ),
-                            extraEnv =
-                                mapOf(
-                                    "CARACAL_HOST_DIR" to AppStoreManager.GUEST_SESSION_DIR,
-                                    "XDG_RUNTIME_DIR" to AppStoreManager.GUEST_XDG_DIR,
-                                    "WAYLAND_DISPLAY" to "wayland-0",
-                                    "PULSE_SERVER" to GUEST_PULSE_SERVER,
-                                ),
+                            extraEnv = compositorEnv,
                             persona = TraceboxPersona.COMPOSITOR,
                         )
                     CompositorLifecycle.process = startDetachedShell(env, spec, onOutput, "compositor")
@@ -401,8 +404,9 @@ private object StoreRuntime {
         File(env.rootfsDir, "tmp").mkdirs()
         File(env.rootfsDir, "usr/local/share/fonts/android").mkdirs()
         val resolved = app.resolveFor(hostArch)
+        val effectiveExec = resolveEffectiveLaunchExec(resolved.exec)
         val shimPresent = File(env.rootfsDir, GUEST_SHIM_SO.removePrefix("/")).isFile
-        val launchCmd = buildGuestLaunchCommand(resolved.exec, shimPresent)
+        val launchCmd = buildGuestLaunchCommand(effectiveExec, shimPresent)
         val baseEnv =
             mapOf(
                 "XDG_RUNTIME_DIR" to AppStoreManager.GUEST_XDG_DIR,
@@ -426,10 +430,13 @@ private object StoreRuntime {
             ShellLaunchSpec(
                 command = launchCmd,
                 binds = listOf(xdgDir.absolutePath to AppStoreManager.GUEST_XDG_DIR),
-                extraEnv = baseEnv + resolveGuestLocaleEnv(env.appContext),
+                extraEnv =
+                    baseEnv +
+                        resolveQuirkLaunchEnv(app.quirkProfile, env.rootfsDir) +
+                        resolveGuestLocaleEnv(env.appContext),
                 persona = TraceboxPersona.USER,
             )
-        onOutput("Launching ${app.name} (${hostArch.catalogArch}): ${resolved.exec}")
+        onOutput("Launching ${app.name} (${hostArch.catalogArch}): $effectiveExec")
         startDetachedShell(env, spec, onOutput, "app_${app.id}")
         return StoreOpResult(
             success = true,
@@ -789,13 +796,28 @@ private object StorePackages {
         recoverInterruptedDpkg(env, onOutput)?.let {
             return it
         }
-        val pkgArgs = spec.packages.joinToString(" ") { AppStoreManager.shellQuote(it) }
+        val extras = resolveExtraRuntimePackages(spec)
+        val directExtras = extras.filter { it == "foot" || it == "foot-terminfo" }
+        val optionalExtras = extras.filter { it !in directExtras }
+        val installPackages = (spec.packages + directExtras).distinct()
+        val pkgArgs = installPackages.joinToString(" ") { AppStoreManager.shellQuote(it) }
         val archOpt = AppStoreManager.shellQuote("APT::Architecture=${spec.hostArch.debianArch}")
+        val optionalCmd =
+            if (optionalExtras.isEmpty()) {
+                ""
+            } else {
+                val optArgs = optionalExtras.joinToString(" ") { AppStoreManager.shellQuote(it) }
+                " && (for p in $optArgs; do " +
+                    "if apt-cache show \"\$p\" >/dev/null 2>&1; then " +
+                    "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get install -y " +
+                    "--no-install-recommends -o $archOpt -- \"\$p\" || true; " +
+                    "fi; done)"
+            }
         val cmd =
             "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get update && " +
                 "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get install -y " +
-                "--no-install-recommends -o $archOpt -- $pkgArgs"
-        val pkgs = spec.packages.joinToString(" ")
+                "--no-install-recommends -o $archOpt -- $pkgArgs$optionalCmd"
+        val pkgs = installPackages.joinToString(" ")
         onOutput("Installing ${spec.app.name} via APT (${spec.hostArch.debianArch}): $pkgs")
         val exitCode = StoreRuntime.runRootfsShell(env, ShellLaunchSpec(cmd), onOutput)
         val msg =

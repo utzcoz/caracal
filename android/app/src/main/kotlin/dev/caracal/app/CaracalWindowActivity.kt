@@ -58,6 +58,10 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
                 holder.addCallback(this@CaracalWindowActivity)
             }
         activeSurfaceView = WeakReference(surfaceView)
+        if (windowToken != 0L) {
+            trackedSurfaceViews[windowToken] = WeakReference(surfaceView)
+            trackedActivities[windowToken] = WeakReference(this)
+        }
         val chrome =
             PhoneWindowChrome.build(
                 activity = this,
@@ -108,6 +112,8 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
     override fun onDestroy() {
         inputDispatcher.releaseHeldMouseButtons()
         if (windowToken != 0L) {
+            trackedSurfaceViews.remove(windowToken)
+            trackedActivities.remove(windowToken)
             CaracalHostService.unregisterDestroyListener(windowToken)
             CaracalHostNative.nativeSetWindowSurface(windowToken, null)
         }
@@ -198,6 +204,8 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
         @Volatile internal var activeSurfaceView: WeakReference<SurfaceView>? = null
         internal val trackedTitles = ConcurrentHashMap<Long, String>()
         internal val trackedSurfaces = ConcurrentHashMap<Long, Pair<Int, Int>>()
+        internal val trackedSurfaceViews = ConcurrentHashMap<Long, WeakReference<SurfaceView>>()
+        internal val trackedActivities = ConcurrentHashMap<Long, WeakReference<CaracalWindowActivity>>()
 
         internal fun resetTrackedState() {
             lastResumedTitle = null
@@ -205,6 +213,19 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
             activeSurfaceView = null
             trackedTitles.clear()
             trackedSurfaces.clear()
+            trackedSurfaceViews.clear()
+            trackedActivities.clear()
+        }
+
+        internal fun finishAllTracked() {
+            val snapshot = trackedActivities.values.toList()
+            trackedActivities.clear()
+            for (ref in snapshot) {
+                val activity = ref.get() ?: continue
+                activity.runOnUiThread {
+                    if (!activity.isFinishing) activity.finish()
+                }
+            }
         }
 
         fun androidKeyToEvdev(keyCode: Int): Int = InputEventMapper.androidKeyToEvdev(keyCode)

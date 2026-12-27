@@ -1,0 +1,712 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Verifies that every architecture-compatible app in catalog/catalog.json can be
+# installed, launched inside Caracal, mapped as a Wayland/XWayland window, and
+# visually rendered with non-trivial pixel content (app-only SurfaceView capture).
+#
+# Usage:
+#   scripts/test-catalog-render.sh [options]
+#
+# Options:
+#   --avd <name>            AVD to boot if no device/emulator is online
+#   --serial <adb-serial>   ADB device serial (or ANDROID_SERIAL env var)
+#   --pkg <android-pkg>     Android package name (default: dev.caracal.app.play)
+#   --only <id1,id2,...>    Test only the listed catalog app IDs
+#   --from <id>             Start from the given catalog app ID
+#   --resume                Skip apps already recorded as PASS in the report
+#   --skip-install          Skip apt-get update/install and launch pre-installed apps
+#   --no-install-apk        Skip installing play debug + androidTest APKs
+#   --prune-below-mb <MB>   Prune non-core apps after testing when free /data drops below MB (default: 3500)
+#   --timeout <sec>         Per-app launch+render timeout in seconds (default: 45)
+#   --report <path>         JSON report path (default: build/catalog-render-report.json)
+#   --screenshots <dir>     App-only screenshot dir (default: build/catalog-render-screenshots)
+#   --adb-proxy             Relay HTTP/HTTPS traffic via host proxy over adb reverse
+#   -h, --help              Show this help
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CATALOG_FILE="${ROOT}/catalog/catalog.json"
+AVD_NAME=""
+SERIAL="${ANDROID_SERIAL:-}"
+APP_PKG="dev.caracal.app.play"
+ONLY_IDS=""
+FROM_ID=""
+RESUME=0
+SKIP_INSTALL=0
+NO_INSTALL_APK=0
+PRUNE_BELOW_MB=3500
+TIMEOUT_S=45
+ADB_PROXY=0
+REPORT_JSON="${ROOT}/build/catalog-render-report.json"
+SCREENSHOT_DIR="${ROOT}/build/catalog-render-screenshots"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --avd) AVD_NAME="$2"; shift 2 ;;
+    --serial) SERIAL="$2"; shift 2 ;;
+    --pkg) APP_PKG="$2"; shift 2 ;;
+    --only) ONLY_IDS="$2"; shift 2 ;;
+    --from) FROM_ID="$2"; shift 2 ;;
+    --resume) RESUME=1; shift ;;
+    --skip-install) SKIP_INSTALL=1; shift ;;
+    --no-install-apk) NO_INSTALL_APK=1; shift ;;
+    --prune-below-mb) PRUNE_BELOW_MB="$2"; shift 2 ;;
+    --timeout) TIMEOUT_S="$2"; shift 2 ;;
+    --report) REPORT_JSON="$2"; shift 2 ;;
+    --screenshots) SCREENSHOT_DIR="$2"; shift 2 ;;
+    --adb-proxy) ADB_PROXY=1; shift ;;
+    -h|--help) sed -n '3,26p' "$0"; exit 0 ;;
+    *) echo "error: unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+
+detect_online_serial() {
+  adb devices | awk 'NR>1 && $2=="device" {print $1}'
+}
+
+if [[ -z "${SERIAL}" ]]; then
+  ONLINE="$(detect_online_serial)"
+  COUNT="$(echo "${ONLINE}" | sed '/^$/d' | wc -l | tr -d ' ')"
+  if [[ "${COUNT}" -eq 1 ]]; then
+    SERIAL="$(echo "${ONLINE}" | head -n 1)"
+  elif [[ "${COUNT}" -eq 0 && -n "${AVD_NAME}" ]]; then
+    SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
+    EMU_BIN="${SDK_ROOT}/emulator/emulator"
+    if [[ ! -x "${EMU_BIN}" ]]; then
+      echo "error: emulator binary not found at ${EMU_BIN}" >&2
+      exit 1
+    fi
+    echo "Booting AVD '${AVD_NAME}'..."
+    EMU_LOG="${ROOT}/build/emulator-${AVD_NAME}.log"
+    mkdir -p "${ROOT}/build"
+    nohup "${EMU_BIN}" -avd "${AVD_NAME}" -memory 6144 -cores 6 -gpu host \
+      -no-snapshot -no-audio -no-boot-anim -no-window >"${EMU_LOG}" 2>&1 &
+    EMU_PID=$!
+    echo "Emulator PID=${EMU_PID} log=${EMU_LOG}"
+    adb wait-for-device
+    BOOT_DEADLINE=$((SECONDS + 180))
+    while [[ "${SECONDS}" -lt "${BOOT_DEADLINE}" ]]; do
+      BOOTED="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r\n' || true)"
+      if [[ "${BOOTED}" == "1" ]]; then
+        break
+      fi
+      sleep 2
+    done
+    if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r\n' || true)" != "1" ]]; then
+      echo "error: AVD '${AVD_NAME}' failed to boot within 180s" >&2
+      exit 1
+    fi
+    SERIAL="$(detect_online_serial | head -n 1)"
+    adb -s "${SERIAL}" shell "wm dismiss-keyguard; input keyevent 82" >/dev/null 2>&1 || true
+  else
+    echo "error: pass --serial <adb-serial> (or --avd <name> when no device is online)" >&2
+    exit 2
+  fi
+fi
+
+if [[ "$(adb -s "${SERIAL}" get-state 2>/dev/null || true)" != "device" ]]; then
+  echo "error: device '${SERIAL}' is not online in 'device' state" >&2
+  exit 1
+fi
+
+ABI="$(adb -s "${SERIAL}" shell getprop ro.product.cpu.abi | tr -d '\r\n')"
+case "${ABI}" in
+  x86_64)
+    CAT_ARCH="x86_64"
+    DEB_ARCH="amd64"
+    LIB_ARCH="x86_64"
+    BUNDLE_TAR="${CARACAL_X86_64_BUNDLE_TAR:-/tmp/caracal-test-rootfs-bundle.tar.gz}"
+    DEBIAN_URL="https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/69faaf492e77aff83e4c7fc401017c9d25ecde24/trixie/slim/oci/blobs/rootfs.tar.gz"
+    DEBIAN_SHA256="6fc242d221a673263eabd14a9ad9584d3177c96e5cb504c891497338e2f912f5"
+    ;;
+  arm64-v8a)
+    CAT_ARCH="arm64"
+    DEB_ARCH="arm64"
+    LIB_ARCH="arm64"
+    BUNDLE_TAR="${CARACAL_ARM64_BUNDLE_TAR:-/tmp/caracal-arm64-rootfs-bundle.tar.gz}"
+    DEBIAN_URL="https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/e36653f9967231373aeba7cff2102fd004ac4f4a/trixie/slim/oci/blobs/rootfs.tar.gz"
+    DEBIAN_SHA256="2b70e040f7d132c8d366ee0223462552686510fb372ea5a83822973c30f19e36"
+    ;;
+  *)
+    echo "error: unsupported device ABI '${ABI}'" >&2
+    exit 1
+    ;;
+esac
+
+if [[ "${NO_INSTALL_APK}" -eq 0 ]]; then
+  PLAY_APK="${ROOT}/android/app/build/outputs/apk/play/debug/app-play-debug.apk"
+  TEST_APK="${ROOT}/android/app/build/outputs/apk/androidTest/play/debug/app-play-debug-androidTest.apk"
+  if [[ ! -f "${PLAY_APK}" || ! -f "${TEST_APK}" ]]; then
+    (
+      cd "${ROOT}/android"
+      gradle :app:assemblePlayDebug :app:assemblePlayDebugAndroidTest --no-daemon
+    )
+  fi
+  echo "Installing ${PLAY_APK} and ${TEST_APK}..."
+  adb -s "${SERIAL}" install -r --no-streaming "${PLAY_APK}"
+  adb -s "${SERIAL}" install -r --no-streaming "${TEST_APK}"
+fi
+
+APK_PATH="$(adb -s "${SERIAL}" shell pm path "${APP_PKG}" | tr -d '\r' | sed 's/^package://' | head -n 1)"
+if [[ -z "${APK_PATH}" ]]; then
+  echo "error: package ${APP_PKG} not installed on ${SERIAL}" >&2
+  exit 1
+fi
+NATIVE_LIB_DIR="$(dirname "${APK_PATH}")/lib/${LIB_ARCH}"
+
+if ! adb -s "${SERIAL}" shell "run-as ${APP_PKG} test -f files/rootfs/etc/debian_version" >/dev/null 2>&1; then
+  TMP_STAGE="/data/local/tmp/caracal-render-rootfs.tar.gz"
+  trap 'adb -s "${SERIAL}" shell "rm -f ${TMP_STAGE}" >/dev/null 2>&1 || true' EXIT
+  if [[ ! -f "${BUNDLE_TAR}" ]]; then
+    CACHE_DEB="/tmp/caracal-debian13-${DEB_ARCH}.tar.gz"
+    if [[ ! -f "${CACHE_DEB}" ]]; then
+      echo "Downloading pinned Debian 13 (${DEB_ARCH}) rootfs..."
+      curl -fsSL -o "${CACHE_DEB}" "${DEBIAN_URL}"
+    fi
+    echo "${DEBIAN_SHA256}  ${CACHE_DEB}" | sha256sum --check --strict
+    BUNDLE_TAR="${CACHE_DEB}"
+  fi
+  echo "Staging rootfs tarball ${BUNDLE_TAR} into ${APP_PKG}..."
+  adb -s "${SERIAL}" push "${BUNDLE_TAR}" "${TMP_STAGE}"
+  adb -s "${SERIAL}" shell "run-as ${APP_PKG} sh -c 'mkdir -p files && rm -rf files/rootfs files/rootfs.tar.gz && cat ${TMP_STAGE} > files/rootfs.tar.gz' && rm -f ${TMP_STAGE}"
+  echo "Extracting rootfs and applying guest overlay via CaracalGuestE2eInstrumentationTest..."
+  adb -s "${SERIAL}" shell am instrument -w \
+    -e class dev.caracal.app.CaracalGuestE2eInstrumentationTest#guestDebian13ExecFakeRootPipeAndAptWrappers \
+    "${APP_PKG}.test/androidx.test.runner.AndroidJUnitRunner"
+  adb -s "${SERIAL}" shell "run-as ${APP_PKG} rm -f files/rootfs.tar.gz"
+fi
+
+# Refresh guest overlay / schema 5 by launching MainActivity briefly so migration runs if needed.
+adb -s "${SERIAL}" shell "am force-stop ${APP_PKG}" >/dev/null 2>&1 || true
+adb -s "${SERIAL}" shell "am start -W -n ${APP_PKG}/dev.caracal.app.MainActivity" >/dev/null 2>&1 || true
+sleep 3
+
+mkdir -p "$(dirname "${REPORT_JSON}")" "${SCREENSHOT_DIR}" "${ROOT}/build/catalog-render-logs"
+REPORT_MD="${REPORT_JSON%.json}.md"
+LOG_DIR="${ROOT}/build/catalog-render-logs"
+
+echo "=== Caracal Catalog Launch & Render Verification Suite ==="
+echo "Serial:      ${SERIAL} (${ABI} / ${CAT_ARCH})"
+echo "App:         ${APP_PKG}"
+echo "Native:      ${NATIVE_LIB_DIR}"
+echo "Report:      ${REPORT_JSON}"
+echo "Screenshots: ${SCREENSHOT_DIR}"
+
+python3 - <<'PY' \
+  "${CATALOG_FILE}" "${SERIAL}" "${APP_PKG}" "${NATIVE_LIB_DIR}" "${CAT_ARCH}" \
+  "${REPORT_JSON}" "${REPORT_MD}" "${LOG_DIR}" "${SCREENSHOT_DIR}" \
+  "${ONLY_IDS}" "${FROM_ID}" "${RESUME}" "${SKIP_INSTALL}" \
+  "${PRUNE_BELOW_MB}" "${TIMEOUT_S}" "${ADB_PROXY}"
+import http.client
+import http.server
+import json
+import os
+import re
+import select
+import shlex
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+from datetime import datetime, timezone
+
+(
+    catalog_file,
+    serial,
+    app_pkg,
+    native_lib_dir,
+    cat_arch,
+    report_json,
+    report_md,
+    log_dir,
+    screenshot_dir,
+    only_ids_raw,
+    from_id,
+    resume_raw,
+    skip_install_raw,
+    prune_below_mb_raw,
+    timeout_s_raw,
+    adb_proxy_raw,
+) = sys.argv[1:17]
+
+resume = resume_raw == "1"
+skip_install = skip_install_raw == "1"
+prune_below_mb = int(prune_below_mb_raw)
+timeout_s = int(timeout_s_raw)
+timeout_ms = timeout_s * 1000
+adb_proxy = adb_proxy_raw == "1"
+PROXY_PORT = 18080
+only_ids = {x.strip() for x in only_ids_raw.split(",") if x.strip()} if only_ids_raw else None
+
+with open(catalog_file, "r", encoding="utf-8") as f:
+    catalog = json.load(f)
+
+apps = [a for a in catalog["apps"] if cat_arch in a.get("architectures", [])]
+if only_ids is not None:
+    order = {x.strip(): i for i, x in enumerate(only_ids_raw.split(",")) if x.strip()}
+    apps = sorted([a for a in apps if a["id"] in only_ids], key=lambda a: order[a["id"]])
+elif from_id:
+    idx = next((i for i, a in enumerate(apps) if a["id"] == from_id), None)
+    if idx is None:
+        print(f"error: --from id '{from_id}' not found among {cat_arch} catalog apps", file=sys.stderr)
+        sys.exit(2)
+    apps = apps[idx:]
+
+results = {}
+if resume and os.path.exists(report_json):
+    try:
+        with open(report_json, "r", encoding="utf-8") as f:
+            prev = json.load(f)
+            for item in prev.get("results", []):
+                results[item["id"]] = item
+    except (OSError, json.JSONDecodeError):
+        pass
+
+def save_report():
+    items = list(results.values())
+    passed = sum(1 for r in items if r["status"] == "PASS")
+    failed = sum(1 for r in items if r["status"] == "FAIL")
+    skipped = sum(1 for r in items if r["status"] == "SKIP")
+    payload = {
+        "updatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "serial": serial,
+        "arch": cat_arch,
+        "package": app_pkg,
+        "totalTracked": len(items),
+        "passed": passed,
+        "failed": failed,
+        "skipped": skipped,
+        "results": items,
+    }
+    with open(report_json, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
+        f.write("\n")
+    lines = [
+        f"# Catalog Launch & Render Verification Report ({cat_arch})",
+        "",
+        f"- Updated: `{payload['updatedAt']}`",
+        f"- Serial: `{serial}`",
+        f"- Summary: **{passed} PASS**, **{failed} FAIL**, **{skipped} SKIP** ({len(items)} tracked)",
+        "",
+        "| App ID | Quirk | Status | Install s | Launch s | Window | Content | Surface | Frames | Colors | Spread | Free MB | Note |",
+        "| --- | --- | --- | ---: | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | --- |",
+    ]
+    for r in items:
+        note = r.get("error", "").replace("\n", " ").replace("|", "/")[:120]
+        lines.append(
+            f"| `{r['id']}` | `{r.get('quirk', '')}` | **{r['status']}** | "
+            f"{r.get('installSec', 0):.1f} | {r.get('launchSec', 0):.1f} | "
+            f"{r.get('window', '-')} | {r.get('content', '-')} | {r.get('surface', '-')} | "
+            f"{r.get('frames', 0)} | {r.get('colors', 0)} | {r.get('spread', 0)} | "
+            f"{r.get('freeMb', -1)} | {note} |"
+        )
+    with open(report_md, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+
+def adb_shell(cmd, timeout=1800):
+    proc = subprocess.run(
+        ["adb", "-s", serial, "shell", cmd],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+
+def free_data_mb():
+    rc, out = adb_shell("df -k /data | tail -n 1", timeout=20)
+    if rc == 0:
+        parts = out.split()
+        if len(parts) >= 4:
+            try:
+                return int(parts[3]) // 1024
+            except ValueError:
+                pass
+    return -1
+
+def run_guest(guest_cmd, timeout=1800):
+    inner_cmd = (
+        f'FILES="$(pwd)/files"; '
+        f'mkdir -p "$FILES/run"; '
+        f'[ -s "$FILES/run/proc-version" ] || '
+        f'  (printf "Linux version %s-caracal (caracal@android) #1 SMP PREEMPT\\n" "$(uname -r)" > "$FILES/run/proc-version" && chmod 644 "$FILES/run/proc-version"); '
+        f'[ -s "$FILES/run/resolv.conf" ] || '
+        f'  cp "$FILES/rootfs/etc/resolv.conf" "$FILES/run/resolv.conf" 2>/dev/null || '
+        f'  printf "nameserver 8.8.8.8\\n" > "$FILES/run/resolv.conf"; '
+        f'exec env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/games:/usr/games '
+        f'HOME=/root TERM=xterm-256color LANG=C.UTF-8 DEBIAN_FRONTEND=noninteractive '
+        f'APT_LISTCHANGES_FRONTEND=none '
+        f'sh -c \'exec "$@"\' _ '
+        f'{shlex.quote(native_lib_dir + "/libcaracal_tracebox.so")} '
+        f'-r "$FILES/rootfs" -l {shlex.quote(native_lib_dir + "/libcaracal_loader.so")} '
+        f'-0 --landlock-profile admin --anon-exec '
+        f'-b "$FILES/run/resolv.conf:/etc/resolv.conf" '
+        f'-b "$FILES/run/proc-version:/proc/version" '
+        f'-- /bin/sh -c {shlex.quote(guest_cmd)}'
+    )
+    return adb_shell(f"run-as {app_pkg} sh -c {shlex.quote(inner_cmd)}", timeout=timeout)
+
+HOP_BY_HOP = {
+    "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+    "te", "trailers", "transfer-encoding", "upgrade", "proxy-connection",
+}
+
+class RelayHandler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, fmt, *args):
+        return
+    def do_CONNECT(self):
+        host, _, port_s = self.path.partition(":")
+        port = int(port_s or 443)
+        try:
+            upstream = socket.create_connection((host, port), timeout=30)
+        except OSError as exc:
+            self.send_error(502, str(exc))
+            return
+        self.send_response(200, "Connection Established")
+        self.end_headers()
+        conns = [self.connection, upstream]
+        try:
+            while True:
+                rlist, _, _ = select.select(conns, [], [], 60)
+                if not rlist:
+                    break
+                for sock in rlist:
+                    data = sock.recv(65536)
+                    if not data:
+                        return
+                    target = upstream if sock is self.connection else self.connection
+                    target.sendall(data)
+        except OSError:
+            pass
+        finally:
+            upstream.close()
+    def _forward(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        host = parsed.hostname
+        if not host:
+            self.send_error(400, "Missing target host")
+            return
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        target_path = urllib.parse.urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
+        headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP_BY_HOP}
+        conn_cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+        conn = None
+        try:
+            conn = conn_cls(host, port, timeout=60)
+            conn.request(self.command, target_path, headers=headers)
+            resp = conn.getresponse()
+            self.send_response(resp.status, resp.reason)
+            sent_cl = False
+            for k, v in resp.getheaders():
+                kl = k.lower()
+                if kl in HOP_BY_HOP:
+                    continue
+                if kl == "content-length":
+                    sent_cl = True
+                self.send_header(k, v)
+            if not sent_cl and self.command != "HEAD":
+                self.send_header("Connection", "close")
+                self.close_connection = True
+            self.end_headers()
+            if self.command != "HEAD":
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                self.wfile.flush()
+        except Exception as exc:
+            try:
+                self.send_error(502, str(exc))
+            except Exception:
+                pass
+        finally:
+            if conn is not None:
+                conn.close()
+    def do_GET(self):
+        self._forward()
+    def do_HEAD(self):
+        self._forward()
+
+proxy_server = None
+apt_proxy_args = ""
+curl_proxy_args = ""
+if adb_proxy:
+    proxy_server = http.server.ThreadingHTTPServer(("127.0.0.1", PROXY_PORT), RelayHandler)
+    threading.Thread(target=proxy_server.serve_forever, daemon=True).start()
+    rev = subprocess.run(
+        ["adb", "-s", serial, "reverse", f"tcp:{PROXY_PORT}", f"tcp:{PROXY_PORT}"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    if rev.returncode != 0:
+        print(f"error: adb reverse failed: {rev.stderr}", file=sys.stderr)
+        proxy_server.shutdown()
+        proxy_server.server_close()
+        sys.exit(1)
+    proxy_url = f"http://127.0.0.1:{PROXY_PORT}"
+    apt_proxy_args = f"-o Acquire::http::Proxy={proxy_url} -o Acquire::https::Proxy={proxy_url} "
+    curl_proxy_args = f"-x {proxy_url} "
+
+RESULT_RE = re.compile(
+    r"CARACAL_APP_RENDER_RESULT id=(\S+) ok=(\S+) title='([^']*)' "
+    r"window=(\S+) content=(\S+) surface=(\S+) frames=(\d+) "
+    r"colors=(\d+) spread=(\d+) nonBg=(\d+)"
+)
+KEEP_IDS = {"foot", "libreoffice", "kcalc", "mousepad"}
+
+try:
+    if not skip_install:
+        run_guest("dpkg --audit >/dev/null 2>&1 || dpkg --configure -a", timeout=180)
+        print("Updating APT package index inside rootfs...", flush=True)
+        rc_u, out_u = run_guest(f"apt-get update {apt_proxy_args}-o Acquire::Retries=3", timeout=300)
+        if rc_u != 0:
+            print(f"error: apt-get update failed (rc={rc_u}):\n{out_u[-1500:]}", file=sys.stderr)
+            sys.exit(1)
+
+    total = len(apps)
+    any_fail = False
+    for i, app in enumerate(apps, 1):
+        app_id = app["id"]
+        quirk = app.get("quirkProfile", "")
+        if resume and results.get(app_id, {}).get("status") == "PASS":
+            print(f"[{i}/{total}] SKIP {app_id} (already PASS)", flush=True)
+            continue
+
+        ovr = app.get("archOverrides", {}).get(cat_arch, {})
+        pkgs = list(ovr.get("packages") or app["packages"])
+        exec_cmd = ovr.get("exec") or app["exec"]
+        deb_url = ovr.get("debUrl")
+
+        install_pkgs = list(pkgs)
+        if exec_cmd == "foot" or exec_cmd.startswith("foot "):
+            for extra in ("foot", "foot-terminfo"):
+                if extra not in install_pkgs:
+                    install_pkgs.append(extra)
+
+        optional_pkgs = []
+        if quirk == "qt-wayland":
+            optional_pkgs.extend(["qt6-wayland", "qtwayland5"])
+        if quirk.endswith("xwayland"):
+            optional_pkgs.append("xwayland")
+        if quirk == "gl-wayland":
+            optional_pkgs.append("libgl1-mesa-dri")
+
+        tokens = shlex.split(exec_cmd)
+        if len(tokens) >= 3 and tokens[0] == "foot" and tokens[1] == "-e":
+            bin_name = tokens[2]
+        else:
+            bin_name = tokens[0]
+
+        install_sec = 0.0
+        install_out = ""
+        install_ok = True
+        install_err = ""
+        if not skip_install:
+            t_inst = time.monotonic()
+            pkgs_q = " ".join(shlex.quote(p) for p in install_pkgs)
+            dpkg_checks = " && ".join(
+                f"dpkg-query -W -f='${{Status}}' {shlex.quote(p)} 2>/dev/null | grep -qx 'install ok installed'"
+                for p in install_pkgs
+            )
+            if deb_url:
+                deb_tmp = f"/tmp/caracal-{app_id}.deb"
+                inst_step = (
+                    f"if ! ({dpkg_checks}); then "
+                    f"  apt-get install -y --no-install-recommends {apt_proxy_args}curl ca-certificates >/dev/null 2>&1 || true; "
+                    f"  curl -fsSL -L --retry 3 {curl_proxy_args}-o {shlex.quote(deb_tmp)} {shlex.quote(deb_url)}; "
+                    f"  dpkg -i {shlex.quote(deb_tmp)} || apt-get install -f -y --no-install-recommends {apt_proxy_args}; "
+                    f"  rm -f {shlex.quote(deb_tmp)}; "
+                    f"fi"
+                )
+            else:
+                inst_step = (
+                    f"if ! ({dpkg_checks}); then "
+                    f"  apt-get install -y --no-install-recommends {apt_proxy_args}-o Acquire::Retries=3 -o Acquire::http::Timeout=30 {pkgs_q}; "
+                    f"fi"
+                )
+            opt_step = ""
+            if optional_pkgs:
+                opt_q = " ".join(shlex.quote(p) for p in optional_pkgs)
+                opt_step = (
+                    f"; for op in {opt_q}; do "
+                    f"  if ! dpkg-query -W -f='${{Status}}' \"$op\" 2>/dev/null | grep -qx 'install ok installed'; then "
+                    f"    if apt-cache show \"$op\" >/dev/null 2>&1; then "
+                    f"      apt-get install -y --no-install-recommends {apt_proxy_args}\"$op\" || true; "
+                    f"    fi; "
+                    f"  fi; "
+                    f"done"
+                )
+            bin_check = (
+                f"command -v {shlex.quote(bin_name)} >/dev/null 2>&1 || "
+                f"[ -x /usr/local/bin/{shlex.quote(bin_name)} ] || "
+                f"[ -x /usr/bin/{shlex.quote(bin_name)} ] || "
+                f"[ -x /usr/games/{shlex.quote(bin_name)} ]"
+            )
+            if app_id == "kde-plasma-desktop":
+                bin_check = (
+                    "command -v startplasma-wayland >/dev/null 2>&1 || "
+                    "command -v plasmashell >/dev/null 2>&1 || "
+                    "command -v kwin_wayland >/dev/null 2>&1"
+                )
+            full_inst = (
+                f"set -e; {inst_step}{opt_step}; "
+                f"({dpkg_checks}); ({bin_check}); apt-get clean; echo '=== INSTALL_OK ==='"
+            )
+            print(f"[{i}/{total}] {app_id} ({quirk}) install...", flush=True)
+            try:
+                rc_i, install_out = run_guest(full_inst, timeout=1800)
+            except subprocess.TimeoutExpired:
+                rc_i, install_out = 124, "INSTALL TIMEOUT after 1800s"
+            install_sec = time.monotonic() - t_inst
+            install_ok = rc_i == 0 and "=== INSTALL_OK ===" in install_out
+            if not install_ok:
+                tail = [l.strip() for l in install_out.splitlines() if l.strip()][-4:]
+                install_err = f"install rc={rc_i}: " + " | ".join(tail)
+
+        launch_sec = 0.0
+        instr_out = ""
+        logcat_out = ""
+        denials = ""
+        parsed = None
+        render_ok = False
+        launch_err = ""
+        shot_host_path = ""
+
+        if install_ok:
+            print(f"[{i}/{total}] {app_id} ({quirk}) launch+render...", flush=True)
+            adb_shell(f"am force-stop {app_pkg}", timeout=15)
+            adb_shell("logcat -c", timeout=15)
+            t_l = time.monotonic()
+            inst_cmd = (
+                f"am instrument -w "
+                f"-e class dev.caracal.app.CatalogAppRenderDeviceTest#verifyCatalogAppLaunchesAndRenders "
+                f"-e app_id {shlex.quote(app_id)} "
+                f"-e timeout_ms {timeout_ms} "
+                f"{app_pkg}.test/androidx.test.runner.AndroidJUnitRunner"
+            )
+            try:
+                rc_l, instr_out = adb_shell(inst_cmd, timeout=timeout_s + 90)
+            except subprocess.TimeoutExpired:
+                rc_l, instr_out = 124, f"INSTRUMENT TIMEOUT after {timeout_s + 90}s"
+            launch_sec = time.monotonic() - t_l
+
+            _, logcat_out = adb_shell(
+                "logcat -d -s Caracal:I CaracalStore:I AndroidRuntime:E",
+                timeout=30,
+            )
+            _, all_log = adb_shell("logcat -d", timeout=30)
+            denials = "\n".join(
+                line for line in all_log.splitlines()
+                if re.search(r"FATAL EXCEPTION|SIGSEGV|SIGABRT|avc:.*dev\.caracal", line)
+                and "tcontext=u:object_r:shell_test_data_file:s0" not in line
+            )
+
+            shot_host = os.path.join(screenshot_dir, f"{app_id}.png")
+            pull_proc = subprocess.run(
+                ["adb", "-s", serial, "shell", f"run-as {app_pkg} cat cache/catalog-renders/{app_id}.png"],
+                capture_output=True,
+                timeout=30,
+            )
+            if pull_proc.returncode == 0 and pull_proc.stdout.startswith(b"\x89PNG"):
+                with open(shot_host, "wb") as sf:
+                    sf.write(pull_proc.stdout)
+                shot_host_path = shot_host
+
+            adb_shell(f"am force-stop {app_pkg}", timeout=15)
+
+            m = RESULT_RE.search(logcat_out)
+            if m:
+                parsed = {
+                    "ok": m.group(2) == "true",
+                    "title": m.group(3),
+                    "window": m.group(4),
+                    "content": m.group(5),
+                    "surface": m.group(6),
+                    "frames": int(m.group(7)),
+                    "colors": int(m.group(8)),
+                    "spread": int(m.group(9)),
+                    "nonBg": int(m.group(10)),
+                }
+
+            instr_passed = (
+                rc_l == 0
+                and "OK (1 test)" in instr_out
+                and "FAILURES!!!" not in instr_out
+                and "Process crashed" not in instr_out
+                and "INSTRUMENTATION_ABORTED" not in instr_out
+            )
+            render_ok = instr_passed and parsed is not None and parsed["ok"] and not denials
+            if not render_ok:
+                if denials:
+                    first_denial = denials.splitlines()[0].strip()
+                    launch_err = f"crash/selinux: {first_denial}"
+                else:
+                    err_lines = [l.strip() for l in instr_out.splitlines() if l.strip() and not l.startswith("at ")]
+                    launch_err = " | ".join(err_lines[:4]) or f"rc={rc_l} no CARACAL_APP_RENDER_RESULT"
+
+        free_mb = free_data_mb()
+        log_path = os.path.join(log_dir, f"{app_id}.log")
+        with open(log_path, "w", encoding="utf-8") as lf:
+            lf.write("=== INSTALL ===\n" + install_out + "\n")
+            lf.write("=== INSTRUMENT ===\n" + instr_out + "\n")
+            lf.write("=== LOGCAT ===\n" + logcat_out + "\n")
+            if denials:
+                lf.write("=== FATAL/SELINUX ===\n" + denials + "\n")
+
+        passed = install_ok and render_ok
+        if passed:
+            status = "PASS"
+            err_msg = ""
+            print(
+                f"  -> PASS install={install_sec:.1f}s launch={launch_sec:.1f}s "
+                f"win={parsed['window']} colors={parsed['colors']} spread={parsed['spread']} free={free_mb}MB",
+                flush=True,
+            )
+        else:
+            status = "FAIL"
+            any_fail = True
+            err_msg = install_err or launch_err
+            print(f"  -> FAIL install={install_sec:.1f}s launch={launch_sec:.1f}s: {err_msg[:180]}", flush=True)
+
+        results[app_id] = {
+            "id": app_id,
+            "quirk": quirk,
+            "status": status,
+            "installSec": round(install_sec, 2),
+            "launchSec": round(launch_sec, 2),
+            "window": parsed["window"] if parsed else "-",
+            "content": parsed["content"] if parsed else "-",
+            "surface": parsed["surface"] if parsed else "-",
+            "frames": parsed["frames"] if parsed else 0,
+            "colors": parsed["colors"] if parsed else 0,
+            "spread": parsed["spread"] if parsed else 0,
+            "nonBg": parsed["nonBg"] if parsed else 0,
+            "freeMb": free_mb,
+            "screenshot": shot_host_path,
+            "error": err_msg,
+            "log": log_path,
+        }
+        save_report()
+
+        if not skip_install and app_id not in KEEP_IDS and 0 <= free_mb < prune_below_mb:
+            prune_pkgs = " ".join(shlex.quote(p) for p in pkgs)
+            print(f"  -> free {free_mb}MB < {prune_below_mb}MB; pruning {app_id}", flush=True)
+            run_guest(f"apt-get purge -y {prune_pkgs} && apt-get autoremove -y && apt-get clean", timeout=300)
+
+    save_report()
+    print(f"\nReport written to {report_json} and {report_md}", flush=True)
+    sys.exit(1 if any_fail else 0)
+finally:
+    if adb_proxy and proxy_server is not None:
+        subprocess.run(
+            ["adb", "-s", serial, "reverse", "--remove", f"tcp:{PROXY_PORT}"],
+            capture_output=True,
+            timeout=10,
+        )
+        proxy_server.shutdown()
+        proxy_server.server_close()
+PY

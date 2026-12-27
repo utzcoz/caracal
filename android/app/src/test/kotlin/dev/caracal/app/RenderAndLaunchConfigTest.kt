@@ -1,0 +1,166 @@
+package dev.caracal.app
+
+import java.io.File
+import java.nio.file.Files
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RenderAndLaunchConfigTest {
+    @Test
+    fun renderVerifierRejectsBlankSolidTransparentAndLowContrastFrames() {
+        val w = 320
+        val h = 200
+        val black = IntArray(w * h) { 0xFF000000.toInt() }
+        assertFalse(RenderSurfaceVerifier.analyzePixels(black, w, h).isValidRender())
+
+        val white = IntArray(w * h) { 0xFFFFFFFF.toInt() }
+        assertFalse(RenderSurfaceVerifier.analyzePixels(white, w, h).isValidRender())
+
+        val transparent = IntArray(w * h) { 0x00112233 }
+        assertFalse(RenderSurfaceVerifier.analyzePixels(transparent, w, h).isValidRender())
+
+        val solidColor = IntArray(w * h) { 0xFF1E2636.toInt() }
+        assertFalse(RenderSurfaceVerifier.analyzePixels(solidColor, w, h).isValidRender())
+
+        val lowContrast =
+            IntArray(w * h) { idx ->
+                when (idx % 3) {
+                    0 -> 0xFF202020.toInt()
+                    1 -> 0xFF252525.toInt()
+                    else -> 0xFF292929.toInt()
+                }
+            }
+        assertFalse(RenderSurfaceVerifier.analyzePixels(lowContrast, w, h).isValidRender())
+    }
+
+    @Test
+    fun renderVerifierAcceptsMinimalTopLeftTerminalPromptAndGuiLayout() {
+        val termW = 1280
+        val termH = 800
+        val termPixels = IntArray(termW * termH) { 0xFF121212.toInt() }
+        for (y in 8 until 24) {
+            for (x in 8 until 188) {
+                termPixels[y * termW + x] = if ((x + y) % 8 == 0) 0xFF909090.toInt() else 0xFFE6E6E6.toInt()
+            }
+        }
+        val termMetrics = RenderSurfaceVerifier.analyzePixels(termPixels, termW, termH)
+        assertTrue("Expected terminal prompt frame valid, got $termMetrics", termMetrics.isValidRender())
+        assertTrue(termMetrics.uniqueColors >= RenderMetrics.MIN_UNIQUE_COLORS)
+        assertTrue(termMetrics.maxChannelSpread >= RenderMetrics.MIN_CHANNEL_SPREAD)
+        assertTrue(termMetrics.nonBackgroundSamples >= RenderMetrics.MIN_NON_BG_SAMPLES)
+
+        val guiPixels =
+            IntArray(640 * 480) { idx ->
+                val y = idx / 640
+                val x = idx % 640
+                when {
+                    y < 48 -> 0xFF2B3A55.toInt()
+                    x < 160 -> 0xFF1E2636.toInt()
+                    else -> 0xFFF4F6FA.toInt()
+                }
+            }
+        assertTrue(RenderSurfaceVerifier.analyzePixels(guiPixels, 640, 480).isValidRender())
+    }
+
+    @Test
+    fun resolveEffectiveLaunchExecRewritesMpvAndFootVersionHelp() {
+        assertEquals("mpv --player-operation-mode=pseudo-gui", resolveEffectiveLaunchExec("mpv"))
+        assertEquals("mpv --player-operation-mode=pseudo-gui", resolveEffectiveLaunchExec("  mpv  "))
+        assertEquals("foot --hold -e git --version", resolveEffectiveLaunchExec("foot -e git --version"))
+        assertEquals("foot --hold -e tool --help", resolveEffectiveLaunchExec("foot -e tool --help"))
+        assertEquals("foot -e vim", resolveEffectiveLaunchExec("foot -e vim"))
+        assertEquals("libreoffice", resolveEffectiveLaunchExec("libreoffice"))
+    }
+
+    @Test
+    fun resolveQuirkLaunchEnvHandlesProfilesAndSoftwareGlFallback() {
+        val rootfs = Files.createTempDirectory("caracal-launch-env-").toFile()
+        try {
+            val qtEnv = resolveQuirkLaunchEnv("qt-wayland", rootfs)
+            assertEquals("wayland;xcb", qtEnv["QT_QPA_PLATFORM"])
+            assertEquals("1", qtEnv["LIBGL_ALWAYS_SOFTWARE"])
+
+            val geckoEnv = resolveQuirkLaunchEnv("gecko-wayland", rootfs)
+            assertEquals("1", geckoEnv["MOZ_ENABLE_WAYLAND"])
+            assertEquals("1", geckoEnv["MOZ_DISABLE_CONTENT_SANDBOX"])
+            assertEquals("1", geckoEnv["MOZ_DISABLE_RDD_SANDBOX"])
+            assertEquals("1", geckoEnv["MOZ_DISABLE_GMP_SANDBOX"])
+
+            val chromiumEnv = resolveQuirkLaunchEnv("chromium-ozone", rootfs)
+            assertEquals("wayland", chromiumEnv["OZONE_PLATFORM"])
+            assertEquals("wayland", chromiumEnv["ELECTRON_OZONE_PLATFORM_HINT"])
+            assertEquals("1", chromiumEnv["NO_AT_BRIDGE"])
+
+            val electronEnv = resolveQuirkLaunchEnv("electron-ozone", rootfs)
+            assertEquals("wayland", electronEnv["OZONE_PLATFORM"])
+            assertEquals("wayland", electronEnv["ELECTRON_OZONE_PLATFORM_HINT"])
+            assertEquals("1", electronEnv["NO_AT_BRIDGE"])
+
+            val gtkXwEnv = resolveQuirkLaunchEnv("gtk-xwayland", rootfs)
+            assertEquals("wayland,x11", gtkXwEnv["GDK_BACKEND"])
+            assertEquals(":1", gtkXwEnv["DISPLAY"])
+
+            val x11Env = resolveQuirkLaunchEnv("x11-xwayland", rootfs)
+            assertEquals("x11", x11Env["GDK_BACKEND"])
+            assertEquals(":1", x11Env["DISPLAY"])
+
+            val icdFile = File(rootfs, "usr/share/vulkan/icd.d/virtio_icd.json")
+            icdFile.parentFile?.mkdirs()
+            icdFile.writeText("{}")
+            assertNull(resolveQuirkLaunchEnv("wayland-native", rootfs)["LIBGL_ALWAYS_SOFTWARE"])
+        } finally {
+            rootfs.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun resolveExtraRuntimePackagesIncludesFootAndQtWaylandDeps() {
+        val gitApp =
+            CatalogManager.CatalogApp(
+                id = "git",
+                name = "Git",
+                summary = "VCS",
+                packageName = "git",
+                version = "2",
+                exec = "foot -e git --version",
+                packages = listOf("git"),
+                quirkProfile = "wayland-native",
+            )
+        assertEquals(
+            listOf("foot", "foot-terminfo"),
+            resolveExtraRuntimePackages(gitApp.resolveFor(HostArchitecture.X86_64)),
+        )
+
+        val footApp =
+            CatalogManager.CatalogApp(
+                id = "foot",
+                name = "Foot",
+                summary = "Terminal",
+                packageName = "foot",
+                version = "1",
+                exec = "foot",
+                packages = listOf("foot", "foot-terminfo"),
+                quirkProfile = "wayland-native",
+            )
+        assertTrue(resolveExtraRuntimePackages(footApp.resolveFor(HostArchitecture.X86_64)).isEmpty())
+
+        val kcalcApp =
+            CatalogManager.CatalogApp(
+                id = "kcalc",
+                name = "KCalc",
+                summary = "Calc",
+                packageName = "kcalc",
+                version = "1",
+                exec = "kcalc",
+                packages = listOf("kcalc"),
+                quirkProfile = "qt-wayland",
+            )
+        assertEquals(
+            listOf("qt6-wayland", "qtwayland5"),
+            resolveExtraRuntimePackages(kcalcApp.resolveFor(HostArchitecture.X86_64)),
+        )
+    }
+}
