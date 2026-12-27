@@ -376,6 +376,7 @@ private object StoreRuntime {
                         put("XDG_RUNTIME_DIR", AppStoreManager.GUEST_XDG_DIR)
                         put("WAYLAND_DISPLAY", "wayland-0")
                         put("PULSE_SERVER", GUEST_PULSE_SERVER)
+                        put("CARACAL_PRESENT_SWAPCHAIN", "1")
                         if (xwaylandPresent) {
                             put("CARACAL_XWAYLAND", "1")
                         }
