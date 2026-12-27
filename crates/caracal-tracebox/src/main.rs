@@ -21,7 +21,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 const MAX_SHEBANG_DEPTH: usize = 4;
 const MAX_EXEC_ARGS: usize = 256;
@@ -550,10 +550,207 @@ fn is_android_selinux_blocked_open(
     false
 }
 
+const MAX_EXEC_MMAP_ENTRIES: usize = 16;
+const MAX_EXEC_MMAP_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+const MAX_EXEC_MMAP_SINGLE_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct ExecMmapKey {
+    dev: u64,
+    ino: u64,
+    file_size: i64,
+    mtime_sec: i64,
+    mtime_nsec: i64,
+    off: u64,
+    len: usize,
+}
+
+impl ExecMmapKey {
+    #[allow(clippy::unnecessary_cast)]
+    fn from_stat(st: &libc::stat, off: u64, len: usize) -> Self {
+        Self {
+            dev: st.st_dev as u64,
+            ino: st.st_ino as u64,
+            file_size: st.st_size as i64,
+            mtime_sec: st.st_mtime as i64,
+            mtime_nsec: st.st_mtime_nsec as i64,
+            off,
+            len,
+        }
+    }
+}
+
+struct CachedExecMap {
+    ptr: *mut u8,
+    len: usize,
+    seq: u64,
+}
+
+// SAFETY: Mapping is read-only (PROT_READ) and only accessed/unmapped under Mutex.
+unsafe impl Send for CachedExecMap {}
+
+impl Drop for CachedExecMap {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() && self.len > 0 {
+            unsafe {
+                libc::munmap(self.ptr.cast(), self.len);
+            }
+            self.ptr = std::ptr::null_mut();
+            self.len = 0;
+        }
+    }
+}
+
+#[derive(Default)]
+struct ExecMmapCache {
+    entries: HashMap<ExecMmapKey, CachedExecMap>,
+    total_bytes: usize,
+    next_seq: u64,
+    max_entries: usize,
+    max_total_bytes: usize,
+    hits: u64,
+    misses: u64,
+}
+
+impl ExecMmapCache {
+    fn new() -> Self {
+        Self::with_limits(MAX_EXEC_MMAP_ENTRIES, MAX_EXEC_MMAP_TOTAL_BYTES)
+    }
+
+    fn with_limits(max_entries: usize, max_total_bytes: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            total_bytes: 0,
+            next_seq: 0,
+            max_entries,
+            max_total_bytes,
+            hits: 0,
+            misses: 0,
+        }
+    }
+
+    fn bump_seq(&mut self) -> u64 {
+        self.next_seq = self.next_seq.wrapping_add(1);
+        self.next_seq
+    }
+
+    fn evict_for(&mut self, incoming_len: usize) {
+        while self.entries.len() >= self.max_entries
+            || self.total_bytes.saturating_add(incoming_len) > self.max_total_bytes
+        {
+            let Some((&victim_key, _)) = self.entries.iter().min_by_key(|(_, v)| v.seq) else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&victim_key) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.len);
+            }
+        }
+    }
+
+    fn map_or_get(
+        &mut self,
+        fd: libc::c_int,
+        st: &libc::stat,
+        off: u64,
+        copy_len: usize,
+    ) -> Option<(*const u8, bool)> {
+        let key = ExecMmapKey::from_stat(st, off, copy_len);
+        if self.entries.contains_key(&key) {
+            let seq = self.bump_seq();
+            let entry = self.entries.get_mut(&key).unwrap();
+            entry.seq = seq;
+            self.hits = self.hits.saturating_add(1);
+            return Some((entry.ptr as *const u8, true));
+        }
+
+        let mut src = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                copy_len,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                fd,
+                off as libc::off_t,
+            )
+        };
+        if src == libc::MAP_FAILED {
+            src = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    copy_len,
+                    libc::PROT_READ,
+                    libc::MAP_PRIVATE,
+                    fd,
+                    off as libc::off_t,
+                )
+            };
+        }
+        if src == libc::MAP_FAILED {
+            return None;
+        }
+        self.misses = self.misses.saturating_add(1);
+        self.evict_for(copy_len);
+        let seq = self.bump_seq();
+        let ptr = src.cast::<u8>();
+        self.entries.insert(
+            key,
+            CachedExecMap {
+                ptr,
+                len: copy_len,
+                seq,
+            },
+        );
+        self.total_bytes = self.total_bytes.saturating_add(copy_len);
+        Some((ptr as *const u8, true))
+    }
+
+    fn copy_into_tracee(
+        &mut self,
+        pid: libc::pid_t,
+        dst: u64,
+        fd: libc::c_int,
+        st: &libc::stat,
+        off: u64,
+        copy_len: usize,
+    ) -> bool {
+        if copy_len == 0 {
+            return true;
+        }
+        if copy_len <= MAX_EXEC_MMAP_SINGLE_BYTES {
+            if let Some((ptr, _cached)) = self.map_or_get(fd, st, off, copy_len) {
+                let slice = unsafe { std::slice::from_raw_parts(ptr, copy_len) };
+                let _ = mem_write(pid, dst, slice);
+                return true;
+            }
+            return false;
+        }
+        let src = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                copy_len,
+                libc::PROT_READ,
+                libc::MAP_PRIVATE,
+                fd,
+                off as libc::off_t,
+            )
+        };
+        if src == libc::MAP_FAILED {
+            return false;
+        }
+        let slice = unsafe { std::slice::from_raw_parts(src.cast::<u8>(), copy_len) };
+        let _ = mem_write(pid, dst, slice);
+        unsafe {
+            libc::munmap(src, copy_len);
+        }
+        true
+    }
+}
+
 struct RunnerCfg {
     paths: Arc<Mutex<PathCtx>>,
     vlinks: Mutex<VirtualLinks>,
     vlinks_nonempty: AtomicBool,
+    exec_mmap_cache: Mutex<ExecMmapCache>,
     loader_path: Vec<u8>,
     _cwd: Vec<u8>,
     cred: VirtCred,
@@ -697,12 +894,15 @@ fn align_up_u64(v: u64, pg: u64) -> u64 {
 }
 
 fn host_page_size() -> u64 {
-    let ps = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    if ps > 0 {
-        ps as u64
-    } else {
-        4096
-    }
+    static PAGE_SIZE: OnceLock<u64> = OnceLock::new();
+    *PAGE_SIZE.get_or_init(|| {
+        let ps = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        if ps > 0 {
+            ps as u64
+        } else {
+            4096
+        }
+    })
 }
 
 fn access_exists(path: &[u8]) -> Result<(), i32> {
@@ -1504,7 +1704,7 @@ fn handle_mmap_anon_exec_enter(ps: &mut ProcState, cr: &mut CaracalRegs) {
     let _ = regs_set(ps.pid, cr);
 }
 
-fn populate_and_protect_mmap(ps: &mut ProcState, cr: &mut CaracalRegs) -> bool {
+fn populate_and_protect_mmap(cfg: &RunnerCfg, ps: &mut ProcState, cr: &mut CaracalRegs) -> bool {
     let mapped = regs_get_ret(cr);
     let fd = ps.mmap_fd_copy;
     ps.mmap_fd_copy = -1;
@@ -1532,28 +1732,11 @@ fn populate_and_protect_mmap(ps: &mut ProcState, cr: &mut CaracalRegs) -> bool {
         {
             let file_rem = (st.st_size as u64).saturating_sub(ps.mmap_off);
             let copy_len = ps.mmap_len.min(file_rem) as usize;
-            if copy_len > 0 {
-                let src = unsafe {
-                    libc::mmap(
-                        std::ptr::null_mut(),
-                        copy_len,
-                        libc::PROT_READ,
-                        libc::MAP_PRIVATE,
-                        fd,
-                        ps.mmap_off as libc::off_t,
-                    )
-                };
-                if src != libc::MAP_FAILED {
-                    let slice = unsafe { std::slice::from_raw_parts(src.cast::<u8>(), copy_len) };
-                    let _ = mem_write(ps.pid, mapped as u64, slice);
-                    unsafe {
-                        libc::munmap(src, copy_len);
-                    }
-                    copied_via_mmap = true;
-                }
-            } else {
-                copied_via_mmap = true;
-            }
+            copied_via_mmap = cfg
+                .exec_mmap_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .copy_into_tracee(ps.pid, mapped as u64, fd, &st, ps.mmap_off, copy_len);
         }
         if !copied_via_mmap {
             let mut chunk = [0u8; 32768];
@@ -2739,7 +2922,7 @@ fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
             let _ = regs_set(ps.pid, &cr);
             false
         }
-        Pend::MmapExecExit => populate_and_protect_mmap(ps, &mut cr),
+        Pend::MmapExecExit => populate_and_protect_mmap(cfg, ps, &mut cr),
         Pend::MmapMprotectEnter => {
             // First SIGTRAP|0x80 after rewind is mprotect entry; wait for its exit.
             ps.pend = Pend::MmapMprotectExit;
@@ -3206,6 +3389,7 @@ fn main() -> ExitCode {
         paths,
         vlinks: Mutex::new(VirtualLinks::default()),
         vlinks_nonempty: AtomicBool::new(false),
+        exec_mmap_cache: Mutex::new(ExecMmapCache::new()),
         loader_path,
         _cwd: cwd,
         cred,
@@ -4401,6 +4585,7 @@ mod tests {
             paths: Arc::new(Mutex::new(paths)),
             vlinks: Mutex::new(VirtualLinks::default()),
             vlinks_nonempty: AtomicBool::new(false),
+            exec_mmap_cache: Mutex::new(ExecMmapCache::new()),
             loader_path: Vec::new(),
             _cwd: Vec::new(),
             cred: VirtCred::disabled(),
@@ -4470,5 +4655,48 @@ mod tests {
         assert!(!parse_maps_needs_anon_mprotect(sample, 0x50000, 0x51000));
         assert!(!parse_maps_needs_anon_mprotect(sample, 0x10000, 0x31000));
         assert!(!parse_maps_needs_anon_mprotect(sample, 0x60000, 0x61000));
+    }
+
+    #[test]
+    fn exec_mmap_cache_hits_invalidates_and_evicts() {
+        use std::os::unix::io::AsRawFd;
+
+        let pid = unsafe { libc::getpid() };
+        let f1_path = std::env::temp_dir().join(format!("caracal-mmap-c1-{pid}"));
+        let f2_path = std::env::temp_dir().join(format!("caracal-mmap-c2-{pid}"));
+        std::fs::write(&f1_path, vec![0x41u8; 4096]).unwrap();
+        std::fs::write(&f2_path, vec![0x42u8; 4096]).unwrap();
+
+        let f1 = std::fs::File::open(&f1_path).unwrap();
+        let f2 = std::fs::File::open(&f2_path).unwrap();
+        let mut st1 = unsafe { std::mem::zeroed::<libc::stat>() };
+        let mut st2 = unsafe { std::mem::zeroed::<libc::stat>() };
+        assert_eq!(unsafe { libc::fstat(f1.as_raw_fd(), &mut st1) }, 0);
+        assert_eq!(unsafe { libc::fstat(f2.as_raw_fd(), &mut st2) }, 0);
+
+        let mut cache = ExecMmapCache::with_limits(2, 8192);
+        let (p1a, _) = cache.map_or_get(f1.as_raw_fd(), &st1, 0, 4096).unwrap();
+        let (p1b, _) = cache.map_or_get(f1.as_raw_fd(), &st1, 0, 4096).unwrap();
+        assert_eq!(p1a, p1b);
+        assert_eq!(cache.hits, 1);
+        assert_eq!(cache.misses, 1);
+
+        // Changing file size produces a new cache key.
+        let mut st1_resized = st1;
+        st1_resized.st_size = 8192;
+        let (_p1c, _) = cache
+            .map_or_get(f1.as_raw_fd(), &st1_resized, 0, 4096)
+            .unwrap();
+        assert_eq!(cache.misses, 2);
+        assert_eq!(cache.entries.len(), 2);
+
+        // Adding a third entry evicts the least-recently-used mapping.
+        let (_p2, _) = cache.map_or_get(f2.as_raw_fd(), &st2, 0, 4096).unwrap();
+        assert_eq!(cache.entries.len(), 2);
+        assert_eq!(cache.total_bytes, 8192);
+
+        drop(cache);
+        let _ = std::fs::remove_file(&f1_path);
+        let _ = std::fs::remove_file(&f2_path);
     }
 }
