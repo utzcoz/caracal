@@ -65,6 +65,8 @@ pub const CTRL_IME_COMMIT: u16 = 9;
 // Present plane constants.
 pub const PRESENT_FMT_RGBA8888: u32 = 1;
 pub const PRESENT_FMT_SWAPCHAIN: u32 = 0x100;
+pub const PRESENT_FMT_BGRA_PASSTHROUGH: u32 = 0x200;
+pub const PRESENT_FMT_SLOT_DAMAGE: u32 = 0x400;
 pub const PRESENT_SWAPCHAIN_SLOTS: u32 = 3;
 pub const PRESENT_HELLO_SWAPCHAIN: u16 = 0x0001;
 pub const PRESENT_ACK: u8 = 1;
@@ -72,6 +74,9 @@ pub const PRESENT_FRAME_MAGIC: u8 = 0x46; // 'F'
 pub const PRESENT_RELEASE_MAGIC: u8 = 0x52; // 'R'
 pub const PRESENT_FRAME_HAS_FENCE: u16 = 0x0001;
 pub const PRESENT_FRAME_SETTLED: u16 = 0x0002;
+pub const PRESENT_FRAME_BGRA: u16 = 0x0004;
+pub const PRESENT_FRAME_OPAQUE: u16 = 0x0008;
+pub const PRESENT_FRAME_HAS_DAMAGE: u16 = 0x0010;
 pub const PRESENT_REL_HAS_FENCE: u16 = 0x0001;
 pub const PRESENT_REL_UNUSABLE: u16 = 0x0002;
 pub const PRESENT_TRAILER_BYTES: u64 = 64;
@@ -296,6 +301,18 @@ pub struct PresentTrailer {
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct PresentDamage {
+    pub magic: u32,
+    pub seq: u32,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub reserved: [u32; 2],
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct CameraReq {
     pub magic: u32,
     pub version: u16,
@@ -402,6 +419,7 @@ const _: () = assert!(size_of::<PresentMeta>() == 28);
 const _: () = assert!(size_of::<PresentFrame>() == 4);
 const _: () = assert!(size_of::<PresentRelease>() == 4);
 const _: () = assert!(size_of::<PresentTrailer>() == 64);
+const _: () = assert!(size_of::<PresentDamage>() == 32);
 const _: () = assert!(size_of::<CameraReq>() == 20);
 const _: () = assert!(size_of::<GpuReq>() == 64);
 const _: () = assert!(size_of::<GpuResp>() == 32);
@@ -463,6 +481,13 @@ pub fn validate_present_meta(m: &PresentMeta, fd_count: u32) -> Result<(), i32> 
     if (m.format & PRESENT_FMT_SWAPCHAIN) != 0 {
         if m.count != PRESENT_SWAPCHAIN_SLOTS || fd_count != m.count {
             return Err(-libc::EINVAL);
+        }
+        if (m.format & PRESENT_FMT_SLOT_DAMAGE) != 0 {
+            let img_bytes = u64::from(m.stride_bytes) * u64::from(m.height);
+            let tr_off = (img_bytes + 63) & !63u64;
+            if u64::from(m.size) < tr_off + PRESENT_TRAILER_BYTES {
+                return Err(-libc::EINVAL);
+            }
         }
     } else {
         if m.count != 1 || fd_count != 1 {
@@ -1146,6 +1171,38 @@ mod tests {
             validate_present_meta(&valid_swap, PRESENT_SWAPCHAIN_SLOTS),
             Ok(())
         );
+
+        let swap_ext = PresentMeta {
+            format: PRESENT_FMT_RGBA8888
+                | PRESENT_FMT_SWAPCHAIN
+                | PRESENT_FMT_BGRA_PASSTHROUGH
+                | PRESENT_FMT_SLOT_DAMAGE,
+            ..valid_swap
+        };
+        assert_eq!(
+            validate_present_meta(&swap_ext, PRESENT_SWAPCHAIN_SLOTS),
+            Ok(())
+        );
+        let undersized_ext = PresentMeta {
+            size: 320 * 4 * 240,
+            ..swap_ext
+        };
+        assert_eq!(
+            validate_present_meta(&undersized_ext, PRESENT_SWAPCHAIN_SLOTS),
+            Err(-libc::EINVAL)
+        );
+
+        let dmg = PresentDamage {
+            magic: MAGIC_TRLR,
+            seq: 7,
+            x: 12,
+            y: 34,
+            width: 100,
+            height: 50,
+            reserved: [0; 2],
+        };
+        assert_eq!(size_of::<PresentDamage>(), 32);
+        assert_eq!(from_bytes_copy::<PresentDamage>(as_bytes(&dmg)), Some(dmg));
 
         for (m, fds) in [
             (
