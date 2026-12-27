@@ -156,6 +156,7 @@ impl XwaylandManager {
         match Command::new(XWAYLAND_BIN)
             .args([display_num.as_str(), "-rootless", "-noreset"])
             .env("WAYLAND_DISPLAY", wayland_display)
+            .env("TMPDIR", "/tmp")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
