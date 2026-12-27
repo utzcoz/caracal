@@ -214,6 +214,26 @@ fn build_seccomp_filter_inner(
         );
         emit(&mut f, BPF_RET | BPF_K, 0, 0, SECCOMP_RET_TRACE);
         emit(&mut f, BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW);
+
+        // Also trap mprotect(..., PROT_EXEC) so MAP_PRIVATE file/memfd VMAs can
+        // be converted to anonymous RW->RX mappings under Android SELinux.
+        emit(
+            &mut f,
+            BPF_JMP | BPF_JEQ | BPF_K,
+            0,
+            4,
+            libc::SYS_mprotect as u32,
+        );
+        emit(&mut f, BPF_LD | BPF_W | BPF_ABS, 0, 0, OFF_ARGS_2);
+        emit(
+            &mut f,
+            BPF_JMP | BPF_JSET | BPF_K,
+            0,
+            1,
+            libc::PROT_EXEC as u32,
+        );
+        emit(&mut f, BPF_RET | BPF_K, 0, 0, SECCOMP_RET_TRACE);
+        emit(&mut f, BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW);
     }
 
     // Android SELinux denies NETLINK_AUDIT with EACCES (causing libaudit in
@@ -450,6 +470,18 @@ mod tests {
         assert_eq!(
             eval_bpf(&ae, libc::SYS_mmap as u32, exec_file),
             SECCOMP_RET_TRACE
+        );
+        assert_eq!(
+            eval_bpf(&ae, libc::SYS_mprotect as u32, exec_file),
+            SECCOMP_RET_TRACE
+        );
+        assert_eq!(
+            eval_bpf(&ae, libc::SYS_mprotect as u32, rw),
+            SECCOMP_RET_ALLOW
+        );
+        assert_eq!(
+            eval_bpf(&base, libc::SYS_mprotect as u32, exec_file),
+            SECCOMP_RET_ALLOW
         );
 
         let audit_args = [

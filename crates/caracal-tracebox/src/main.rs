@@ -328,11 +328,42 @@ fn parse_proc_fd_num(norm_path: &[u8]) -> Option<u32> {
     std::str::from_utf8(rest).ok()?.parse::<u32>().ok()
 }
 
+fn is_android_cgroup_path(guest_path: &[u8]) -> bool {
+    let Ok(norm) = path_translate::path_normalize(guest_path) else {
+        return false;
+    };
+    norm == b"/sys/fs/cgroup" || norm.starts_with(b"/sys/fs/cgroup/")
+}
+
 fn is_android_selinux_blocked_static_path(norm_path: &[u8]) -> bool {
-    matches!(
+    if matches!(
         norm_path,
-        b"/dev/udmabuf" | b"/proc/sys/vm/overcommit_memory" | b"/proc/sys/kernel/core_pattern"
-    )
+        b"/dev"
+            | b"/dev/udmabuf"
+            | b"/proc/sys/vm/overcommit_memory"
+            | b"/proc/sys/kernel/core_pattern"
+            | b"/sys/bus"
+            | b"/sys/class"
+            | b"/proc/self/root"
+    ) {
+        return true;
+    }
+    if norm_path == b"/proc/pressure"
+        || norm_path.starts_with(b"/proc/pressure/")
+        || norm_path == b"/sys/fs/cgroup"
+        || norm_path.starts_with(b"/sys/fs/cgroup/")
+    {
+        return true;
+    }
+    if let Some(pid_part) = norm_path
+        .strip_prefix(b"/proc/")
+        .and_then(|s| s.strip_suffix(b"/root"))
+    {
+        if !pid_part.is_empty() && pid_part.iter().all(|b| b.is_ascii_digit()) {
+            return true;
+        }
+    }
+    false
 }
 
 fn is_android_selinux_blocked_open(pid: libc::pid_t, guest_path: &[u8]) -> bool {
@@ -1297,6 +1328,111 @@ fn populate_and_protect_mmap(ps: &mut ProcState, cr: &mut CaracalRegs) -> bool {
     true // resume with PTRACE_SYSCALL (will stop at mprotect entry, then exit)
 }
 
+fn parse_maps_needs_anon_mprotect(maps_text: &str, start: u64, end: u64) -> bool {
+    let mut saw_private_path = false;
+    for line in maps_text.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(range) = parts.next() else {
+            continue;
+        };
+        let Some(perms) = parts.next() else {
+            continue;
+        };
+        let Some((lo_s, hi_s)) = range.split_once('-') else {
+            continue;
+        };
+        let (Ok(vma_start), Ok(vma_end)) =
+            (u64::from_str_radix(lo_s, 16), u64::from_str_radix(hi_s, 16))
+        else {
+            continue;
+        };
+        if vma_end <= start || vma_start >= end {
+            continue;
+        }
+        if perms.as_bytes().get(3) != Some(&b'p') {
+            return false;
+        }
+        // Skip offset, dev, inode to inspect optional pathname.
+        let _ = parts.next();
+        let _ = parts.next();
+        let _ = parts.next();
+        if let Some(path) = parts.next() {
+            if path.starts_with('/') {
+                saw_private_path = true;
+            }
+        }
+    }
+    saw_private_path
+}
+
+fn handle_mprotect_anon_exec_enter(ps: &mut ProcState, cr: &mut CaracalRegs) {
+    const MAX_ANON_MPROTECT_LEN: u64 = 64 * 1024 * 1024;
+    let addr = regs_get_arg(cr, 0);
+    let len = regs_get_arg(cr, 1);
+    let prot = regs_get_arg(cr, 2);
+
+    if (prot & (libc::PROT_EXEC as u64)) == 0 || len == 0 || len > MAX_ANON_MPROTECT_LEN {
+        return;
+    }
+    let pg = host_page_size();
+    let start = addr & !(pg - 1);
+    let end = align_up_u64(addr.saturating_add(len), pg);
+    let aligned_len = end.saturating_sub(start);
+    if aligned_len == 0 || aligned_len > MAX_ANON_MPROTECT_LEN {
+        return;
+    }
+    let Ok(maps_text) = std::fs::read_to_string(format!("/proc/{}/maps", ps.pid)) else {
+        return;
+    };
+    if !parse_maps_needs_anon_mprotect(&maps_text, start, end) {
+        return;
+    }
+    let mut saved = vec![0u8; aligned_len as usize];
+    if mem_read(ps.pid, start, &mut saved).is_err() {
+        return;
+    }
+
+    ps.saved_regs = *cr;
+    ps.mmap_off = start;
+    ps.mmap_len = aligned_len;
+    ps.mmap_orig_prot = prot;
+    ps.mprotect_saved_bytes = saved;
+    ps.pend = Pend::MprotectAnonCopyExit;
+
+    regs_set_nr(cr, libc::SYS_mmap as u64);
+    regs_set_arg(cr, 0, start);
+    regs_set_arg(cr, 1, aligned_len);
+    regs_set_arg(cr, 2, (libc::PROT_READ | libc::PROT_WRITE) as u64);
+    regs_set_arg(
+        cr,
+        3,
+        (libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED) as u64,
+    );
+    regs_set_arg(cr, 4, u64::MAX);
+    regs_set_arg(cr, 5, 0);
+    let _ = regs_set(ps.pid, cr);
+}
+
+fn finish_mprotect_anon_copy(ps: &mut ProcState, cr: &mut CaracalRegs) -> bool {
+    let mapped = regs_get_ret(cr);
+    let saved = std::mem::take(&mut ps.mprotect_saved_bytes);
+    if mapped < 0 && mapped > -4096 {
+        *cr = ps.saved_regs;
+        regs_set_ret(cr, mapped);
+        let _ = regs_set(ps.pid, cr);
+        return false;
+    }
+    let _ = mem_write(ps.pid, ps.mmap_off, &saved);
+    regs_rewind_syscall(cr);
+    regs_set_nr(cr, libc::SYS_mprotect as u64);
+    regs_set_arg(cr, 0, ps.mmap_off);
+    regs_set_arg(cr, 1, ps.mmap_len);
+    regs_set_arg(cr, 2, ps.mmap_orig_prot);
+    ps.pend = Pend::MprotectAnonFinalEnter;
+    let _ = regs_set(ps.pid, cr);
+    true
+}
+
 fn handle_seccomp_stop(cfg: &RunnerCfg, ps: &mut ProcState) -> libc::c_long {
     let mut cr = CaracalRegs::default();
     if regs_get(ps.pid, &mut cr).is_err() {
@@ -1313,6 +1449,16 @@ fn handle_seccomp_stop_inner(
     mut cr: CaracalRegs,
     nr: libc::c_long,
 ) {
+    if matches!(
+        ps.pend,
+        Pend::MmapMprotectEnter
+            | Pend::MmapMprotectExit
+            | Pend::MprotectAnonFinalEnter
+            | Pend::MprotectAnonFinalExit
+    ) {
+        return;
+    }
+
     let scratch = regs_get_sp(&cr).wrapping_sub(4096) & !15u64;
     let scratch2 = scratch.wrapping_sub(4096) & !15u64;
 
@@ -1327,6 +1473,10 @@ fn handle_seccomp_stop_inner(
 
     if cfg.anon_exec && nr == libc::SYS_mmap {
         handle_mmap_anon_exec_enter(ps, &mut cr);
+        return;
+    }
+    if cfg.anon_exec && nr == libc::SYS_mprotect {
+        handle_mprotect_anon_exec_enter(ps, &mut cr);
         return;
     }
 
@@ -1749,6 +1899,16 @@ fn handle_seccomp_stop_inner(
             handle_emulate_ret(ps, &mut cr, -(libc::EACCES as i64));
             return;
         }
+        if cfg!(target_os = "android")
+            && matches!(
+                nr,
+                libc::SYS_newfstatat | SYS_STATX | libc::SYS_faccessat | SYS_FACCESSAT2
+            )
+            && is_android_cgroup_path(&guest_path)
+        {
+            handle_emulate_ret(ps, &mut cr, -(libc::ENOENT as i64));
+            return;
+        }
         let need_nlink = matches!(nr, libc::SYS_newfstatat | SYS_STATX) && !cfg.vlinks_is_empty();
         let need_owner = cfg.cred.enabled && matches!(nr, libc::SYS_newfstatat | SYS_STATX);
         let skip_rewrite = orig_ptr == 0 || (allow_empty_path && guest_path.is_empty());
@@ -1983,6 +2143,21 @@ fn handle_seccomp_stop_inner(
         libc::SYS_unlink | libc::SYS_lchown => (true, false, true),
         _ => (false, true, false),
     };
+    #[cfg(target_arch = "x86_64")]
+    if cfg!(target_os = "android")
+        && matches!(nr, libc::SYS_stat | libc::SYS_lstat | libc::SYS_access)
+    {
+        let orig_ptr = regs_get_arg(&cr, 0);
+        if orig_ptr != 0 {
+            if let Ok(gp) = mem_read_cstr(ps.pid, orig_ptr, PATH_MAX) {
+                if is_android_cgroup_path(&gp) {
+                    handle_emulate_ret(ps, &mut cr, -(libc::ENOENT as i64));
+                    return;
+                }
+            }
+        }
+    }
+
     if is_single_arg0 {
         #[cfg(target_arch = "x86_64")]
         let chown_fallback = matches!(nr, libc::SYS_chown | libc::SYS_lchown)
@@ -2207,6 +2382,18 @@ fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
             let mapped = ps.mmap_mapped_addr;
             cr = ps.saved_regs;
             regs_set_ret(&mut cr, mapped as i64);
+            let _ = regs_set(ps.pid, &cr);
+            false
+        }
+        Pend::MprotectAnonCopyExit => finish_mprotect_anon_copy(ps, &mut cr),
+        Pend::MprotectAnonFinalEnter => {
+            ps.pend = Pend::MprotectAnonFinalExit;
+            true
+        }
+        Pend::MprotectAnonFinalExit => {
+            let ret = regs_get_ret(&cr);
+            cr = ps.saved_regs;
+            regs_set_ret(&mut cr, ret);
             let _ = regs_set(ps.pid, &cr);
             false
         }
@@ -2690,6 +2877,12 @@ fn main() -> ExitCode {
                 v.extend_from_slice(sub);
                 v
             };
+            if let Ok(tmp_c) = CString::new(join(b"/tmp")) {
+                unsafe {
+                    let _ = libc::mkdir(tmp_c.as_ptr(), 0o1777);
+                    let _ = libc::chmod(tmp_c.as_ptr(), 0o1777);
+                }
+            }
             if let Ok(dev_c) = CString::new(join(b"/dev")) {
                 unsafe {
                     let _ = libc::mkdir(dev_c.as_ptr(), 0o755);
@@ -3645,6 +3838,7 @@ mod tests {
 
     #[test]
     fn android_blocked_open_path_matching() {
+        assert!(is_android_selinux_blocked_static_path(b"/dev"));
         assert!(is_android_selinux_blocked_static_path(b"/dev/udmabuf"));
         assert!(is_android_selinux_blocked_static_path(
             b"/proc/sys/vm/overcommit_memory"
@@ -3652,8 +3846,24 @@ mod tests {
         assert!(is_android_selinux_blocked_static_path(
             b"/proc/sys/kernel/core_pattern"
         ));
+        assert!(is_android_selinux_blocked_static_path(b"/sys/bus"));
+        assert!(is_android_selinux_blocked_static_path(b"/sys/class"));
+        assert!(is_android_selinux_blocked_static_path(
+            b"/proc/pressure/memory"
+        ));
+        assert!(is_android_selinux_blocked_static_path(
+            b"/sys/fs/cgroup/memory.max"
+        ));
+        assert!(is_android_selinux_blocked_static_path(b"/proc/self/root"));
+        assert!(is_android_selinux_blocked_static_path(b"/proc/42/root"));
         assert!(!is_android_selinux_blocked_static_path(b"/dev/null"));
+        assert!(!is_android_selinux_blocked_static_path(b"/dev/shm/a"));
+        assert!(!is_android_selinux_blocked_static_path(b"/sys/devices"));
         assert!(!is_android_selinux_blocked_static_path(b"/proc/version"));
+
+        assert!(is_android_cgroup_path(b"/sys/fs/cgroup"));
+        assert!(is_android_cgroup_path(b"/sys/fs/cgroup/memory.max"));
+        assert!(!is_android_cgroup_path(b"/sys/fs/cgroup2"));
 
         assert_eq!(parse_proc_fd_num(b"/proc/self/fd/7"), Some(7));
         assert_eq!(parse_proc_fd_num(b"/proc/1234/fd/42"), Some(42));
@@ -3661,5 +3871,22 @@ mod tests {
         assert_eq!(parse_proc_fd_num(b"/proc/self/fd/abc"), None);
         assert_eq!(parse_proc_fd_num(b"/proc/abc/fd/3"), None);
         assert_eq!(parse_proc_fd_num(b"/dev/null"), None);
+    }
+
+    #[test]
+    fn maps_parser_selects_only_private_path_backed_vmas() {
+        let sample = "\
+10000-12000 rw-p 00000000 fe:06 123 /data/data/pkg/files/rootfs/usr/lib/wine/ntdll.dll\n\
+20000-22000 rw-p 00000000 00:01 456 /memfd:JITCode:QtQml (deleted)\n\
+30000-32000 rw-s 00000000 00:01 789 /memfd:shared-jit (deleted)\n\
+40000-42000 rw-p 00000000 00:00 0 \n\
+50000-52000 rw-s 00000000 fe:06 999 /data/data/pkg/files/shared.so\n";
+        assert!(parse_maps_needs_anon_mprotect(sample, 0x10000, 0x11000));
+        assert!(parse_maps_needs_anon_mprotect(sample, 0x20000, 0x22000));
+        assert!(!parse_maps_needs_anon_mprotect(sample, 0x30000, 0x31000));
+        assert!(!parse_maps_needs_anon_mprotect(sample, 0x40000, 0x41000));
+        assert!(!parse_maps_needs_anon_mprotect(sample, 0x50000, 0x51000));
+        assert!(!parse_maps_needs_anon_mprotect(sample, 0x10000, 0x31000));
+        assert!(!parse_maps_needs_anon_mprotect(sample, 0x60000, 0x61000));
     }
 }

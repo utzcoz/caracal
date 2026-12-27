@@ -9,6 +9,9 @@ pub enum Pend {
     MmapExecExit,
     MmapMprotectEnter,
     MmapMprotectExit,
+    MprotectAnonCopyExit,
+    MprotectAnonFinalEnter,
+    MprotectAnonFinalExit,
     #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     SigsysEnter,
     SigsysExit,
@@ -47,6 +50,7 @@ pub struct ProcState {
     pub mmap_len: u64,
     pub mmap_orig_prot: u64,
     pub mmap_mapped_addr: u64,
+    pub mprotect_saved_bytes: Vec<u8>,
 
     // For SELinux-blocked linkat()/link() copy fallback.
     pub link_old_host: Vec<u8>,
@@ -90,6 +94,7 @@ impl ProcState {
             mmap_len: 0,
             mmap_orig_prot: 0,
             mmap_mapped_addr: 0,
+            mprotect_saved_bytes: Vec::new(),
             link_old_host: Vec::new(),
             link_new_host: Vec::new(),
             link_follow: false,
