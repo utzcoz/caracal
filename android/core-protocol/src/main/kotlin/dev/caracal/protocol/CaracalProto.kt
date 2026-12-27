@@ -116,4 +116,7 @@ object CaracalProto {
     const val PORTAL_OP_PRINT_PDF = 6
     const val PORTAL_OP_SCREENCAST_START = 7
     const val PORTAL_OP_SCREENCAST_STOP = 8
+    const val PORTAL_OP_OPEN_FILE = 9
+    const val PORTAL_OP_SAVE_FILE = 10
+    const val PORTAL_OP_MAX = PORTAL_OP_SAVE_FILE
 }

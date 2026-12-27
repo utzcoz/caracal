@@ -103,8 +103,11 @@ class CaracalProtoTest {
                 CaracalProto.PORTAL_OP_PRINT_PDF,
                 CaracalProto.PORTAL_OP_SCREENCAST_START,
                 CaracalProto.PORTAL_OP_SCREENCAST_STOP,
+                CaracalProto.PORTAL_OP_OPEN_FILE,
+                CaracalProto.PORTAL_OP_SAVE_FILE,
             )
-        assertEquals((1..8).toList(), portalOps)
+        assertEquals((1..10).toList(), portalOps)
+        assertEquals(CaracalProto.PORTAL_OP_SAVE_FILE, CaracalProto.PORTAL_OP_MAX)
         assertTrue(CaracalProto.CAMERA_MAX_WIDTH >= CaracalProto.CAMERA_DEFAULT_WIDTH)
         assertTrue(CaracalProto.CAMERA_MAX_HEIGHT >= CaracalProto.CAMERA_DEFAULT_HEIGHT)
     }

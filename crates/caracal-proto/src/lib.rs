@@ -166,6 +166,9 @@ pub const PORTAL_OP_OPEN_URL: u16 = 5;
 pub const PORTAL_OP_PRINT_PDF: u16 = 6;
 pub const PORTAL_OP_SCREENCAST_START: u16 = 7;
 pub const PORTAL_OP_SCREENCAST_STOP: u16 = 8;
+pub const PORTAL_OP_OPEN_FILE: u16 = 9;
+pub const PORTAL_OP_SAVE_FILE: u16 = 10;
+pub const PORTAL_OP_MAX: u16 = PORTAL_OP_SAVE_FILE;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]

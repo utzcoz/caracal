@@ -202,6 +202,7 @@ fn fuzz_one(data: &[u8]) {
             if let Some(pt) = from_bytes_copy::<PortalHdr>(body) {
                 let ok = pt.magic == MAGIC_PORTAL
                     && pt.version == PROTO_VERSION
+                    && (PORTAL_OP_NOTIFY..=PORTAL_OP_MAX).contains(&pt.op)
                     && pt.payload_len <= CTRL_MAX_CLIP_BYTES;
                 black_box(ok);
             }
