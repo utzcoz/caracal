@@ -943,11 +943,11 @@
   <script>
     const CATALOG = [
       { id: "foot", name: "Foot Terminal", abbr: "FT", summary: "Fast, lightweight Wayland terminal emulator running as caracal (uid 1000).", packages: ["foot", "foot-terminfo"], exec: "foot", categories: ["System", "TerminalEmulator"], architectures: ["arm64", "x86_64"] },
-      { id: "mousepad", name: "Mousepad", abbr: "MP", summary: "Responsive GTK text editor for quick notes, scripts, and config edits.", packages: ["mousepad"], exec: "mousepad", categories: ["Development", "TextEditor"], architectures: ["arm64", "x86_64"] },
+      { id: "kwrite", name: "KWrite", abbr: "KW", summary: "Lightweight KDE text editor for quick notes, scripts, and config edits.", packages: ["kwrite"], exec: "kwrite", categories: ["Development", "TextEditor"], architectures: ["arm64", "x86_64"] },
       { id: "chromium", name: "Chromium", abbr: "CR", summary: "Open-source web browser built for speed, security, and modern web standards.", packages: ["chromium"], exec: "chromium", categories: ["Network", "WebBrowser"], architectures: ["arm64", "x86_64"] },
       { id: "vscode", name: "Visual Studio Code", abbr: "VS", summary: "Extensible source code editor with integrated debugging and Git support.", packages: ["code"], exec: "code", categories: ["Development", "IDE"], architectures: ["arm64", "x86_64"], deb: true },
-      { id: "libreoffice", name: "LibreOffice", abbr: "LO", summary: "Full-featured office suite for documents, spreadsheets, and presentations.", packages: ["libreoffice", "libreoffice-gtk3"], exec: "libreoffice", categories: ["Office"], architectures: ["arm64", "x86_64"] },
-      { id: "gimp", name: "GIMP", abbr: "GI", summary: "GNU Image Manipulation Program for photo retouching and illustration.", packages: ["gimp"], exec: "gimp", categories: ["Graphics"], architectures: ["arm64", "x86_64"] },
+      { id: "libreoffice", name: "LibreOffice", abbr: "LO", summary: "Full-featured office suite for documents, spreadsheets, and presentations.", packages: ["libreoffice", "libreoffice-qt6", "libreoffice-kf6"], exec: "libreoffice", categories: ["Office"], architectures: ["arm64", "x86_64"] },
+      { id: "krita", name: "Krita", abbr: "KR", summary: "Digital painting, concept art, and illustration studio.", packages: ["krita"], exec: "krita", categories: ["Graphics"], architectures: ["arm64", "x86_64"] },
       { id: "blender", name: "Blender", abbr: "BL", summary: "Integrated 3D creation suite for modeling, animation, and compositing.", packages: ["blender"], exec: "blender", categories: ["Graphics"], architectures: ["arm64", "x86_64"] },
       { id: "vlc", name: "VLC Media Player", abbr: "VL", summary: "Versatile multimedia player supporting modern audio and video codecs.", packages: ["vlc"], exec: "vlc", categories: ["AudioVideo"], architectures: ["arm64", "x86_64"] },
       { id: "firefox-esr", name: "Firefox ESR", abbr: "FF", summary: "Extended Support Release of Mozilla Firefox configured for Wayland.", packages: ["firefox-esr"], exec: "firefox-esr", categories: ["Network"], architectures: ["arm64", "x86_64"] },
@@ -967,7 +967,7 @@
       "Acquire .migration.lock & drain active Wayland windows",
       "Back up Caracal-managed files under /usr/local/",
       "Atomically swap guest-overlay & guest-bins (rename)",
-      "Run schema v2 migration (/root → /home/caracal)",
+      "Run schema v13 migration (overlay, fonts & portals)",
       "Verify protoVersion, compositor & libcaracal_shim.so"
     ];
 
@@ -987,7 +987,7 @@
       sysUpdateProgress: 0,
       sysUpdateCount: 0,
       sysUpdateLastChecked: "Not checked yet",
-      installed: new Set(["foot", "mousepad"]),
+      installed: new Set(["foot", "kwrite"]),
       category: "All",
       search: "",
       showLog: false,
@@ -999,7 +999,7 @@
       activeWindowApp: "Foot Terminal",
       diagLog: [
         "probe: available=true abi=arm64-v8a pageSize=4096 landlock_abi=11",
-        "runtime: debian=13.7 schema=2 user=caracal(1000:1000)",
+        "runtime: debian=13.7 schema=13 user=caracal(1000:1000)",
         "dns: 8.8.8.8, 1.1.1.1 (source=ConnectivityManager)",
         "Ready for diagnostics."
       ]
@@ -1157,7 +1157,7 @@
               ${done ? `<span class="chip tertiary">Ready</span>` : loadingIndicatorHtml(true)}
             </div>
             <div class="row wrap" style="gap:6px;">
-              <span class="chip primary">Schema v1 → v2</span>
+              <span class="chip primary">Schema v12 → v13</span>
               <span class="chip subtle">Debian 13.7 · ${state.arch}</span>
               <span class="chip tertiary">caracal (uid 1000)</span>
             </div>
@@ -1191,7 +1191,7 @@
 
     function renderAppsTab(forceEmpty = false) {
       const installedApps = forceEmpty ? [] : compatibleApps().filter((a) => state.installed.has(a.id));
-      const starters = compatibleApps().filter((a) => a.id === "foot" || a.id === "mousepad");
+      const starters = compatibleApps().filter((a) => a.id === "foot" || a.id === "kwrite");
       const body = installedApps.length > 0
         ? `<div class="apps-grid">${installedApps.map(appCardHtml).join("")}</div>`
         : `<div class="card hero-surface" style="gap:10px;">
@@ -1274,7 +1274,7 @@
         actionsHtml = `<button class="btn compact" disabled>Checking…</button>`;
       } else if (st === "available") {
         statusChip = `<span class="chip warning">${state.sysUpdateCount} updates available</span>`;
-        bodyText = "Security and package updates ready: libc6, mesa-vulkan-drivers, foot, mousepad.";
+        bodyText = "Security and package updates ready: libc6, mesa-vulkan-drivers, foot, kwrite.";
         actionsHtml = `
           <button class="btn primary compact" id="upgradePkgsBtn">Upgrade Packages</button>
           <button class="btn compact" id="checkUpdatesBtn">Check Again</button>`;
@@ -1312,7 +1312,7 @@
       return `
         <div class="row-between">
           <h1 class="headline-sm">Settings</h1>
-          <span class="chip subtle">Schema v2</span>
+          <span class="chip subtle">Schema v13</span>
         </div>
 
         ${renderSystemUpdatesCard()}
@@ -1323,7 +1323,7 @@
             <div class="kv-list">
               <div class="kv-row">
                 <span class="kv-key">Distribution<span class="kv-sub">Independent apt updates</span></span>
-                <span class="kv-val">Debian 13.7 · Schema v2</span>
+                <span class="kv-val">Debian 13.7 · Schema v13</span>
               </div>
               <div class="kv-row">
                 <span class="kv-key">Architecture</span>
@@ -1426,7 +1426,7 @@
             </div>
           </div>
           <div class="term-body">
-            <div><span class="term-accent">Caracal</span> Debian 13.7 (trixie) · ${state.arch} · Schema v2</div>
+            <div><span class="term-accent">Caracal</span> Debian 13.7 (trixie) · ${state.arch} · Schema v13</div>
             <div class="term-dim">Landlock ABI 11 (profile=user) · DNS: 8.8.8.8, 1.1.1.1</div>
             <div>&nbsp;</div>
             <div><span class="term-prompt">caracal@caracal:~$</span> id</div>
@@ -1534,7 +1534,7 @@
           state.migStepIdx = idx;
           if (pct === 100) {
             state.migrating = false;
-            showToast("Runtime migrated to Schema v2");
+            showToast("Runtime migrated to Schema v13");
           }
           render();
         }, (i + 1) * 650));

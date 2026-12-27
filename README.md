@@ -39,7 +39,7 @@ Caracal is a clean-room, open-source Linux desktop runtime for Android phones, t
 </p>
 
 <p align="center">
-  <sub>App-only preview on Android 17 Desktop (<code>x86_64</code>): Material 3 adaptive UI, 102 signed Debian 13 apps, native Linux launcher icons, simultaneous multi-window <strong>LibreOffice</strong>, <strong>KCalc</strong>, and <strong>Mousepad</strong>, live dynamic window resizing, and freeform/fullscreen switching.</sub>
+  <sub>App-only preview on Android 17 Desktop (<code>x86_64</code>): Material 3 adaptive UI, 102 signed Debian 13 apps, native Linux launcher icons, simultaneous multi-window desktop apps (<strong>LibreOffice</strong>, <strong>KCalc</strong>, and a text editor), live dynamic window resizing, and freeform/fullscreen switching.</sub>
 </p>
 
 ---
@@ -48,9 +48,9 @@ Caracal is a clean-room, open-source Linux desktop runtime for Android phones, t
 
 | | |
 | :--- | :--- |
-| **True Multi-Window Linux Desktop**<br />Launch multiple Wayland/XWayland apps side by side with dynamic resize, freeform/fullscreen switching, aspect-preserving `ANativeWindow` blits, hardware keyboard/mouse & IME input, and native Linux launcher icons resolved from freedesktop icon themes. | **Zero Root, Pure `untrusted_app`**<br />Runs unprivileged on stock Android via a 100% pure-Rust `ptrace` + `seccomp-BPF` + Landlock + `--anon-exec` supervisor (`caracal-tracebox`) and a zero-`DT_NEEDED` `#![no_std]` static-PIE ELF loader (`caracal-loader`). |
-| **Isolated GPU & On-Device AI Upscaling**<br />Dedicated `:gpu` process (`caracal-gpu`) runs Vulkan `gfxstream`/Venus and `AHardwareBuffer` with automatic crash recovery, paired with optional LiteRT (`QuickSRNetSmall`) on-device neural window upscaling in Settings. | **102 Signed Debian 13 & KDE Plasma 6 Apps**<br />Ed25519-verified, ABI-aware App Store (`101` apps on `arm64`, `101` on `x86_64`) with real `dpkg` status, `.deb` intent support, KDE Plasma 6 integration, and independent Debian **Software Updates** without APK upgrades. |
-| **Material 3 Adaptive & Expressive UI**<br />Built with Jetpack Compose, Material 3 Expressive, and Material 3 Adaptive with automatic `NavigationBar` (`< 600dp`), `NavigationRail` (`600–839dp`), and `PermanentDrawerSheet` (`>= 840dp`), two-pane flows, and a built-in Open-Source Licenses viewer. | **Defense-in-Depth Security & Host Bridges**<br />Standard `caracal` user (`uid 1000`), kernel Landlock profiles, `0700`/`0600` `SO_PEERCRED`-verified UNIX sockets, scoped `DocumentsProvider` (**Caracal Files**), live `CRLB` late-bind mounts, V4L2 camera, AAudio (`caracal-audio-fwd`), clipboard sync, and Android KeyStore AES-GCM secrets. |
+| **True Multi-Window Linux Desktop**<br />Launch multiple Wayland/XWayland apps side by side with dynamic resize, freeform/fullscreen switching, `xdg_popup`, server-side decorations, `wp_viewporter`, fractional scaling, cursor shapes, primary selection, pointer constraints, `xdg_activation_v1`, shared session D-Bus, hardware keyboard/mouse &amp; IME input, and native Linux launcher icons. | **Zero Root, Pure `untrusted_app`**<br />Runs unprivileged on stock Android via a 100% pure-Rust `ptrace` + `seccomp-BPF` + Landlock ABI v4/v5 (`--ro-bind`/`:ro`, `--no-net`) + `x86_64`/`aarch64` `SIGSYS` rewriting + `--anon-exec` supervisor (`caracal-tracebox`) and a zero-`DT_NEEDED` `#![no_std]` static-PIE ELF loader (`caracal-loader`). |
+| **Isolated GPU &amp; Zero-Copy Presentation**<br />Dedicated `:gpu` process (`caracal-gpu`) runs Vulkan `gfxstream`/Venus and true zero-copy `AHardwareBuffer` presentation (`ASurfaceControl`/`EGLImageKHR`, `zwp_linux_dmabuf_v1`, 16-opcode `CRGS`, partial damage rects, native sync fences, persistent mmap scatter-gather) with crash recovery and optional LiteRT (`QuickSRNetSmall`) upscaling. | **102 Signed Debian 13 &amp; KDE Plasma 6 Apps**<br />Ed25519-verified, ABI-aware Qt/KDE/native Wayland App Store (`101` apps on `arm64`, `101` on `x86_64`) with real `dpkg` status, `.deb` intent support, configurable Debian APT &amp; rootfs mirrors in Settings (Official, Tsinghua TUNA, USTC, Aliyun, BFSU, Tencent Cloud, NJU, or custom), and independent **Software Updates** without APK upgrades. |
+| **Material 3 Adaptive &amp; Expressive UI**<br />Built with Jetpack Compose, Material 3 Expressive, and Material 3 Adaptive with system/light/dark themes, multi-language support (`English`, `简体中文`, `繁體中文` HK/TW), `NavigationBar`/`NavigationRail`/`PermanentDrawerSheet`, two-pane flows, Settings for Permissions &amp; Capabilities, Shared Android Folders, Mirrors, Runtime Backend selection, and Open-Source Licenses. | **Defense-in-Depth Security &amp; Host Bridges**<br />Standard `caracal` user (`uid 1000`), per-app single-socket capability binds (`gpu.sock`, `portal.sock`, opt-in `camera.sock`/`usb.sock`), `:ro` binds &amp; `--no-net`, Camera2 V4L2 capture, Android `PrintManager` PDF printing, USB transfers, SAF file-chooser portals (`caracal-open-file`/`caracal-save-file`), scoped **Caracal Files** + shared SAF folders, AAudio, clipboard &amp; primary selection sync, live `/proc` telemetry, and Android KeyStore AES-256-GCM secrets. |
 
 ---
 
@@ -59,7 +59,7 @@ Caracal is a clean-room, open-source Linux desktop runtime for Android phones, t
 | Foot Terminal (Native Wayland) | LibreOffice (Native Wayland) |
 | :---: | :---: |
 | <img src="docs/assets/media/linux-terminal.webp" alt="Foot Terminal screenshot" width="420" /> | <img src="docs/assets/media/linux-gui-app.webp" alt="LibreOffice Wayland screenshot" width="420" /> |
-| Native Wayland + `wl_subcompositor` | Real GTK/Wayland desktop suite on Pixel 8 `arm64` |
+| Native Wayland + `wl_subcompositor` | Qt6/Wayland desktop suite on Pixel 8 `arm64` |
 
 | Apps Workspace — Adaptive Desktop | App Store — 102 Signed Apps |
 | :---: | :---: |
@@ -84,11 +84,11 @@ Caracal ships an Ed25519-signed v2 catalog ([catalog/catalog.json](catalog/catal
 | Category | Featured Apps |
 | :--- | :--- |
 | **KDE Plasma 6 & Desktop** | KDE Plasma 6 Desktop, Konsole, Dolphin, Kate, Okular, KCalc, Gwenview, Ark, Filelight |
-| **Office & Productivity** | LibreOffice, Thunderbird, Evince, Xournal++, Calibre, GnuCash, KeePassXC, Zim |
-| **Development & IDEs** | Visual Studio Code, Neovim, GNU Emacs, Qt Creator, KDevelop, Geany, GDB, Wireshark, Git |
-| **Graphics, CAD & 3D** | GIMP, Krita, Inkscape, Blender, FreeCAD, KiCad, Darktable, RawTherapee, OpenSCAD |
-| **Audio, Video & Web** | Kdenlive, OBS Studio, VLC Media Player, Audacity, Ardour, Shotcut, Firefox ESR, Chromium |
-| **Terminals & Compatibility** | Foot Terminal, Mousepad, Yakuake, Fish, tmux, Box64 (`arm64`), Wine (`x86_64`) |
+| **Office & Productivity** | LibreOffice, Thunderbird, Calligra Words, calibre, KeePassXC, Skrooge, ghostwriter, LyX, qpdfview |
+| **Development & IDEs** | Visual Studio Code, Neovim, Vim, Qt Creator, KDevelop, FeatherPad, KDiff3, GNU Debugger, Wireshark, Git |
+| **Graphics, CAD & 3D** | Krita, digiKam, Scribus, KolourPaint, Karbon, Blender, FreeCAD, LibreCAD, OpenSCAD |
+| **Audio, Video & Web** | Kdenlive, OBS Studio, VLC Media Player, mpv, Ardour, Shotcut, MKVToolNix GUI, Firefox ESR, Chromium, Falkon |
+| **Terminals, Monitoring & Compatibility** | Foot Terminal, Yakuake, btop++, Fish Shell, tmux, Box64 (`arm64`), Wine (`x86_64`) |
 
 ---
 
@@ -100,17 +100,17 @@ flowchart TD
         UI[":app (Material 3 Adaptive UI)"]
         Slots[":slot_0..15 (Wayland Windows)"]
         Upscale["LiteRT Upscaler (QuickSRNetSmall)"]
-        Bridges["Host Bridges (Files, Audio, V4L2, KeyStore)"]
+        Bridges["Host Bridges (Camera2, Print, USB, Files, Audio, KeyStore)"]
     end
 
     subgraph Runtime["Pure-Rust Runtime Core"]
-        Comp["caracal-compositor (Wayland, Audio, Input)"]
+        Comp["caracal-compositor (Wayland, XWayland, Audio, Input)"]
         Trace["caracal-tracebox (ptrace, seccomp, Landlock)"]
         Loader["caracal-loader (no_std static-PIE)"]
     end
 
     subgraph GPU["Isolated :gpu Process"]
-        GpuSrv["caracal-gpu (Vulkan / Venus / AHardwareBuffer)"]
+        GpuSrv["caracal-gpu (Vulkan / Venus / Zero-Copy AHB)"]
     end
 
     subgraph Guest["Debian 13 Guest (trixie/slim)"]
@@ -160,9 +160,9 @@ flowchart TD
 
 | Target | Environment | Checks & Results |
 | :--- | :--- | :--- |
-| **Linux Host (`x86_64`)** | Pure-Rust workspace + prebuilt scripts | `cargo fmt`, `clippy -D warnings` (all targets & `#![no_std]` release), Rust unit tests, 15s proto fuzzer, SysV IPC, compositor/audio, GPU 14-opcode, V4L2, Ed25519 catalog verification |
-| **Android Static & Unit** | Gradle, Android Gradle Plugin, Jetpack Compose, Material 3, Android NDK | Spotless (`ktfmt` 110-col), zero-baseline Detekt, `checkNoFullyQualifiedNames`, all 7 module unit test suites + Robolectric UI & logic tests, `play` & `foss` APKs |
-| **Real Android Hardware** | **Pixel 8** (`arm64-v8a`), Android 17 (`DP21.261204.009`), kernel `6.1.176`, `Mali-G715 MC7` (Vulkan `1.4.349`, `AHardwareBuffer=true`), SELinux `Enforcing` | **6/6** final-APK showcase stages, multi-app concurrent launch & aspect-ratio render verification, LiteRT upscaler test, pressure & performance suites, `foss` smoke test |
+| **Linux Host (`x86_64`)** | Pure-Rust workspace + prebuilt scripts | `cargo fmt`, `clippy -D warnings` (all targets & `#![no_std]` release), Rust unit tests, 15s proto fuzzer, SysV IPC, compositor/audio, GPU 16-opcode, V4L2, Ed25519 catalog verification |
+| **Android Static & Unit** | Gradle, Android Gradle Plugin, Jetpack Compose, Material 3, Android NDK | Spotless (`ktfmt` 110-col), zero-baseline Detekt, `checkNoFullyQualifiedNames`, all 7 module unit test suites + Robolectric UI & logic tests, debug & release vital lint (`lintPlayDebug`, `lintFossDebug`, `lintVitalPlayRelease`, `lintVitalFossRelease`), `play` & `foss` APKs |
+| **Real Hardware & Desktop Emulator** | **Pixel 8** (`arm64-v8a`, Android 17, `Mali-G715 MC7`, SELinux `Enforcing`) & `x86_64` Android Desktop emulator | **6/6** final-APK showcase stages, multi-app concurrent launch & aspect-ratio render verification (`scripts/test-catalog-render.sh`), zero-copy `AHardwareBuffer` showcase, LiteRT upscaler, pressure & performance suites, `foss` smoke test |
 
 ---
 
@@ -187,6 +187,8 @@ gradle spotlessCheck detekt \
   :bridge-template:testDebugUnitTest :backend-shizuku:testDebugUnitTest \
   :backend-avf:testDebugUnitTest :backend-root:testDebugUnitTest \
   :app:testPlayDebugUnitTest \
+  :app:lintPlayDebug :app:lintFossDebug \
+  :app:lintVitalPlayRelease :app:lintVitalFossRelease \
   :app:assemblePlayDebug :app:assembleFossDebug :app:assemblePlayDebugAndroidTest --no-daemon
 ```
 
@@ -202,6 +204,9 @@ gradle spotlessCheck detekt \
 
 # Full device verification: showcase + instrumentation/E2E suite + foss smoke test
 ./scripts/test-device.sh --reuse-rootfs <adb-serial>
+
+# Catalog app launch and render verification (app-only SurfaceView capture)
+./scripts/test-catalog-render.sh --serial <adb-serial>
 
 # Linux operation pressure tests and on-device performance benchmarks
 ./scripts/test-pressure-pixel.sh --serial <adb-serial>
