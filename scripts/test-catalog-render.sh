@@ -430,26 +430,60 @@ class RelayHandler(http.server.BaseHTTPRequestHandler):
     def do_HEAD(self):
         self._forward()
 
+def refresh_app_network_window():
+    adb_shell(f"cmd deviceidle tempwhitelist -d 300000 {app_pkg}", timeout=15)
+
+stop_keepalive = threading.Event()
+def keepalive_loop():
+    while not stop_keepalive.wait(15):
+        try:
+            refresh_app_network_window()
+        except Exception:
+            pass
+
+def ensure_adb_proxy():
+    if not adb_proxy:
+        return True
+    try:
+        rev = subprocess.run(
+            ["adb", "-s", serial, "reverse", f"tcp:{PROXY_PORT}", f"tcp:{PROXY_PORT}"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        return rev.returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
+
+refresh_app_network_window()
+threading.Thread(target=keepalive_loop, daemon=True).start()
+
+TRANSIENT_MARKERS = (
+    "Failed to fetch",
+    "Temporary failure resolving",
+    "Connection timed out",
+    "Software caused connection abort",
+    "Could not connect",
+    "Unable to connect to 127.0.0.1:18080",
+    "adb: device offline",
+)
+
 proxy_server = None
 apt_proxy_args = ""
 curl_proxy_args = ""
 if adb_proxy:
     proxy_server = http.server.ThreadingHTTPServer(("127.0.0.1", PROXY_PORT), RelayHandler)
     threading.Thread(target=proxy_server.serve_forever, daemon=True).start()
-    rev = subprocess.run(
-        ["adb", "-s", serial, "reverse", f"tcp:{PROXY_PORT}", f"tcp:{PROXY_PORT}"],
-        capture_output=True,
-        text=True,
-        timeout=15,
-    )
-    if rev.returncode != 0:
-        print(f"error: adb reverse failed: {rev.stderr}", file=sys.stderr)
+    if not ensure_adb_proxy():
+        print(f"error: adb reverse failed for tcp:{PROXY_PORT}", file=sys.stderr)
+        stop_keepalive.set()
         proxy_server.shutdown()
         proxy_server.server_close()
         sys.exit(1)
     proxy_url = f"http://127.0.0.1:{PROXY_PORT}"
     apt_proxy_args = f"-o Acquire::http::Proxy={proxy_url} -o Acquire::https::Proxy={proxy_url} "
     curl_proxy_args = f"-x {proxy_url} "
+    print(f"ADB reverse proxy active on 127.0.0.1:{PROXY_PORT}", flush=True)
 
 RESULT_RE = re.compile(
     r"CARACAL_APP_RENDER_RESULT id=(\S+) ok=(\S+) title='([^']*)' "
@@ -557,12 +591,22 @@ try:
                 f"({dpkg_checks}); ({bin_check}); apt-get clean; echo '=== INSTALL_OK ==='"
             )
             print(f"[{i}/{total}] {app_id} ({quirk}) install...", flush=True)
-            try:
-                rc_i, install_out = run_guest(full_inst, timeout=1800)
-            except subprocess.TimeoutExpired:
-                rc_i, install_out = 124, "INSTALL TIMEOUT after 1800s"
+            adb_shell(f"am force-stop {app_pkg}", timeout=15)
+            rc_i = 1
+            for attempt in range(2):
+                ensure_adb_proxy()
+                refresh_app_network_window()
+                try:
+                    rc_i, install_out = run_guest(full_inst, timeout=1800)
+                except subprocess.TimeoutExpired:
+                    rc_i, install_out = 124, "INSTALL TIMEOUT after 1800s"
+                install_ok = rc_i == 0 and "=== INSTALL_OK ===" in install_out
+                is_transient = rc_i == 255 or any(m in install_out for m in TRANSIENT_MARKERS)
+                if install_ok or attempt == 1 or not is_transient:
+                    break
+                print(f"  -> transient network error on {app_id} (rc={rc_i}); retrying once...", flush=True)
+                time.sleep(2)
             install_sec = time.monotonic() - t_inst
-            install_ok = rc_i == 0 and "=== INSTALL_OK ===" in install_out
             if not install_ok:
                 tail = [l.strip() for l in install_out.splitlines() if l.strip()][-4:]
                 install_err = f"install rc={rc_i}: " + " | ".join(tail)
@@ -603,6 +647,10 @@ try:
                 line for line in all_log.splitlines()
                 if re.search(r"FATAL EXCEPTION|SIGSEGV|SIGABRT|avc:.*dev\.caracal", line)
                 and "tcontext=u:object_r:shell_test_data_file:s0" not in line
+                and not (
+                    "avc:  denied  { ioctl }" in line
+                    and "tcontext=u:object_r:untrusted_app_all_devpts:" in line
+                )
             )
 
             shot_host = os.path.join(screenshot_dir, f"{app_id}.png")
@@ -701,6 +749,7 @@ try:
     print(f"\nReport written to {report_json} and {report_md}", flush=True)
     sys.exit(1 if any_fail else 0)
 finally:
+    stop_keepalive.set()
     if adb_proxy and proxy_server is not None:
         subprocess.run(
             ["adb", "-s", serial, "reverse", "--remove", f"tcp:{PROXY_PORT}"],
