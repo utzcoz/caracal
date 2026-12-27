@@ -343,9 +343,16 @@ def run_guest(guest_cmd, timeout=1800):
         f'-0 --landlock-profile admin --anon-exec '
         f'-b "$FILES/run/resolv.conf:/etc/resolv.conf" '
         f'-b "$FILES/run/proc-version:/proc/version" '
-        f'-- /bin/sh -c {shlex.quote(guest_cmd)}'
+        f'-- /bin/sh -s'
     )
-    return adb_shell(f"run-as {app_pkg} sh -c {shlex.quote(inner_cmd)}", timeout=timeout)
+    proc = subprocess.run(
+        ["adb", "-s", serial, "shell", "-T", f"run-as {app_pkg} sh -c {shlex.quote(inner_cmd)}"],
+        input=guest_cmd + "\n",
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
 
 HOP_BY_HOP = {
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
@@ -500,6 +507,11 @@ try:
         if rc_u != 0:
             print(f"error: apt-get update failed (rc={rc_u}):\n{out_u[-1500:]}", file=sys.stderr)
             sys.exit(1)
+        run_guest(
+            f"dpkg --configure -a >/dev/null 2>&1 || true; "
+            f"apt-get install -f -y --no-install-recommends {apt_proxy_args}>/dev/null 2>&1 || true",
+            timeout=300,
+        )
 
     total = len(apps)
     any_fail = False
@@ -613,6 +625,7 @@ try:
                 run_guest(
                     f"apt-get purge -y {pkgs_q} >/dev/null 2>&1 || true; "
                     f"dpkg --configure -a >/dev/null 2>&1 || true; "
+                    f"apt-get install -f -y --no-install-recommends {apt_proxy_args}>/dev/null 2>&1 || true; "
                     f"apt-get autoremove -y >/dev/null 2>&1 || true; apt-get clean",
                     timeout=300,
                 )
