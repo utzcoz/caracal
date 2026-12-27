@@ -358,6 +358,7 @@ fn is_android_selinux_blocked_static_path(norm_path: &[u8]) -> bool {
         b"/dev"
             | b"/dev/udmabuf"
             | b"/proc/sys/vm/overcommit_memory"
+            | b"/proc/sys/kernel/cap_last_cap"
             | b"/proc/sys/kernel/core_pattern"
             | b"/sys/bus"
             | b"/sys/class"
@@ -3878,6 +3879,9 @@ mod tests {
         assert!(is_android_selinux_blocked_static_path(b"/dev/udmabuf"));
         assert!(is_android_selinux_blocked_static_path(
             b"/proc/sys/vm/overcommit_memory"
+        ));
+        assert!(is_android_selinux_blocked_static_path(
+            b"/proc/sys/kernel/cap_last_cap"
         ));
         assert!(is_android_selinux_blocked_static_path(
             b"/proc/sys/kernel/core_pattern"
