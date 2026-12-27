@@ -471,12 +471,15 @@ fn is_android_devpts_target(
 }
 
 fn is_android_selinux_blocked_stat_path(
+    cfg: &RunnerCfg,
     pid: libc::pid_t,
     dirfd: libc::c_int,
     guest_path: &[u8],
 ) -> bool {
-    resolve_android_pseudo_norm_path(pid, dirfd, guest_path)
-        .is_some_and(|norm| is_android_selinux_blocked_stat_norm_path(&norm))
+    let Some(norm) = resolve_android_pseudo_norm_path(pid, dirfd, guest_path) else {
+        return false;
+    };
+    is_android_selinux_blocked_stat_norm_path(&norm) && !cfg.lock_paths().has_override_bind(&norm)
 }
 
 #[cfg(test)]
@@ -526,6 +529,7 @@ fn is_android_selinux_blocked_static_path(norm_path: &[u8]) -> bool {
 }
 
 fn is_android_selinux_blocked_open(
+    cfg: &RunnerCfg,
     pid: libc::pid_t,
     dirfd: libc::c_int,
     guest_path: &[u8],
@@ -533,7 +537,7 @@ fn is_android_selinux_blocked_open(
     let Some(norm) = resolve_android_pseudo_norm_path(pid, dirfd, guest_path) else {
         return false;
     };
-    if is_android_selinux_blocked_static_path(&norm) {
+    if is_android_selinux_blocked_static_path(&norm) && !cfg.lock_paths().has_override_bind(&norm) {
         return true;
     }
     if guest_path[0] == b'/' {
@@ -2188,7 +2192,7 @@ fn handle_seccomp_stop_inner(
         }
         if cfg!(target_os = "android")
             && matches!(nr, libc::SYS_openat | SYS_OPENAT2)
-            && is_android_selinux_blocked_open(ps.pid, dirfd, &guest_path)
+            && is_android_selinux_blocked_open(cfg, ps.pid, dirfd, &guest_path)
         {
             handle_emulate_ret(ps, &mut cr, -(libc::EACCES as i64));
             return;
@@ -2198,7 +2202,7 @@ fn handle_seccomp_stop_inner(
                 nr,
                 libc::SYS_newfstatat | SYS_STATX | libc::SYS_faccessat | SYS_FACCESSAT2
             )
-            && is_android_selinux_blocked_stat_path(ps.pid, dirfd, &guest_path)
+            && is_android_selinux_blocked_stat_path(cfg, ps.pid, dirfd, &guest_path)
         {
             handle_emulate_ret(ps, &mut cr, -(libc::ENOENT as i64));
             return;
@@ -2423,7 +2427,7 @@ fn handle_seccomp_stop_inner(
         let orig_ptr = regs_get_arg(&cr, 0);
         if orig_ptr != 0 {
             if let Ok(gp) = mem_read_cstr(ps.pid, orig_ptr, PATH_MAX) {
-                if is_android_selinux_blocked_open(ps.pid, libc::AT_FDCWD, &gp) {
+                if is_android_selinux_blocked_open(cfg, ps.pid, libc::AT_FDCWD, &gp) {
                     handle_emulate_ret(ps, &mut cr, -(libc::EACCES as i64));
                     return;
                 }
@@ -2458,7 +2462,7 @@ fn handle_seccomp_stop_inner(
         let orig_ptr = regs_get_arg(&cr, 0);
         if orig_ptr != 0 {
             if let Ok(gp) = mem_read_cstr(ps.pid, orig_ptr, PATH_MAX) {
-                if is_android_selinux_blocked_stat_path(ps.pid, libc::AT_FDCWD, &gp) {
+                if is_android_selinux_blocked_stat_path(cfg, ps.pid, libc::AT_FDCWD, &gp) {
                     handle_emulate_ret(ps, &mut cr, -(libc::ENOENT as i64));
                     return;
                 }
@@ -2508,7 +2512,7 @@ fn handle_seccomp_stop_inner(
         let orig_ptr = regs_get_arg(&cr, 0);
         if orig_ptr != 0 {
             if let Ok(gp) = mem_read_cstr(ps.pid, orig_ptr, PATH_MAX) {
-                if is_android_selinux_blocked_stat_path(ps.pid, libc::AT_FDCWD, &gp) {
+                if is_android_selinux_blocked_stat_path(cfg, ps.pid, libc::AT_FDCWD, &gp) {
                     handle_emulate_ret(ps, &mut cr, -(libc::ENOENT as i64));
                     return;
                 }
@@ -4387,6 +4391,51 @@ mod tests {
         assert_eq!(parse_proc_fd_num(b"/proc/self/fd/abc"), None);
         assert_eq!(parse_proc_fd_num(b"/proc/abc/fd/3"), None);
         assert_eq!(parse_proc_fd_num(b"/dev/null"), None);
+    }
+
+    #[test]
+    fn android_override_bind_unblocks_synthetic_proc_file() {
+        let mut paths = PathCtx::new(b"/tmp").expect("PathCtx::new(/tmp)");
+        paths.add_default_binds();
+        let cfg = RunnerCfg {
+            paths: Arc::new(Mutex::new(paths)),
+            vlinks: Mutex::new(VirtualLinks::default()),
+            vlinks_nonempty: AtomicBool::new(false),
+            loader_path: Vec::new(),
+            _cwd: Vec::new(),
+            cred: VirtCred::disabled(),
+            host_uid: 0,
+            host_gid: 0,
+            landlock_profile: landlock::LandlockProfile::None,
+            anon_exec: false,
+            verbose: false,
+        };
+        let pid = unsafe { libc::getpid() };
+        let inotify = b"/proc/sys/fs/inotify/max_user_watches";
+        assert!(is_android_selinux_blocked_open(
+            &cfg,
+            pid,
+            libc::AT_FDCWD,
+            inotify
+        ));
+        let uniq = std::env::temp_dir().join(format!("caracal-inotify-{pid}"));
+        std::fs::write(&uniq, b"65536\n").unwrap();
+        cfg.lock_paths()
+            .add_bind(uniq.to_str().unwrap().as_bytes(), inotify)
+            .unwrap();
+        assert!(!is_android_selinux_blocked_open(
+            &cfg,
+            pid,
+            libc::AT_FDCWD,
+            inotify
+        ));
+        assert!(is_android_selinux_blocked_open(
+            &cfg,
+            pid,
+            libc::AT_FDCWD,
+            b"/proc/bus/pci/devices"
+        ));
+        let _ = std::fs::remove_file(&uniq);
     }
 
     #[test]

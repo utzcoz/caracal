@@ -290,6 +290,67 @@ fn timeval_to_timespec(tv_sec: i64, tv_usec: i64) -> Option<(i64, i64)> {
     Some((tv_sec, tv_usec * 1_000))
 }
 
+pub(crate) fn is_benign_sigsys_probe(nr: u64) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    let (rseq_nr, pkey_mprotect_nr, pkey_alloc_nr, pkey_free_nr, userfaultfd_nr, uselib_hit) = (
+        334u64,
+        329u64,
+        330u64,
+        331u64,
+        323u64,
+        nr == libc::SYS_uselib as u64,
+    );
+    #[cfg(target_arch = "aarch64")]
+    let (rseq_nr, pkey_mprotect_nr, pkey_alloc_nr, pkey_free_nr, userfaultfd_nr, uselib_hit) =
+        (293u64, 288u64, 289u64, 290u64, 282u64, false);
+
+    matches!(
+        nr,
+        425 | 426 | 427 | 435 | 436 | 439 | 444 | 445 | 446 | 447 | 452 | 457 | 458 | 462
+    ) || uselib_hit
+        || nr == pkey_mprotect_nr
+        || nr == pkey_alloc_nr
+        || nr == pkey_free_nr
+        || nr == userfaultfd_nr
+        || nr == libc::SYS_set_robust_list as u64
+        || nr == rseq_nr
+        || nr == libc::SYS_shmget as u64
+        || nr == libc::SYS_shmat as u64
+        || nr == libc::SYS_shmctl as u64
+        || nr == libc::SYS_shmdt as u64
+}
+
+#[cfg(target_arch = "x86_64")]
+fn read_timeval_pair_to_timespec(
+    pid: libc::pid_t,
+    times_ptr: u64,
+) -> Result<[libc::timespec; 2], i64> {
+    let mut raw = [0u8; 32];
+    if mem_read(pid, times_ptr, &mut raw).is_err() {
+        return Err(-(libc::EFAULT as i64));
+    }
+    let a_sec = i64::from_ne_bytes(raw[0..8].try_into().unwrap());
+    let a_usec = i64::from_ne_bytes(raw[8..16].try_into().unwrap());
+    let m_sec = i64::from_ne_bytes(raw[16..24].try_into().unwrap());
+    let m_usec = i64::from_ne_bytes(raw[24..32].try_into().unwrap());
+    let (Some((as_, an)), Some((ms, mn))) = (
+        timeval_to_timespec(a_sec, a_usec),
+        timeval_to_timespec(m_sec, m_usec),
+    ) else {
+        return Err(-(libc::EINVAL as i64));
+    };
+    Ok([
+        libc::timespec {
+            tv_sec: as_ as libc::time_t,
+            tv_nsec: an as libc::c_long,
+        },
+        libc::timespec {
+            tv_sec: ms as libc::time_t,
+            tv_nsec: mn as libc::c_long,
+        },
+    ])
+}
+
 /// Rewrite legacy syscalls blocked by Android's Zygote SECCOMP_RET_TRAP filter
 /// into modern *at / dup3 / pipe2 / epoll_pwait / ppoll / etc. equivalents.
 /// Returns: `true` to resume with `PTRACE_SYSCALL`, `false` for `PTRACE_CONT`.
@@ -325,6 +386,7 @@ pub fn handle_sigsys(
 
         const SYS_FACCESSAT2_NUM: libc::c_long = 439;
         const SYS_FCHMODAT2_NUM: libc::c_long = 452;
+        const SYS_RENAMEAT2_NUM: libc::c_long = 316;
         let at_fdcwd = libc::AT_FDCWD as i64 as u64;
         match nr as libc::c_long {
             libc::SYS_fork | libc::SYS_vfork => {
@@ -925,21 +987,85 @@ pub fn handle_sigsys(
                 let _ = regs_set(ps.pid, &cr);
                 return true;
             }
+            libc::SYS_pause => {
+                ps.saved_regs = cr;
+                ps.pend = Pend::SigsysEnter;
+                regs_rewind_syscall(&mut cr);
+                regs_set_nr(&mut cr, libc::SYS_ppoll as u64);
+                regs_set_arg(&mut cr, 0, 0);
+                regs_set_arg(&mut cr, 1, 0);
+                regs_set_arg(&mut cr, 2, 0);
+                regs_set_arg(&mut cr, 3, 0);
+                regs_set_arg(&mut cr, 4, 8);
+                let _ = regs_set(ps.pid, &cr);
+                return true;
+            }
+            libc::SYS_futimesat => {
+                let dirfd = regs_get_arg(&cr, 0);
+                let path = ps.orig_arg_or(1, regs_get_arg(&cr, 1));
+                let times_ptr = regs_get_arg(&cr, 2);
+                ps.clear_pending_rewrite();
+                let saved = cr;
+                let mut ts_ptr = 0u64;
+                if times_ptr != 0 {
+                    let times = match read_timeval_pair_to_timespec(ps.pid, times_ptr) {
+                        Ok(t) => t,
+                        Err(e) => {
+                            regs_set_ret(&mut cr, e);
+                            let _ = regs_set(ps.pid, &cr);
+                            return false;
+                        }
+                    };
+                    let scratch = regs_get_sp(&cr).wrapping_sub(12288) & !15u64;
+                    let bytes = unsafe {
+                        std::slice::from_raw_parts(
+                            times.as_ptr().cast::<u8>(),
+                            std::mem::size_of::<[libc::timespec; 2]>(),
+                        )
+                    };
+                    if mem_write(ps.pid, scratch, bytes).is_err() {
+                        regs_set_ret(&mut cr, -(libc::EFAULT as i64));
+                        let _ = regs_set(ps.pid, &cr);
+                        return false;
+                    }
+                    ts_ptr = scratch;
+                }
+                ps.sigsys_restore_regs = Some(saved);
+                regs_rewind_syscall(&mut cr);
+                regs_set_nr(&mut cr, libc::SYS_utimensat as u64);
+                regs_set_arg(&mut cr, 0, dirfd);
+                regs_set_arg(&mut cr, 1, path);
+                regs_set_arg(&mut cr, 2, ts_ptr);
+                regs_set_arg(&mut cr, 3, 0);
+                let _ = regs_set(ps.pid, &cr);
+                return false;
+            }
+            SYS_RENAMEAT2_NUM => {
+                if regs_get_arg(&cr, 4) != 0 {
+                    regs_set_ret(&mut cr, -(libc::ENOSYS as i64));
+                    let _ = regs_set(ps.pid, &cr);
+                    return false;
+                }
+                let olddirfd = regs_get_arg(&cr, 0);
+                let oldpath = ps.orig_arg_or(1, regs_get_arg(&cr, 1));
+                let newdirfd = regs_get_arg(&cr, 2);
+                let newpath = ps.orig_arg_or(3, regs_get_arg(&cr, 3));
+                ps.clear_pending_rewrite();
+                ps.sigsys_restore_regs = Some(cr);
+                regs_rewind_syscall(&mut cr);
+                regs_set_nr(&mut cr, libc::SYS_renameat as u64);
+                regs_set_arg(&mut cr, 0, olddirfd);
+                regs_set_arg(&mut cr, 1, oldpath);
+                regs_set_arg(&mut cr, 2, newdirfd);
+                regs_set_arg(&mut cr, 3, newpath);
+                let _ = regs_set(ps.pid, &cr);
+                return false;
+            }
             _ => {}
         }
     }
 
-    #[cfg(target_arch = "x86_64")]
-    let rseq_nr: u64 = 334;
-    #[cfg(target_arch = "aarch64")]
-    let rseq_nr: u64 = 293;
-    let benign_probe = matches!(nr, 435 | 436 | 439 | 452)
-        || nr == libc::SYS_set_robust_list as u64
-        || nr == rseq_nr
-        || nr == libc::SYS_shmget as u64
-        || nr == libc::SYS_shmat as u64
-        || nr == libc::SYS_shmctl as u64
-        || nr == libc::SYS_shmdt as u64;
+    let benign_probe = is_benign_sigsys_probe(nr);
     if verbose {
         eprintln!("caracal-tracebox: sigsys nr={nr} -> ENOSYS");
     } else if !benign_probe && ps.unhandled_sigsys_logs < 8 {
@@ -1002,6 +1128,25 @@ mod tests {
         assert_eq!(timeval_to_timespec(10, 999_999), Some((10, 999_999_000)));
         assert_eq!(timeval_to_timespec(10, -1), None);
         assert_eq!(timeval_to_timespec(10, 1_000_000), None);
+    }
+
+    #[test]
+    fn benign_sigsys_probes_cover_modern_feature_checks() {
+        for nr in [
+            425, 426, 427, 435, 436, 439, 444, 445, 446, 447, 452, 457, 458, 462,
+        ] {
+            assert!(is_benign_sigsys_probe(nr), "expected benign nr={nr}");
+        }
+        #[cfg(target_arch = "x86_64")]
+        for nr in [323, 329, 330, 331, 334, libc::SYS_uselib as u64] {
+            assert!(is_benign_sigsys_probe(nr), "expected benign nr={nr}");
+        }
+        #[cfg(target_arch = "aarch64")]
+        for nr in [282, 288, 289, 290, 293] {
+            assert!(is_benign_sigsys_probe(nr), "expected benign nr={nr}");
+        }
+        assert!(!is_benign_sigsys_probe(libc::SYS_read as u64));
+        assert!(!is_benign_sigsys_probe(libc::SYS_write as u64));
     }
 
     #[test]

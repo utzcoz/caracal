@@ -321,7 +321,6 @@ impl PathCtx {
         self.symlink_cache.borrow_mut().clear();
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn has_override_bind(&self, norm_guest: &[u8]) -> bool {
         if !self.has_root_bind {
             let Some(&fb) = norm_guest.get(1) else {
