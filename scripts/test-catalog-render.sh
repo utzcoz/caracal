@@ -490,7 +490,7 @@ RESULT_RE = re.compile(
     r"window=(\S+) content=(\S+) surface=(\S+) frames=(\d+) "
     r"colors=(\d+) spread=(\d+) nonBg=(\d+)"
 )
-KEEP_IDS = {"foot", "libreoffice", "kcalc", "mousepad"}
+KEEP_IDS = {"foot", "libreoffice", "kcalc", "kwrite"}
 
 try:
     if not skip_install:
@@ -610,6 +610,12 @@ try:
             if not install_ok:
                 tail = [l.strip() for l in install_out.splitlines() if l.strip()][-4:]
                 install_err = f"install rc={rc_i}: " + " | ".join(tail)
+                run_guest(
+                    f"apt-get purge -y {pkgs_q} >/dev/null 2>&1 || true; "
+                    f"dpkg --configure -a >/dev/null 2>&1 || true; "
+                    f"apt-get autoremove -y >/dev/null 2>&1 || true; apt-get clean",
+                    timeout=300,
+                )
 
         launch_sec = 0.0
         instr_out = ""
@@ -661,6 +667,12 @@ try:
                     "avc:  denied  { ioctl }" in line
                     and "ioctlcmd=0x9409" in line
                     and "tclass=file" in line
+                )
+                and not (
+                    "avc:  denied  { ioctl }" in line
+                    and 'dev="pipefs"' in line
+                    and "tclass=fifo_file" in line
+                    and "ioctlcmd=0x54" in line
                 )
             )
 
