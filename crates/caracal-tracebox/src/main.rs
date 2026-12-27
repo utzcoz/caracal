@@ -328,11 +328,28 @@ fn parse_proc_fd_num(norm_path: &[u8]) -> Option<u32> {
     std::str::from_utf8(rest).ok()?.parse::<u32>().ok()
 }
 
+fn is_android_cgroup_norm_path(norm: &[u8]) -> bool {
+    matches!(
+        norm,
+        b"/sys/fs/cgroup"
+            | b"/dev/cpuset"
+            | b"/dev/cpuctl"
+            | b"/dev/blkio"
+            | b"/dev/memcg"
+            | b"/dev/stune"
+    ) || norm.starts_with(b"/sys/fs/cgroup/")
+        || norm.starts_with(b"/dev/cpuset/")
+        || norm.starts_with(b"/dev/cpuctl/")
+        || norm.starts_with(b"/dev/blkio/")
+        || norm.starts_with(b"/dev/memcg/")
+        || norm.starts_with(b"/dev/stune/")
+}
+
 fn is_android_cgroup_path(guest_path: &[u8]) -> bool {
     let Ok(norm) = path_translate::path_normalize(guest_path) else {
         return false;
     };
-    norm == b"/sys/fs/cgroup" || norm.starts_with(b"/sys/fs/cgroup/")
+    is_android_cgroup_norm_path(&norm)
 }
 
 fn is_android_selinux_blocked_static_path(norm_path: &[u8]) -> bool {
@@ -353,8 +370,7 @@ fn is_android_selinux_blocked_static_path(norm_path: &[u8]) -> bool {
         || norm_path == b"/proc/sys/fs/inotify/max_user_watches"
         || norm_path == b"/sys/devices/virtual/dmi"
         || norm_path.starts_with(b"/sys/devices/virtual/dmi/")
-        || norm_path == b"/sys/fs/cgroup"
-        || norm_path.starts_with(b"/sys/fs/cgroup/")
+        || is_android_cgroup_norm_path(norm_path)
     {
         return true;
     }
@@ -1487,6 +1503,9 @@ fn handle_seccomp_stop(cfg: &RunnerCfg, ps: &mut ProcState) -> libc::c_long {
     }
     let nr = regs_get_nr(&cr) as libc::c_long;
     handle_seccomp_stop_inner(cfg, ps, cr, nr);
+    if ps.pend == Pend::None && ps.sigsys_restore_regs.is_some() {
+        ps.pend = Pend::SigsysRestore;
+    }
     nr
 }
 
@@ -2453,8 +2472,8 @@ fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
     let kind = ps.pend;
     ps.pend = Pend::None;
 
-    match kind {
-        Pend::None => false,
+    let need_more = match kind {
+        Pend::None | Pend::SigsysRestore => false,
         Pend::EmuRet => {
             regs_set_ret(&mut cr, ps.emu_ret);
             let _ = regs_set(ps.pid, &cr);
@@ -2749,7 +2768,17 @@ fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
             ps.peercred_len_addr = 0;
             false
         }
+    };
+    if !need_more {
+        if let Some(mut saved) = ps.sigsys_restore_regs.take() {
+            if regs_get(ps.pid, &mut cr).is_ok() {
+                let ret = regs_get_ret(&cr);
+                regs_set_ret(&mut saved, ret);
+                let _ = regs_set(ps.pid, &saved);
+            }
+        }
     }
+    need_more
 }
 
 fn usage(prog: &str) {
@@ -3962,7 +3991,21 @@ mod tests {
 
         assert!(is_android_cgroup_path(b"/sys/fs/cgroup"));
         assert!(is_android_cgroup_path(b"/sys/fs/cgroup/memory.max"));
+        assert!(is_android_cgroup_path(b"/dev/cpuset"));
+        assert!(is_android_cgroup_path(b"/dev/cpuset/tasks"));
+        assert!(is_android_cgroup_path(b"/dev/cpuctl"));
+        assert!(is_android_cgroup_path(b"/dev/blkio"));
+        assert!(is_android_cgroup_path(b"/dev/memcg"));
+        assert!(is_android_cgroup_path(b"/dev/stune"));
+        assert!(is_android_selinux_blocked_static_path(b"/dev/cpuset"));
+        assert!(is_android_selinux_blocked_static_path(b"/dev/cpuset/tasks"));
+        assert!(is_android_selinux_blocked_static_path(b"/dev/cpuctl"));
+        assert!(is_android_selinux_blocked_static_path(b"/dev/blkio"));
+        assert!(is_android_selinux_blocked_static_path(b"/dev/memcg"));
+        assert!(is_android_selinux_blocked_static_path(b"/dev/stune"));
         assert!(!is_android_cgroup_path(b"/sys/fs/cgroup2"));
+        assert!(!is_android_cgroup_path(b"/dev/null"));
+        assert!(!is_android_cgroup_path(b"/dev/shm/a"));
 
         let zeros24 = [0u8; 24];
         let mut nonzero24 = [0u8; 24];
