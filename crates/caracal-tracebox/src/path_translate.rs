@@ -71,6 +71,52 @@ pub fn path_normalize(input: &[u8]) -> Result<Vec<u8>, i32> {
     Ok(out)
 }
 
+fn realpath_existing(path: &[u8]) -> Option<Vec<u8>> {
+    let cpath = CString::new(path).ok()?;
+    let mut resolved = [0u8; PATH_MAX];
+    let ptr = unsafe { libc::realpath(cpath.as_ptr(), resolved.as_mut_ptr().cast()) };
+    if ptr.is_null() {
+        return None;
+    }
+    let len = unsafe { libc::strlen(resolved.as_ptr().cast()) };
+    let mut out = resolved[..len].to_vec();
+    while out.len() > 1 && out.last() == Some(&b'/') {
+        out.pop();
+    }
+    Some(out)
+}
+
+fn canonicalize_bind_host(host: &[u8]) -> Result<Vec<u8>, i32> {
+    let norm = path_normalize(host).map_err(|_| -libc::EINVAL)?;
+    if let Some(real) = realpath_existing(&norm) {
+        return Ok(real);
+    }
+    let mut split = norm.len();
+    while split > 1 {
+        let Some(pos) = norm[..split].iter().rposition(|&b| b == b'/') else {
+            break;
+        };
+        let prefix = if pos == 0 {
+            b"/".as_slice()
+        } else {
+            &norm[..pos]
+        };
+        if let Some(mut base) = realpath_existing(prefix) {
+            let tail = &norm[pos..];
+            if base == b"/" {
+                return Ok(tail.to_vec());
+            }
+            if base.len() + tail.len() >= PATH_MAX {
+                return Err(-libc::ENAMETOOLONG);
+            }
+            base.extend_from_slice(tail);
+            return Ok(base);
+        }
+        split = pos;
+    }
+    Ok(norm)
+}
+
 fn read_proc_link(pid: libc::pid_t, sub: &str) -> Result<Vec<u8>, i32> {
     let p = CString::new(format!("/proc/{pid}/{sub}")).map_err(|_| -libc::EINVAL)?;
     let mut buf = [0u8; PATH_MAX];
@@ -132,7 +178,7 @@ impl PathCtx {
         guest: &[u8],
         readonly: bool,
     ) -> Result<(), i32> {
-        let hnorm = path_normalize(host).map_err(|_| -libc::EINVAL)?;
+        let hnorm = canonicalize_bind_host(host)?;
         let gnorm = path_normalize(guest).map_err(|_| -libc::EINVAL)?;
         if let Some(existing) = self.binds.iter_mut().find(|b| b.guest == gnorm) {
             existing.host = hnorm;
@@ -581,6 +627,96 @@ mod tests {
         assert_eq!(
             ctx.guest_to_host_ex(pid, libc::AT_FDCWD, long_name.as_bytes(), false),
             Err(-libc::ENAMETOOLONG)
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bind_canonicalizes_symlinked_host_and_resolves_relative_cwd() {
+        let uniq = format!(
+            "caracal-bind-sym-{}-{}",
+            unsafe { libc::getpid() },
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let root = std::env::temp_dir().join(uniq);
+        let real_base = root.join("real_base");
+        let alias_base = root.join("alias_base");
+        let real_rootfs = real_base.join("rootfs");
+        let real_xdg_sub = real_base.join("xdg/sub");
+        std::fs::create_dir_all(&real_rootfs).unwrap();
+        std::fs::create_dir_all(&real_xdg_sub).unwrap();
+        std::os::unix::fs::symlink(&real_base, &alias_base).unwrap();
+
+        let alias_rootfs = alias_base.join("rootfs");
+        let alias_xdg = alias_base.join("xdg");
+        let alias_future = alias_base.join("future/dir");
+
+        let real_base_canon = real_base.canonicalize().unwrap();
+        let real_xdg_sub_canon = real_base_canon.join("xdg/sub");
+        let real_xdg_sub_bytes = real_xdg_sub_canon.to_str().unwrap().as_bytes().to_vec();
+        let real_xdg_lock_bytes = real_xdg_sub_canon
+            .join("lock")
+            .to_str()
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+        let real_future_bytes = real_base_canon
+            .join("future/dir")
+            .to_str()
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+
+        let mut ctx = PathCtx::new(alias_rootfs.to_str().unwrap().as_bytes()).unwrap();
+        assert_eq!(
+            ctx.add_bind(alias_xdg.to_str().unwrap().as_bytes(), b"/run/user/1000"),
+            Ok(())
+        );
+        assert_eq!(
+            ctx.add_bind(alias_future.to_str().unwrap().as_bytes(), b"/mnt/future"),
+            Ok(())
+        );
+
+        let pid = unsafe { libc::getpid() };
+        // Reverse translation matches the canonical path returned by /proc/<pid>/{cwd,fd/*}.
+        assert_eq!(
+            ctx.host_to_guest(&real_xdg_sub_bytes),
+            b"/run/user/1000/sub"
+        );
+        assert_eq!(
+            ctx.guest_to_host_ex(pid, libc::AT_FDCWD, b"/run/user/1000/sub", false),
+            Ok((real_xdg_sub_bytes.clone(), false))
+        );
+
+        // Relative lookups through a dirfd opened on the canonical path stay inside the bind.
+        let c_sub = CString::new(real_xdg_sub_bytes.clone()).unwrap();
+        let dirfd = unsafe {
+            libc::open(
+                c_sub.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        assert!(dirfd >= 0);
+        assert_eq!(
+            ctx.guest_to_host_ex(pid, dirfd, b".", false),
+            Ok((real_xdg_sub_bytes, false))
+        );
+        assert_eq!(
+            ctx.guest_to_host_ex(pid, dirfd, b"lock", false),
+            Ok((real_xdg_lock_bytes, false))
+        );
+        unsafe {
+            libc::close(dirfd);
+        }
+
+        // Non-existent leaf bind canonicalizes its deepest existing ancestor.
+        assert_eq!(
+            ctx.guest_to_host_ex(pid, libc::AT_FDCWD, b"/mnt/future", false),
+            Ok((real_future_bytes, false))
         );
 
         let _ = std::fs::remove_dir_all(&root);
