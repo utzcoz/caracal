@@ -41,6 +41,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.window.core.layout.WindowSizeClass
+import dev.caracal.backend.tracebox.DebianMirrorPreset
+import dev.caracal.backend.tracebox.DebianMirrorSelection
 
 internal enum class AdaptiveWidthClass {
     COMPACT,
@@ -148,6 +150,10 @@ internal object CaracalPreferences {
     private const val PREFS_NAME = "caracal_ui_prefs"
     private const val KEY_DYNAMIC_COLOR = "dynamic_color_enabled"
     private const val KEY_UPSCALE_ENABLED = "upscale_enabled"
+    private const val KEY_MIRROR_PRESET = "mirror_preset"
+    private const val KEY_MIRROR_CUSTOM_APT = "mirror_custom_apt"
+    private const val KEY_MIRROR_CUSTOM_SECURITY = "mirror_custom_security"
+    private const val KEY_MIRROR_CUSTOM_ROOTFS = "mirror_custom_rootfs"
 
     fun isDynamicColorEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_DYNAMIC_COLOR, false)
@@ -168,6 +174,27 @@ internal object CaracalPreferences {
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_UPSCALE_ENABLED, enabled)
+            .apply()
+    }
+
+    fun getMirrorSelection(context: Context): DebianMirrorSelection {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return DebianMirrorSelection(
+            preset = DebianMirrorPreset.fromId(prefs.getString(KEY_MIRROR_PRESET, null)),
+            customAptUri = prefs.getString(KEY_MIRROR_CUSTOM_APT, "").orEmpty(),
+            customSecurityUri = prefs.getString(KEY_MIRROR_CUSTOM_SECURITY, "").orEmpty(),
+            customRootfsMirror = prefs.getString(KEY_MIRROR_CUSTOM_ROOTFS, "").orEmpty(),
+        )
+    }
+
+    fun setMirrorSelection(context: Context, selection: DebianMirrorSelection) {
+        context
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_MIRROR_PRESET, selection.preset.id)
+            .putString(KEY_MIRROR_CUSTOM_APT, selection.customAptUri.trim())
+            .putString(KEY_MIRROR_CUSTOM_SECURITY, selection.customSecurityUri.trim())
+            .putString(KEY_MIRROR_CUSTOM_ROOTFS, selection.customRootfsMirror.trim())
             .apply()
     }
 }

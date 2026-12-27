@@ -230,5 +230,6 @@ internal data class SettingsUiState(
     val dynamicColorEnabled: Boolean,
     val upscaleEnabled: Boolean = false,
     val selectedLanguage: AppLanguage = AppLanguage.SYSTEM,
+    val mirrorLabel: String = "",
     val activeOperation: ActiveAppOperation? = null,
 )

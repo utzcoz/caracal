@@ -6,6 +6,7 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -62,6 +63,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.caracal.backend.tracebox.DebianMirrorConfig
+import dev.caracal.backend.tracebox.DebianMirrorSelection
 import dev.caracal.backend.tracebox.HostDnsResolver
 import dev.caracal.backend.tracebox.RootfsProvisioner
 import dev.caracal.backend.tracebox.SubsystemMigrator
@@ -110,11 +113,28 @@ class MainActivity : ComponentActivity() {
     private var dynamicColorEnabled by mutableStateOf(false)
     private var upscaleEnabled by mutableStateOf(false)
     private var selectedLanguage by mutableStateOf(AppLanguage.SYSTEM)
+    private var mirrorSelection by mutableStateOf(DebianMirrorSelection.DEFAULT)
     private var appVersionName by mutableStateOf(DEFAULT_APP_VERSION)
     private var pendingSnackbar by mutableStateOf<Pair<Long, String>?>(null)
     private var snackbarSeq = 0L
     private val storeLogLines = mutableStateListOf<String>()
     private val autostartLogLines = mutableStateListOf<String>()
+
+    private val mirrorSettingsLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            mirrorSelection = CaracalPreferences.getMirrorSelection(applicationContext)
+            val shouldRefresh =
+                result.resultCode == RESULT_OK &&
+                    result.data?.getBooleanExtra(MirrorSettingsActivity.EXTRA_REFRESH_APT, false) == true
+            if (shouldRefresh && activeOperation == null) {
+                runStoreOp(
+                    label = getString(R.string.op_refreshing_apt),
+                    buttonLabel = getString(R.string.op_working),
+                ) { log ->
+                    storeManager.updatePackages(log)
+                }
+            }
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -125,6 +145,7 @@ class MainActivity : ComponentActivity() {
         dynamicColorEnabled = CaracalPreferences.isDynamicColorEnabled(applicationContext)
         upscaleEnabled = CaracalPreferences.isUpscaleEnabled(applicationContext)
         selectedLanguage = AppLanguageManager.currentLanguage(applicationContext)
+        mirrorSelection = CaracalPreferences.getMirrorSelection(applicationContext)
         appVersionName = readAppVersionName(this)
         migrationStep = getString(R.string.migrating_verifying)
         dnsSummary = getString(R.string.status_unknown)
@@ -154,6 +175,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         selectedLanguage = AppLanguageManager.currentLanguage(applicationContext)
+        mirrorSelection = CaracalPreferences.getMirrorSelection(applicationContext)
         if (screenMode == ScreenMode.SHELL) refreshState()
     }
 
@@ -226,6 +248,10 @@ class MainActivity : ComponentActivity() {
                     hostArch = hostArch,
                     state = setupState,
                     onInitialize = ::startSetupInitialization,
+                    selectedMirrorLabel = mirrorPresetLabel(this, mirrorSelection.preset),
+                    onConfigureMirror = {
+                        mirrorSettingsLauncher.launch(MirrorSettingsActivity.createIntent(this))
+                    },
                 )
             ScreenMode.MIGRATING -> MigratingScreen(stepMessage = migrationStep)
             ScreenMode.SHELL ->
@@ -282,6 +308,7 @@ class MainActivity : ComponentActivity() {
                                         dynamicColorEnabled = dynamicColorEnabled,
                                         upscaleEnabled = upscaleEnabled,
                                         selectedLanguage = selectedLanguage,
+                                        mirrorLabel = mirrorPresetLabel(this, mirrorSelection.preset),
                                         activeOperation = activeOperation,
                                     ),
                                 onCheckUpdates = ::checkSystemUpdates,
@@ -302,6 +329,9 @@ class MainActivity : ComponentActivity() {
                                 onSelectLanguage = { language ->
                                     selectedLanguage = language
                                     AppLanguageManager.applyLanguage(this, language)
+                                },
+                                onOpenMirrors = {
+                                    mirrorSettingsLauncher.launch(MirrorSettingsActivity.createIntent(this))
                                 },
                                 onOpenLicenses = { entryId -> openLicenses(this, entryId) },
                                 onResetConfirmed = ::resetEnvironment,
@@ -366,11 +396,13 @@ class MainActivity : ComponentActivity() {
                 statusMessage = getString(R.string.setup_progress_prepare),
                 errorMessage = null,
             )
+        val activeMirror = mirrorSelection
         executor.execute {
             val result =
                 executeSetupPipeline(
                     activity = this,
                     hostArch = hostArch,
+                    mirrorSelection = activeMirror,
                     onProgress = { progress, message ->
                         runOnUiThread {
                             setupState = setupState.copy(progress = progress, statusMessage = message)
@@ -574,12 +606,13 @@ private fun runAutostartFlow(
 private fun executeSetupPipeline(
     activity: ComponentActivity,
     hostArch: HostArchitecture,
+    mirrorSelection: DebianMirrorSelection,
     onProgress: (Float, String) -> Unit,
 ): Result<Unit> = runCatching {
     val tar = File(activity.filesDir, "rootfs.tar.gz")
     val rootfs = File(activity.filesDir, "rootfs")
     if (!tar.isFile) {
-        RootfsProvisioner.downloadPinnedRootfs(tar, hostArch.debianArch) { done, total ->
+        RootfsProvisioner.downloadPinnedRootfs(tar, hostArch.debianArch, mirrorSelection) { done, total ->
             val frac =
                 if (total > 0L) {
                     PROGRESS_START + (done.toFloat() / total.toFloat()) * PROGRESS_DOWNLOAD_SPAN
@@ -600,6 +633,7 @@ private fun executeSetupPipeline(
     RootfsProvisioner.extractTarGz(tar, rootfs)
     onProgress(PROGRESS_OVERLAY, activity.getString(R.string.setup_progress_overlay))
     RootfsProvisioner.applyGuestOverlay(activity.applicationContext, rootfs)
+    DebianMirrorConfig.applyAptSources(rootfs, mirrorSelection)
     onProgress(PROGRESS_MIGRATE, activity.getString(R.string.setup_progress_migrate))
     val pkgInfo = runCatching { activity.packageManager.getPackageInfo(activity.packageName, 0) }.getOrNull()
     SubsystemMigrator.migrateIfNeeded(

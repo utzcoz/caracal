@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Mouse
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Security
@@ -107,6 +108,7 @@ internal fun SettingsScreen(
     modifier: Modifier = Modifier,
     onToggleUpscale: (Boolean) -> Unit = {},
     onSelectLanguage: (AppLanguage) -> Unit = {},
+    onOpenMirrors: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val phantom = rememberPhantomProcessStatus()
@@ -216,7 +218,11 @@ internal fun SettingsScreen(
                         when (selectedSection) {
                             SettingsSection.GENERAL -> {
                                 SoftwareUpdatesCard(state, onCheckUpdates, onUpgradePackages)
-                                LinuxEnvironmentCard(state) { showResetDialog = true }
+                                LinuxEnvironmentCard(
+                                    state = state,
+                                    onOpenMirrors = onOpenMirrors,
+                                    onRequestReset = { showResetDialog = true },
+                                )
                             }
                             SettingsSection.INPUT_SECURITY -> {
                                 InputAndSecurityCard(state.dnsSummary, state.landlockAbi)
@@ -265,7 +271,11 @@ internal fun SettingsScreen(
                         SoftwareUpdatesCard(state, onCheckUpdates, onUpgradePackages)
                     }
                     item(key = "env") {
-                        LinuxEnvironmentCard(state) { showResetDialog = true }
+                        LinuxEnvironmentCard(
+                            state = state,
+                            onOpenMirrors = onOpenMirrors,
+                            onRequestReset = { showResetDialog = true },
+                        )
                     }
                     item(key = "appearance") {
                         AppearanceCard(
@@ -483,6 +493,7 @@ private fun SoftwareUpdatesCard(
 @Composable
 private fun LinuxEnvironmentCard(
     state: SettingsUiState,
+    onOpenMirrors: () -> Unit,
     onRequestReset: () -> Unit,
 ) {
     Surface(
@@ -532,6 +543,13 @@ private fun LinuxEnvironmentCard(
             KeyValueRow(
                 label = stringResource(R.string.settings_env_schema),
                 value = stringResource(R.string.settings_env_schema_val, state.schemaVersion),
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            ActionLinkRow(
+                title = stringResource(R.string.settings_mirrors_title),
+                subtitle = state.mirrorLabel.ifBlank { stringResource(R.string.mirror_preset_official) },
+                icon = Icons.Rounded.Public,
+                onClick = onOpenMirrors,
             )
 
             OutlinedButton(

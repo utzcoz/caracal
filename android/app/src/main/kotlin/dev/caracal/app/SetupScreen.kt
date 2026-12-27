@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.rounded.ViewQuilt
 import androidx.compose.material.icons.rounded.DeveloperMode
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Warning
@@ -58,6 +59,8 @@ internal fun SetupScreen(
     state: SetupUiState,
     onInitialize: () -> Unit,
     modifier: Modifier = Modifier,
+    selectedMirrorLabel: String = "",
+    onConfigureMirror: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val adaptiveState = rememberCaracalAdaptiveState()
@@ -107,6 +110,11 @@ internal fun SetupScreen(
                         SystemRequirementsCard(
                             archBadge = formatArchBadge(hostArch),
                             sizeText = sizeText,
+                            mirrorLabel =
+                                selectedMirrorLabel.ifBlank {
+                                    stringResource(R.string.mirror_preset_official)
+                                },
+                            onConfigureMirror = onConfigureMirror,
                         )
                         if (phantomStatus.monitoringEnabled) {
                             BackgroundProcessCard(
@@ -134,6 +142,11 @@ internal fun SetupScreen(
                     SystemRequirementsCard(
                         archBadge = formatArchBadge(hostArch),
                         sizeText = sizeText,
+                        mirrorLabel =
+                            selectedMirrorLabel.ifBlank {
+                                stringResource(R.string.mirror_preset_official)
+                            },
+                        onConfigureMirror = onConfigureMirror,
                     )
                     if (phantomStatus.monitoringEnabled) {
                         BackgroundProcessCard(
@@ -321,6 +334,8 @@ internal fun MigratingScreen(
 private fun SystemRequirementsCard(
     archBadge: String,
     sizeText: String,
+    mirrorLabel: String,
+    onConfigureMirror: () -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -365,6 +380,36 @@ private fun SystemRequirementsCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Public,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = stringResource(R.string.setup_mirror_active, mirrorLabel),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                FilledTonalButton(
+                    onClick = onConfigureMirror,
+                    shape = CircleShape,
+                ) {
+                    Text(
+                        text = stringResource(R.string.setup_mirror_change),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 }
