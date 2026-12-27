@@ -145,18 +145,29 @@ unsafe fn pread_full(fd: i64, buf: *mut u8, len: usize, off: u64) -> bool {
     true
 }
 
+unsafe fn pread_some(fd: i64, buf: *mut u8, max_len: usize, off: u64) -> usize {
+    let n = syscall4(SYS_PREAD64, fd, buf as i64, max_len as i64, off as i64);
+    if n > 0 {
+        n as usize
+    } else {
+        0
+    }
+}
+
 unsafe fn load_elf_image(path: *const u8, page_size: u64) -> Result<LoadedElf, i32> {
     let fd = open_ro(path);
     if fd < 0 {
         return Err(-1);
     }
 
-    let mut eh = MaybeUninit::<Elf64Ehdr>::uninit();
-    if !pread_full(fd, eh.as_mut_ptr().cast::<u8>(), size_of::<Elf64Ehdr>(), 0) {
+    let mut head = MaybeUninit::<[u8; 2048]>::uninit();
+    let head_ptr = head.as_mut_ptr().cast::<u8>();
+    let head_len = pread_some(fd, head_ptr, 2048, 0);
+    if head_len < size_of::<Elf64Ehdr>() {
         close_fd(fd);
         return Err(-2);
     }
-    let eh = eh.assume_init();
+    let eh = ptr::read_unaligned(head_ptr.cast::<Elf64Ehdr>());
 
     if eh.e_ident[0] != 0x7f
         || eh.e_ident[1] != b'E'
@@ -179,7 +190,16 @@ unsafe fn load_elf_image(path: *const u8, page_size: u64) -> Result<LoadedElf, i
     let mut ph = MaybeUninit::<[Elf64Phdr; MAX_PHDRS]>::uninit();
     let ph_ptr = ph.as_mut_ptr().cast::<Elf64Phdr>();
     let ph_bytes = eh.e_phnum as usize * size_of::<Elf64Phdr>();
-    if !pread_full(fd, ph_ptr.cast::<u8>(), ph_bytes, eh.e_phoff) {
+    let ph_end = eh.e_phoff.saturating_add(ph_bytes as u64);
+    if eh.e_phoff <= head_len as u64 && ph_end <= head_len as u64 {
+        let mut b = 0usize;
+        let dst = ph_ptr.cast::<u8>();
+        let src = head_ptr.add(eh.e_phoff as usize);
+        while b < ph_bytes {
+            ptr::write_volatile(dst.add(b), ptr::read_volatile(src.add(b)));
+            b += 1;
+        }
+    } else if !pread_full(fd, ph_ptr.cast::<u8>(), ph_bytes, eh.e_phoff) {
         close_fd(fd);
         return Err(-5);
     }
@@ -306,7 +326,9 @@ unsafe fn load_elf_image(path: *const u8, page_size: u64) -> Result<LoadedElf, i
         if (p.p_flags & PF_X) != 0 {
             prot |= PROT_EXEC;
         }
-        if syscall3(SYS_MPROTECT, seg_start as i64, seg_len as i64, prot) != 0 {
+        if prot != (PROT_READ | PROT_WRITE)
+            && syscall3(SYS_MPROTECT, seg_start as i64, seg_len as i64, prot) != 0
+        {
             close_fd(fd);
             return Err(-10);
         }
@@ -413,26 +435,32 @@ pub unsafe extern "C" fn caracal_loader_main(orig_sp: *mut u64) -> ! {
     auxv_set(aux_ptr, &mut auxc, AT_ENTRY, exec_elf.entry);
     auxv_set(aux_ptr, &mut auxc, AT_EXECFN, *target_argv as u64);
 
-    // Build the new initial stack frame in a temporary anonymous mapping so
-    // copying into place never clobbers pointers still being read from orig_sp.
+    // Build the new initial stack frame in a stack buffer (falling back to a
+    // temporary anonymous mapping for very large argv/envp) so copying into
+    // place never clobbers pointers still being read from orig_sp.
     let nwords = 1 + target_argc + 1 + envc + 1 + (auxc + 1) * 2;
     let frame_bytes = (nwords * size_of::<u64>()) as u64;
     let map_sz = align_up(frame_bytes, page_size);
+    const STACK_FRAME_WORDS: usize = 2048;
+    let mut stack_buf = MaybeUninit::<[u64; STACK_FRAME_WORDS]>::uninit();
+    let (tmp, tmp_mmap): (*mut u64, Option<i64>) = if nwords <= STACK_FRAME_WORDS {
+        (stack_buf.as_mut_ptr().cast::<u64>(), None)
+    } else {
+        let mem = syscall6(
+            SYS_MMAP,
+            0,
+            map_sz as i64,
+            PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANONYMOUS,
+            -1,
+            0,
+        );
+        if is_err(mem) {
+            die(b"caracal_loader: failed to allocate temp frame\n", 126);
+        }
+        (mem as *mut u64, Some(mem))
+    };
 
-    let tmp_mem = syscall6(
-        SYS_MMAP,
-        0,
-        map_sz as i64,
-        PROT_READ | PROT_WRITE,
-        MAP_PRIVATE | MAP_ANONYMOUS,
-        -1,
-        0,
-    );
-    if is_err(tmp_mem) {
-        die(b"caracal_loader: failed to allocate temp frame\n", 126);
-    }
-
-    let tmp = tmp_mem as *mut u64;
     let mut k = 0usize;
     *tmp.add(k) = target_argc as u64;
     k += 1;
@@ -470,7 +498,9 @@ pub unsafe extern "C" fn caracal_loader_main(orig_sp: *mut u64) -> ! {
         for i in 0..nwords {
             ptr::write_volatile(p.add(i), ptr::read(tmp.add(i)));
         }
-        let _ = syscall2(SYS_MUNMAP, tmp_mem, map_sz as i64);
+        if let Some(mem) = tmp_mmap {
+            let _ = syscall2(SYS_MUNMAP, mem, map_sz as i64);
+        }
         p
     } else {
         let st_mem = syscall6(
@@ -492,7 +522,9 @@ pub unsafe extern "C" fn caracal_loader_main(orig_sp: *mut u64) -> ! {
         for i in 0..nwords {
             ptr::write_volatile(p.add(i), ptr::read(tmp.add(i)));
         }
-        let _ = syscall2(SYS_MUNMAP, tmp_mem, map_sz as i64);
+        if let Some(mem) = tmp_mmap {
+            let _ = syscall2(SYS_MUNMAP, mem, map_sz as i64);
+        }
         p
     };
 
@@ -551,9 +583,22 @@ pub unsafe extern "C" fn memcpy(
     src: *const core::ffi::c_void,
     n: usize,
 ) -> *mut core::ffi::c_void {
+    const W: usize = size_of::<usize>();
     let dst_u8 = dst as *mut u8;
     let src_u8 = src as *const u8;
     let mut i = 0usize;
+    if n >= W * 2 && ((dst_u8 as usize) & (W - 1)) == ((src_u8 as usize) & (W - 1)) {
+        let head = (W - ((dst_u8 as usize) & (W - 1))) & (W - 1);
+        while i < head {
+            ptr::write_volatile(dst_u8.add(i), ptr::read_volatile(src_u8.add(i)));
+            i += 1;
+        }
+        while i + W <= n {
+            let v = ptr::read_volatile(src_u8.add(i).cast::<usize>());
+            ptr::write_volatile(dst_u8.add(i).cast::<usize>(), v);
+            i += W;
+        }
+    }
     while i < n {
         ptr::write_volatile(dst_u8.add(i), ptr::read_volatile(src_u8.add(i)));
         i += 1;
@@ -572,16 +617,27 @@ pub unsafe extern "C" fn memmove(
     src: *const core::ffi::c_void,
     n: usize,
 ) -> *mut core::ffi::c_void {
+    const W: usize = size_of::<usize>();
     let dst_u8 = dst as *mut u8;
     let src_u8 = src as *const u8;
     if (dst_u8 as usize) < (src_u8 as usize) {
-        let mut i = 0usize;
-        while i < n {
-            ptr::write_volatile(dst_u8.add(i), ptr::read_volatile(src_u8.add(i)));
-            i += 1;
-        }
+        return memcpy(dst, src, n);
     } else if (dst_u8 as usize) > (src_u8 as usize) {
         let mut i = n;
+        if i >= W * 2 && ((dst_u8 as usize) & (W - 1)) == ((src_u8 as usize) & (W - 1)) {
+            let tail = (dst_u8.add(i) as usize) & (W - 1);
+            let mut t = 0usize;
+            while t < tail {
+                i -= 1;
+                ptr::write_volatile(dst_u8.add(i), ptr::read_volatile(src_u8.add(i)));
+                t += 1;
+            }
+            while i >= W {
+                i -= W;
+                let v = ptr::read_volatile(src_u8.add(i).cast::<usize>());
+                ptr::write_volatile(dst_u8.add(i).cast::<usize>(), v);
+            }
+        }
         while i > 0 {
             i -= 1;
             ptr::write_volatile(dst_u8.add(i), ptr::read_volatile(src_u8.add(i)));
@@ -601,9 +657,22 @@ pub unsafe extern "C" fn memset(
     val: i32,
     n: usize,
 ) -> *mut core::ffi::c_void {
+    const W: usize = size_of::<usize>();
     let dst_u8 = dst as *mut u8;
     let byte = val as u8;
     let mut i = 0usize;
+    if n >= W * 2 {
+        let head = (W - ((dst_u8 as usize) & (W - 1))) & (W - 1);
+        while i < head {
+            ptr::write_volatile(dst_u8.add(i), byte);
+            i += 1;
+        }
+        let word = usize::from_ne_bytes([byte; W]);
+        while i + W <= n {
+            ptr::write_volatile(dst_u8.add(i).cast::<usize>(), word);
+            i += W;
+        }
+    }
     while i < n {
         ptr::write_volatile(dst_u8.add(i), byte);
         i += 1;
@@ -622,9 +691,29 @@ pub unsafe extern "C" fn memcmp(
     b: *const core::ffi::c_void,
     n: usize,
 ) -> i32 {
+    const W: usize = size_of::<usize>();
     let a_u8 = a as *const u8;
     let b_u8 = b as *const u8;
     let mut i = 0usize;
+    if n >= W * 2 && ((a_u8 as usize) & (W - 1)) == ((b_u8 as usize) & (W - 1)) {
+        let head = (W - ((a_u8 as usize) & (W - 1))) & (W - 1);
+        while i < head {
+            let va = ptr::read_volatile(a_u8.add(i));
+            let vb = ptr::read_volatile(b_u8.add(i));
+            if va != vb {
+                return (va as i32) - (vb as i32);
+            }
+            i += 1;
+        }
+        while i + W <= n {
+            let wa = ptr::read_volatile(a_u8.add(i).cast::<usize>());
+            let wb = ptr::read_volatile(b_u8.add(i).cast::<usize>());
+            if wa != wb {
+                break;
+            }
+            i += W;
+        }
+    }
     while i < n {
         let va = ptr::read_volatile(a_u8.add(i));
         let vb = ptr::read_volatile(b_u8.add(i));
