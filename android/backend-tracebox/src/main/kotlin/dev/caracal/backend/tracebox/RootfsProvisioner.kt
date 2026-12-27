@@ -7,6 +7,7 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -30,8 +31,6 @@ data class RootfsArtifact(
  */
 object RootfsProvisioner {
     private const val IO_BUF_BYTES = 64 * 1024
-    private const val CONNECT_TIMEOUT_MS = 20_000
-    private const val READ_TIMEOUT_MS = 60_000
     private const val MODE_PERM_MASK = 0b111_111_111
     private const val MODE_OWNER_RW = 0b110_000_000
 
@@ -78,20 +77,52 @@ object RootfsProvisioner {
     fun downloadPinnedRootfs(
         destFile: File,
         arch: String = hostDebianArch(),
+        mirrorSelection: DebianMirrorSelection = DebianMirrorSelection.DEFAULT,
         onProgress: (Long, Long) -> Unit = { _, _ -> },
     ): RootfsArtifact {
         val artifact = PINNED_DEBIAN13[arch] ?: error("Unsupported Debian architecture: $arch")
+        val urls = DebianMirrorConfig.resolveRootfsUrls(artifact, mirrorSelection)
+        downloadVerifiedFromUrls(
+            urls = urls,
+            expectedSha256 = artifact.sha256,
+            expectedSizeBytes = artifact.sizeBytes,
+            destFile = destFile,
+            onProgress = onProgress,
+        )
+        return artifact
+    }
+
+    internal fun downloadVerifiedFromUrls(
+        urls: List<String>,
+        expectedSha256: String,
+        expectedSizeBytes: Long,
+        destFile: File,
+        onProgress: (Long, Long) -> Unit = { _, _ -> },
+    ): String {
+        require(urls.isNotEmpty()) { "At least one download URL is required" }
         destFile.parentFile?.mkdirs()
         val tmp = File(destFile.parentFile, "${destFile.name}.part")
-        streamUrlToFile(artifact, tmp, onProgress)
-        val actual = sha256Hex(tmp)
-        if (actual != artifact.sha256) {
-            tmp.delete()
-            error("SHA-256 mismatch for Debian 13 ($arch): expected ${artifact.sha256}, got $actual")
+        val failures = ArrayList<String>()
+        for (url in urls) {
+            try {
+                RootfsDownloader.streamUrlToFile(url, expectedSizeBytes, tmp, onProgress)
+                val actual = sha256Hex(tmp)
+                if (actual != expectedSha256) {
+                    tmp.delete()
+                    failures.add("$url (SHA-256 mismatch: expected $expectedSha256, got $actual)")
+                    continue
+                }
+                if (destFile.exists()) destFile.delete()
+                check(tmp.renameTo(destFile)) {
+                    "Failed to move ${tmp.absolutePath} to ${destFile.absolutePath}"
+                }
+                return url
+            } catch (e: IOException) {
+                tmp.delete()
+                failures.add("$url (${e.message ?: "I/O error"})")
+            }
         }
-        if (destFile.exists()) destFile.delete()
-        check(tmp.renameTo(destFile)) { "Failed to move ${tmp.absolutePath} to ${destFile.absolutePath}" }
-        return artifact
+        error("Failed to download verified Debian 13 rootfs from all mirrors: ${failures.joinToString("; ")}")
     }
 
     data class ExtractStats(
@@ -160,42 +191,6 @@ object RootfsProvisioner {
     fun applyGuestOverlay(context: Context, rootfsDir: File) {
         GuestOverlayInstaller.apply(context, rootfsDir)
         SubsystemMigrator.ensureStandardUserAndMigrateRoot(rootfsDir)
-    }
-
-    private fun streamUrlToFile(
-        artifact: RootfsArtifact,
-        dest: File,
-        onProgress: (Long, Long) -> Unit,
-    ) {
-        val conn = URL(artifact.url).openConnection() as HttpURLConnection
-        conn.connectTimeout = CONNECT_TIMEOUT_MS
-        conn.readTimeout = READ_TIMEOUT_MS
-        try {
-            copyStreamWithProgress(conn.inputStream, dest, artifact.sizeBytes, onProgress)
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    private fun copyStreamWithProgress(
-        source: InputStream,
-        dest: File,
-        totalBytes: Long,
-        onProgress: (Long, Long) -> Unit,
-    ) {
-        source.use { input ->
-            FileOutputStream(dest).use { output ->
-                val buf = ByteArray(IO_BUF_BYTES)
-                var total = 0L
-                while (true) {
-                    val n = input.read(buf)
-                    if (n <= 0) break
-                    output.write(buf, 0, n)
-                    total += n
-                    onProgress(total, totalBytes)
-                }
-            }
-        }
     }
 
     private fun processTarEntry(
@@ -298,6 +293,57 @@ object RootfsProvisioner {
             }
             else -> false
         }
+}
+
+private object RootfsDownloader {
+    private const val IO_BUF_BYTES = 64 * 1024
+    private const val CONNECT_TIMEOUT_MS = 20_000
+    private const val READ_TIMEOUT_MS = 60_000
+    private const val HTTP_OK_START = 200
+    private const val HTTP_OK_END = 299
+
+    fun streamUrlToFile(
+        url: String,
+        totalBytes: Long,
+        dest: File,
+        onProgress: (Long, Long) -> Unit,
+    ) {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.connectTimeout = CONNECT_TIMEOUT_MS
+        conn.readTimeout = READ_TIMEOUT_MS
+        conn.instanceFollowRedirects = true
+        try {
+            val code = conn.responseCode
+            if (code !in HTTP_OK_START..HTTP_OK_END) {
+                throw IOException("HTTP $code")
+            }
+            val expectedLen = conn.contentLengthLong.takeIf { it > 0L } ?: totalBytes
+            copyStreamWithProgress(conn.inputStream, dest, expectedLen, onProgress)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun copyStreamWithProgress(
+        source: InputStream,
+        dest: File,
+        totalBytes: Long,
+        onProgress: (Long, Long) -> Unit,
+    ) {
+        source.use { input ->
+            FileOutputStream(dest).use { output ->
+                val buf = ByteArray(IO_BUF_BYTES)
+                var total = 0L
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    output.write(buf, 0, n)
+                    total += n
+                    onProgress(total, totalBytes)
+                }
+            }
+        }
+    }
 }
 
 private object GuestOverlayInstaller {

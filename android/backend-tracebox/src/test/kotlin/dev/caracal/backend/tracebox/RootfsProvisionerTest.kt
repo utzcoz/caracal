@@ -1,8 +1,11 @@
 package dev.caracal.backend.tracebox
 
+import com.sun.net.httpserver.HttpServer
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.net.InetSocketAddress
 import java.nio.file.Files
+import java.security.MessageDigest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -100,6 +103,45 @@ class RootfsProvisionerTest {
             assertEquals(1, trailer[0].toInt())
             assertEquals(4, trailer[3].toInt())
         } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun downloadVerifiedFromUrlsFallsBackOnHttpErrorAndShaMismatch() {
+        val goodPayload = "caracal-rootfs-ok".toByteArray(Charsets.UTF_8)
+        val badPayload = "caracal-corrupted".toByteArray(Charsets.UTF_8)
+        val expectedSha =
+            MessageDigest.getInstance("SHA-256").digest(goodPayload).joinToString("") { "%02x".format(it) }
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/err") { ex ->
+            ex.sendResponseHeaders(503, -1)
+            ex.close()
+        }
+        server.createContext("/bad") { ex ->
+            ex.sendResponseHeaders(200, badPayload.size.toLong())
+            ex.responseBody.use { it.write(badPayload) }
+        }
+        server.createContext("/good") { ex ->
+            ex.sendResponseHeaders(200, goodPayload.size.toLong())
+            ex.responseBody.use { it.write(goodPayload) }
+        }
+        server.start()
+        val tempDir = Files.createTempDirectory("caracal-dl-").toFile()
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val dest = File(tempDir, "rootfs.tar.gz")
+            val winner =
+                RootfsProvisioner.downloadVerifiedFromUrls(
+                    urls = listOf("$base/err", "$base/bad", "$base/good"),
+                    expectedSha256 = expectedSha,
+                    expectedSizeBytes = goodPayload.size.toLong(),
+                    destFile = dest,
+                )
+            assertEquals("$base/good", winner)
+            assertEquals("caracal-rootfs-ok", dest.readText(Charsets.UTF_8))
+        } finally {
+            server.stop(0)
             tempDir.deleteRecursively()
         }
     }
