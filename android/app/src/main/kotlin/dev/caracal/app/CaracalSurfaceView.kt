@@ -24,6 +24,8 @@ internal class CaracalSurfaceView(
 
     var inputListener: InputListener? = null
     internal var imeCommitHandler: ((String) -> Unit)? = null
+    internal var imePreeditHandler: ((String, Int, Int) -> Unit)? = null
+    internal var imeDeleteSurroundingHandler: ((Int, Int) -> Unit)? = null
     internal var backspaceHandler: (() -> Unit)? = null
 
     init {
@@ -74,16 +76,21 @@ internal class CaracalSurfaceView(
 
             override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
                 composingText = text?.toString().orEmpty()
+                val bytePos = utf8CursorByteOffset(composingText, newCursorPosition)
+                sendImePreeditSafely(imePreeditHandler, composingText, bytePos, bytePos)
                 return super.setComposingText(text, newCursorPosition)
             }
 
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                val hadComposing = composingText.isNotEmpty()
                 composingText = ""
                 editable?.clear()
                 super.finishComposingText()
                 val value = text?.toString()
                 if (!value.isNullOrEmpty()) {
-                    sendImeCommitSafely(value)
+                    sendImeCommitSafely(imeCommitHandler, value)
+                } else if (hadComposing) {
+                    sendImePreeditSafely(imePreeditHandler, "", 0, 0)
                 }
                 return true
             }
@@ -94,7 +101,9 @@ internal class CaracalSurfaceView(
                 editable?.clear()
                 val result = super.finishComposingText()
                 if (pending.isNotEmpty()) {
-                    sendImeCommitSafely(pending)
+                    sendImeCommitSafely(imeCommitHandler, pending)
+                } else {
+                    sendImePreeditSafely(imePreeditHandler, "", 0, 0)
                 }
                 return result
             }
@@ -104,14 +113,17 @@ internal class CaracalSurfaceView(
                     composingText.isNotEmpty() -> {
                         val result = super.deleteSurroundingText(beforeLength, afterLength)
                         composingText = editable?.toString().orEmpty()
+                        val endBytes = composingText.toByteArray(Charsets.UTF_8).size
+                        sendImePreeditSafely(imePreeditHandler, composingText, endBytes, endBytes)
                         result
                     }
-                    beforeLength > 0 -> {
-                        repeat(beforeLength) {
-                            sendBackspaceSafely()
-                        }
-                        true
-                    }
+                    beforeLength > 0 || afterLength > 0 ->
+                        handleDeleteOutsideComposing(
+                            imeDeleteSurroundingHandler,
+                            backspaceHandler,
+                            beforeLength,
+                            afterLength,
+                        )
                     else -> super.deleteSurroundingText(beforeLength, afterLength)
                 }
 
@@ -122,37 +134,85 @@ internal class CaracalSurfaceView(
         }
     }
 
-    private fun sendBackspaceSafely() {
-        val overrideHandler = backspaceHandler
-        if (overrideHandler != null) {
-            overrideHandler()
-            return
-        }
-        val evdev = InputEventMapper.androidKeyToEvdev(KeyEvent.KEYCODE_DEL)
-        try {
-            CaracalHostNative.nativeSendInput(CaracalWindowActivity.INPUT_KEY, evdev, 1, 0, 0, 0, 0)
-            CaracalHostNative.nativeSendInput(CaracalWindowActivity.INPUT_KEY, evdev, 0, 0, 0, 0, 0)
-        } catch (e: UnsatisfiedLinkError) {
-            Log.w(TAG, "nativeSendInput unavailable: ${e.message}")
-        }
-    }
-
-    private fun sendImeCommitSafely(text: String) {
-        val overrideHandler = imeCommitHandler
-        if (overrideHandler != null) {
-            overrideHandler(text)
-            return
-        }
-        try {
-            CaracalHostNative.nativeSendImeCommit(text)
-        } catch (e: UnsatisfiedLinkError) {
-            Log.w(TAG, "nativeSendImeCommit unavailable: ${e.message}")
-        } catch (e: IllegalStateException) {
-            Log.w(TAG, "nativeSendImeCommit failed: ${e.message}")
-        }
-    }
-
     companion object {
-        private const val TAG = "Caracal"
+        internal const val TAG = "Caracal"
+
+        internal fun utf8CursorByteOffset(text: String, newCursorPosition: Int): Int {
+            val charIndex = if (newCursorPosition > 0) text.length else 0
+            return text.substring(0, charIndex).toByteArray(Charsets.UTF_8).size
+        }
+    }
+}
+
+private fun handleDeleteOutsideComposing(
+    overrideDelete: ((Int, Int) -> Unit)?,
+    overrideBackspace: (() -> Unit)?,
+    beforeLength: Int,
+    afterLength: Int,
+): Boolean {
+    val before = beforeLength.coerceAtLeast(0)
+    val after = afterLength.coerceAtLeast(0)
+    when {
+        overrideDelete != null -> overrideDelete(before, after)
+        after == 0 && before > 0 -> repeat(before) { sendBackspaceSafely(overrideBackspace) }
+        else -> sendImeDeleteSurroundingSafely(before, after)
+    }
+    return true
+}
+
+private fun sendImePreeditSafely(
+    overrideHandler: ((String, Int, Int) -> Unit)?,
+    text: String,
+    cursorBegin: Int,
+    cursorEnd: Int,
+) {
+    if (overrideHandler != null) {
+        overrideHandler(text, cursorBegin, cursorEnd)
+        return
+    }
+    try {
+        CaracalHostNative.nativeSendImePreedit(text, cursorBegin, cursorEnd)
+    } catch (e: LinkageError) {
+        Log.w(CaracalSurfaceView.TAG, "nativeSendImePreedit unavailable: ${e.message}")
+    } catch (e: IllegalStateException) {
+        Log.w(CaracalSurfaceView.TAG, "nativeSendImePreedit failed: ${e.message}")
+    }
+}
+
+private fun sendImeDeleteSurroundingSafely(beforeBytes: Int, afterBytes: Int) {
+    try {
+        CaracalHostNative.nativeSendImeDeleteSurrounding(beforeBytes, afterBytes)
+    } catch (e: LinkageError) {
+        Log.w(CaracalSurfaceView.TAG, "nativeSendImeDeleteSurrounding unavailable: ${e.message}")
+    } catch (e: IllegalStateException) {
+        Log.w(CaracalSurfaceView.TAG, "nativeSendImeDeleteSurrounding failed: ${e.message}")
+    }
+}
+
+private fun sendBackspaceSafely(overrideHandler: (() -> Unit)?) {
+    if (overrideHandler != null) {
+        overrideHandler()
+        return
+    }
+    val evdev = InputEventMapper.androidKeyToEvdev(KeyEvent.KEYCODE_DEL)
+    try {
+        CaracalHostNative.nativeSendInput(CaracalWindowActivity.INPUT_KEY, evdev, 1, 0, 0, 0, 0)
+        CaracalHostNative.nativeSendInput(CaracalWindowActivity.INPUT_KEY, evdev, 0, 0, 0, 0, 0)
+    } catch (e: LinkageError) {
+        Log.w(CaracalSurfaceView.TAG, "nativeSendInput unavailable: ${e.message}")
+    }
+}
+
+private fun sendImeCommitSafely(overrideHandler: ((String) -> Unit)?, text: String) {
+    if (overrideHandler != null) {
+        overrideHandler(text)
+        return
+    }
+    try {
+        CaracalHostNative.nativeSendImeCommit(text)
+    } catch (e: LinkageError) {
+        Log.w(CaracalSurfaceView.TAG, "nativeSendImeCommit unavailable: ${e.message}")
+    } catch (e: IllegalStateException) {
+        Log.w(CaracalSurfaceView.TAG, "nativeSendImeCommit failed: ${e.message}")
     }
 }

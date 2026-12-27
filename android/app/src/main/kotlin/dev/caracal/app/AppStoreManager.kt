@@ -236,9 +236,11 @@ private object CompositorLifecycle {
     val lock = Any()
     @Volatile var process: Process? = null
     @Volatile var gpuBridge: CaracalGpuBridge? = null
+    @Volatile var slotManager: SlotManager? = null
 
     fun stop(sessionDir: File, xdgDir: File) {
         synchronized(lock) {
+            slotManager?.unbindAll()
             gpuBridge?.unbind()
             gpuBridge = null
             process?.destroyForcibly()
@@ -274,7 +276,13 @@ private object CompositorLifecycle {
     }
 
     private val ORPHAN_CMDLINE_MARKERS =
-        listOf("caracal-compositor", "caracal-audio-fwd", "caracal.pa", "unix:path=/run/user/1000/bus")
+        listOf(
+            "caracal-compositor",
+            "caracal-audio-fwd",
+            "caracal-xdg-portal",
+            "caracal.pa",
+            "unix:path=/run/user/1000/bus",
+        )
 
     private fun readCmdline(procEntry: File): String =
         try {
@@ -311,6 +319,76 @@ private object CompositorLifecycle {
         } catch (_: ErrnoException) {
             false
         }
+}
+
+private const val GUEST_PULSE_SERVER_VALUE = "unix:/run/user/1000/pulse/native"
+
+private fun launchSpecInSlotOrFallback(
+    env: StoreEnvironment,
+    spec: ShellLaunchSpec,
+    app: CatalogManager.CatalogApp,
+    onOutput: (String) -> Unit,
+) {
+    val manager =
+        synchronized(CompositorLifecycle.lock) {
+            CompositorLifecycle.slotManager
+                ?: SlotManager(env.appContext.applicationContext).also {
+                    CompositorLifecycle.slotManager = it
+                }
+        }
+    val slotId = manager.allocateSlot()
+    val pb = StoreProcessBuilder.build(env, spec)
+    val launchedInSlot =
+        manager.launchInSlot(
+            slotId = slotId,
+            argv = pb.command(),
+            env = pb.environment(),
+            workDir = pb.directory() ?: env.appContext.filesDir,
+            logPrefix = "app_${app.id}",
+        )
+    if (launchedInSlot) {
+        onOutput("Launched ${app.name} in :slot_$slotId (pid=${manager.getSlotPid(slotId)})")
+    } else {
+        StoreRuntime.startDetachedShell(env, spec, onOutput, "app_${app.id}")
+    }
+}
+
+private fun buildDesktopBaseEnv(quirkProfile: String): Map<String, String> =
+    mapOf(
+        "XDG_RUNTIME_DIR" to AppStoreManager.GUEST_XDG_DIR,
+        "WAYLAND_DISPLAY" to "wayland-0",
+        "CARACAL_CAPS_DIR" to AppStoreManager.GUEST_CAPS_DIR,
+        "GDK_BACKEND" to "wayland",
+        "QT_QPA_PLATFORM" to "wayland",
+        "QT_QPA_PLATFORMTHEME" to "kde",
+        "QT_STYLE_OVERRIDE" to "breeze",
+        "XDG_CURRENT_DESKTOP" to "KDE",
+        "XDG_SESSION_DESKTOP" to "KDE",
+        "XDG_SESSION_TYPE" to "wayland",
+        "KDE_SESSION_VERSION" to "6",
+        "SDL_VIDEODRIVER" to "wayland",
+        "SAL_USE_VCLPLUGIN" to "qt6",
+        "XDG_CONFIG_HOME" to "${SubsystemMigrator.DEFAULT_HOME}/.config",
+        "XDG_CACHE_HOME" to "${SubsystemMigrator.DEFAULT_HOME}/.cache",
+        "XDG_DATA_HOME" to "${SubsystemMigrator.DEFAULT_HOME}/.local/share",
+        "PULSE_SERVER" to GUEST_PULSE_SERVER_VALUE,
+        "CARACAL_QUIRK_PROFILE" to quirkProfile,
+    )
+
+private fun writeGuestThemeFile(context: Context, xdgDir: File) {
+    val value = if (isDarkThemeActive(context)) "dark\n" else "light\n"
+    runCatching {
+        xdgDir.mkdirs()
+        val target = File(xdgDir, "caracal-theme")
+        val tmp = File(xdgDir, "caracal-theme.tmp")
+        tmp.writeText(value, Charsets.UTF_8)
+        tmp.setReadable(true, false)
+        if (!tmp.renameTo(target)) {
+            target.writeText(value, Charsets.UTF_8)
+            target.setReadable(true, false)
+            tmp.delete()
+        }
+    }
 }
 
 private object StoreRuntime {
@@ -388,10 +466,23 @@ private object StoreRuntime {
         val xwaylandPresent = File(env.rootfsDir, "usr/bin/Xwayland").isFile
         val audioBridgeAvailable = isAudioBridgeAvailable(env.rootfsDir)
         val sharedDbusAvailable = File(env.rootfsDir, "usr/bin/dbus-daemon").isFile
+        val portalDaemonAvailable =
+            sharedDbusAvailable && File(env.rootfsDir, "usr/local/bin/caracal-xdg-portal").isFile
+        val capsDir = File(env.appContext.filesDir, "run/caps").apply { mkdirs() }
+        writeGuestThemeFile(env.appContext, xdgDir)
+        val portalSock = File(capsDir, "portal.sock")
+        val binds = buildList {
+            add(sessionDir.absolutePath to AppStoreManager.GUEST_SESSION_DIR)
+            add(xdgDir.absolutePath to AppStoreManager.GUEST_XDG_DIR)
+            if (portalSock.exists()) {
+                add(portalSock.absolutePath to "${AppStoreManager.GUEST_CAPS_DIR}/portal.sock")
+            }
+        }
         val pidPath = "${AppStoreManager.GUEST_SESSION_DIR}/${CompositorLifecycle.PID_FILE}"
         val compositorEnv = buildMap {
             put("CARACAL_HOST_DIR", AppStoreManager.GUEST_SESSION_DIR)
             put("XDG_RUNTIME_DIR", AppStoreManager.GUEST_XDG_DIR)
+            put("CARACAL_CAPS_DIR", AppStoreManager.GUEST_CAPS_DIR)
             put("WAYLAND_DISPLAY", "wayland-0")
             put("PULSE_SERVER", GUEST_PULSE_SERVER)
             put("CARACAL_PRESENT_SWAPCHAIN", "1")
@@ -402,12 +493,14 @@ private object StoreRuntime {
         val spec =
             ShellLaunchSpec(
                 command =
-                    buildCompositorLaunchCommand(pidPath, compBin, audioBridgeAvailable, sharedDbusAvailable),
-                binds =
-                    listOf(
-                        sessionDir.absolutePath to AppStoreManager.GUEST_SESSION_DIR,
-                        xdgDir.absolutePath to AppStoreManager.GUEST_XDG_DIR,
+                    buildCompositorLaunchCommand(
+                        pidPath,
+                        compBin,
+                        audioBridgeAvailable,
+                        sharedDbusAvailable,
+                        portalDaemonAvailable,
                     ),
+                binds = binds,
                 extraEnv = compositorEnv,
                 persona = TraceboxPersona.COMPOSITOR,
             )
@@ -427,33 +520,12 @@ private object StoreRuntime {
         onOutput: (String) -> Unit,
     ): StoreOpResult {
         ensureGuestRuntimeDirs(env.rootfsDir)
+        writeGuestThemeFile(env.appContext, xdgDir)
         val capsDir = File(env.appContext.filesDir, "run/caps").apply { mkdirs() }
         val resolved = app.resolveFor(hostArch)
         val hasVulkanIcd = File(env.rootfsDir, "usr/share/vulkan/icd.d/virtio_icd.json").isFile
         val effectiveExec = resolveEffectiveLaunchExec(resolved.exec, app.quirkProfile, hasVulkanIcd)
         val shimPresent = File(env.rootfsDir, GUEST_SHIM_SO.removePrefix("/")).isFile
-        val launchCmd = buildGuestLaunchCommand(effectiveExec, shimPresent)
-        val baseEnv =
-            mapOf(
-                "XDG_RUNTIME_DIR" to AppStoreManager.GUEST_XDG_DIR,
-                "WAYLAND_DISPLAY" to "wayland-0",
-                "CARACAL_CAPS_DIR" to AppStoreManager.GUEST_CAPS_DIR,
-                "GDK_BACKEND" to "wayland",
-                "QT_QPA_PLATFORM" to "wayland",
-                "QT_QPA_PLATFORMTHEME" to "kde",
-                "QT_STYLE_OVERRIDE" to "breeze",
-                "XDG_CURRENT_DESKTOP" to "KDE",
-                "XDG_SESSION_DESKTOP" to "KDE",
-                "XDG_SESSION_TYPE" to "wayland",
-                "KDE_SESSION_VERSION" to "6",
-                "SDL_VIDEODRIVER" to "wayland",
-                "SAL_USE_VCLPLUGIN" to "qt6",
-                "XDG_CONFIG_HOME" to "${SubsystemMigrator.DEFAULT_HOME}/.config",
-                "XDG_CACHE_HOME" to "${SubsystemMigrator.DEFAULT_HOME}/.cache",
-                "XDG_DATA_HOME" to "${SubsystemMigrator.DEFAULT_HOME}/.local/share",
-                "PULSE_SERVER" to GUEST_PULSE_SERVER,
-                "CARACAL_QUIRK_PROFILE" to app.quirkProfile,
-            )
         val capBinds =
             resolveCapabilityBinds(
                 capsDir = capsDir,
@@ -463,16 +535,16 @@ private object StoreRuntime {
         val folderBinds = resolveSharedFolderBinds(CapabilityPreferences.getSharedFolders(env.appContext))
         val spec =
             ShellLaunchSpec(
-                command = launchCmd,
+                command = buildGuestLaunchCommand(effectiveExec, shimPresent),
                 binds = listOf(xdgDir.absolutePath to AppStoreManager.GUEST_XDG_DIR) + capBinds + folderBinds,
                 extraEnv =
-                    baseEnv +
+                    buildDesktopBaseEnv(app.quirkProfile) +
                         resolveQuirkLaunchEnv(app.quirkProfile, env.rootfsDir) +
                         resolveGuestLocaleEnv(env.appContext),
                 persona = TraceboxPersona.USER,
             )
         onOutput("Launching ${app.name} (${hostArch.catalogArch}): $effectiveExec")
-        startDetachedShell(env, spec, onOutput, "app_${app.id}")
+        launchSpecInSlotOrFallback(env, spec, app, onOutput)
         return StoreOpResult(
             success = true,
             exitCode = 0,
@@ -501,7 +573,7 @@ private object StoreRuntime {
 
     private const val TAG_STORE = "CaracalStore"
 
-    private fun startDetachedShell(
+    fun startDetachedShell(
         env: StoreEnvironment,
         spec: ShellLaunchSpec,
         onOutput: (String) -> Unit,
@@ -629,12 +701,21 @@ internal fun buildCompositorLaunchCommand(
     compBin: String,
     audioBridgeAvailable: Boolean,
     sharedDbusAvailable: Boolean = false,
+    portalDaemonAvailable: Boolean = false,
 ): String {
     val dbusSetup =
         if (sharedDbusAvailable) {
             "mkdir -p /run/user/1000; rm -f /run/user/1000/bus; " +
                 "dbus-daemon --session --address=unix:path=/run/user/1000/bus --nofork " +
                 ">/dev/null 2>&1 & "
+        } else {
+            ""
+        }
+    val portalSetup =
+        if (portalDaemonAvailable) {
+            "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus " +
+                "CARACAL_CAPS_DIR=/run/caracal-host/caps XDG_RUNTIME_DIR=/run/user/1000 " +
+                "/usr/local/bin/caracal-xdg-portal >/dev/null 2>&1 & "
         } else {
             ""
         }
@@ -648,7 +729,8 @@ internal fun buildCompositorLaunchCommand(
         } else {
             ""
         }
-    return "echo $$ > $pidPath; export LD_LIBRARY_PATH=/usr/local/lib; $dbusSetup${audioSetup}exec $compBin"
+    return "echo $$ > $pidPath; export LD_LIBRARY_PATH=/usr/local/lib; " +
+        "$dbusSetup$portalSetup${audioSetup}exec $compBin"
 }
 
 internal fun syntheticProcFileSpecs(
@@ -800,6 +882,8 @@ private object StoreProcessBuilder {
                     "USER" to SubsystemMigrator.DEFAULT_USER,
                     "LOGNAME" to SubsystemMigrator.DEFAULT_USER,
                     "HOME" to SubsystemMigrator.DEFAULT_HOME,
+                    "CARACAL_VIRT_UID" to "1000",
+                    "CARACAL_VIRT_GID" to "1000",
                     "TMPDIR" to "/tmp",
                     "TEMP" to "/tmp",
                     "TMP" to "/tmp",
