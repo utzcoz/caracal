@@ -493,7 +493,7 @@ if adb_proxy:
     print(f"ADB reverse proxy active on 127.0.0.1:{PROXY_PORT}", flush=True)
 
 RESULT_RE = re.compile(
-    r"CARACAL_APP_RENDER_RESULT id=(\S+) ok=(\S+) title='([^']*)' "
+    r"CARACAL_APP_RENDER_RESULT id=(\S+) ok=(\S+) title='(.*?)' "
     r"window=(\S+) content=(\S+) surface=(\S+) frames=(\d+) "
     r"colors=(\d+) spread=(\d+) nonBg=(\d+)"
 )
@@ -674,7 +674,7 @@ try:
                 and not (
                     "avc:  denied  { ioctl }" in line
                     and "ioctlcmd=0x5401" in line
-                    and 'dev="proc"' in line
+                    and "tclass=file" in line
                 )
                 and not (
                     "avc:  denied  { ioctl }" in line
@@ -723,11 +723,20 @@ try:
                 and "Process crashed" not in instr_out
                 and "INSTRUMENTATION_ABORTED" not in instr_out
             )
-            render_ok = instr_passed and parsed is not None and parsed["ok"] and not denials
+            is_crash_handler = parsed is not None and parsed["title"].endswith("Crash Handler")
+            render_ok = (
+                instr_passed
+                and parsed is not None
+                and parsed["ok"]
+                and not denials
+                and not is_crash_handler
+            )
             if not render_ok:
                 if denials:
                     first_denial = denials.splitlines()[0].strip()
                     launch_err = f"crash/selinux: {first_denial}"
+                elif is_crash_handler:
+                    launch_err = f"crash handler window: {parsed['title']}"
                 else:
                     err_lines = [l.strip() for l in instr_out.splitlines() if l.strip() and not l.startswith("at ")]
                     launch_err = " | ".join(err_lines[:4]) or f"rc={rc_l} no CARACAL_APP_RENDER_RESULT"
