@@ -45,6 +45,7 @@ internal fun resolveEffectiveLaunchExec(exec: String, quirkProfile: String = "")
                 "printf '[Behavior]\\nOpenAfterStart=true\\n\\n[Dialogs]\\nFirstRun=false\\n' " +
                 "> \"\$CFG\"; " +
                 "fi; exec $trimmed"
+        basename == "goldendict" -> "export GOLDENDICT_FORCE_WAYLAND=1; exec $trimmed"
         basename == "libreoffice" && "--nologo" !in trimmed -> "$trimmed --nologo"
         else -> trimmed
     }
@@ -85,6 +86,7 @@ internal fun resolveQuirkLaunchEnv(quirkProfile: String, rootfsDir: File): Map<S
         "x11-xwayland" -> {
             put("GDK_BACKEND", "x11")
             put("DISPLAY", ":1")
+            put("XDG_SESSION_TYPE", "x11")
         }
     }
     if (File(rootfsDir, "usr/bin/Xwayland").isFile && "DISPLAY" !in this) {

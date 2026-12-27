@@ -74,6 +74,10 @@ class RenderAndLaunchConfigTest {
         assertEquals("foot -e vim", resolveEffectiveLaunchExec("foot -e vim"))
         assertEquals("libreoffice --nologo", resolveEffectiveLaunchExec("libreoffice"))
         assertEquals("libreoffice --nologo", resolveEffectiveLaunchExec("libreoffice --nologo"))
+        assertEquals(
+            "export GOLDENDICT_FORCE_WAYLAND=1; exec goldendict",
+            resolveEffectiveLaunchExec("goldendict"),
+        )
         assertEquals("kate", resolveEffectiveLaunchExec("kate"))
         assertEquals(
             "chromium --ozone-platform=wayland --no-sandbox --no-zygote --disable-gpu-sandbox",
@@ -167,6 +171,7 @@ class RenderAndLaunchConfigTest {
             val x11Env = resolveQuirkLaunchEnv("x11-xwayland", rootfs)
             assertEquals("x11", x11Env["GDK_BACKEND"])
             assertEquals(":1", x11Env["DISPLAY"])
+            assertEquals("x11", x11Env["XDG_SESSION_TYPE"])
 
             assertNull(resolveQuirkLaunchEnv("gl-wayland", rootfs)["DISPLAY"])
             val xwBin = File(rootfs, "usr/bin/Xwayland")

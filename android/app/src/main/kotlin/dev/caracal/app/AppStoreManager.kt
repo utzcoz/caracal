@@ -425,6 +425,7 @@ private object StoreRuntime {
                 "QT_STYLE_OVERRIDE" to "breeze",
                 "XDG_CURRENT_DESKTOP" to "KDE",
                 "XDG_SESSION_DESKTOP" to "KDE",
+                "XDG_SESSION_TYPE" to "wayland",
                 "KDE_SESSION_VERSION" to "6",
                 "SDL_VIDEODRIVER" to "wayland",
                 "SAL_USE_VCLPLUGIN" to "qt6",
