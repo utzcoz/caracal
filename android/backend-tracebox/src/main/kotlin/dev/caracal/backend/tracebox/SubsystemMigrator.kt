@@ -14,7 +14,7 @@ import java.nio.file.Paths
  * and Debian APT state intact.
  */
 object SubsystemMigrator {
-    const val CURRENT_SCHEMA_VERSION = 11
+    const val CURRENT_SCHEMA_VERSION = 12
     const val DEFAULT_USER = "caracal"
     const val DEFAULT_UID = 1000
     const val DEFAULT_HOME = "/home/caracal"
@@ -178,6 +178,7 @@ private object UserAccountMigrator {
         ensureGroups(File(rootfsDir, "etc/group"))
         ensureShadow(File(rootfsDir, "etc/shadow"))
         ensureDirectoriesAndXdgLink(rootfsDir)
+        ensureUserKdeGlobals(rootfsDir)
         val movedCount = RootHomeContentMigrator.migrateRootEntries(rootfsDir)
         RootHomeContentMigrator.rewriteLegacyRootPaths(rootfsDir)
         SubsystemMigrator.writeTextAtomic(
@@ -257,6 +258,19 @@ private object UserAccountMigrator {
         }
         File(rootfsDir, "run/user/${SubsystemMigrator.DEFAULT_UID}/pulse").mkdirs()
         ensureXdgSymlink(File(rootfsDir, "run/xdg"))
+    }
+
+    private fun ensureUserKdeGlobals(rootfsDir: File) {
+        val sysKde = File(rootfsDir, "etc/xdg/kdeglobals")
+        if (!sysKde.isFile) return
+        val userKde = File(rootfsDir, "home/${SubsystemMigrator.DEFAULT_USER}/.config/kdeglobals")
+        val hasColors =
+            userKde.isFile &&
+                runCatching { userKde.readText(Charsets.UTF_8).contains("[Colors:Window]") }
+                    .getOrDefault(false)
+        if (!hasColors) {
+            SubsystemMigrator.writeTextAtomic(userKde, sysKde.readText(Charsets.UTF_8))
+        }
     }
 
     private fun ensureXdgSymlink(linkFile: File) {

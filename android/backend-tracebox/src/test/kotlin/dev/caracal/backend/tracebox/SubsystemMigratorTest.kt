@@ -173,4 +173,32 @@ class SubsystemMigratorTest {
             rootfs.deleteRecursively()
         }
     }
+
+    @Test
+    fun migratesLegacyKdeGlobalsStubWhilePreservingCustomPalette() {
+        val rootfs = Files.createTempDirectory("caracal-kde-").toFile()
+        try {
+            val fullPalette =
+                "[Colors:Window]\nBackgroundNormal=32,35,38\n[General]\nColorScheme=BreezeDark\n"
+            File(rootfs, "etc/xdg/kdeglobals").apply {
+                parentFile?.mkdirs()
+                writeText(fullPalette)
+            }
+            val userKde =
+                File(rootfs, "home/caracal/.config/kdeglobals").apply {
+                    parentFile?.mkdirs()
+                    writeText("[General]\nColorScheme=BreezeDark\n")
+                }
+
+            SubsystemMigrator.ensureStandardUserAndMigrateRoot(rootfs)
+            assertEquals(fullPalette, userKde.readText())
+
+            val customPalette = "[Colors:Window]\nBackgroundNormal=255,255,255\n"
+            userKde.writeText(customPalette)
+            SubsystemMigrator.ensureStandardUserAndMigrateRoot(rootfs)
+            assertEquals(customPalette, userKde.readText())
+        } finally {
+            rootfs.deleteRecursively()
+        }
+    }
 }
