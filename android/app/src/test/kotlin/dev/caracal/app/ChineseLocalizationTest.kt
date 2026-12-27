@@ -253,8 +253,8 @@ class ChineseLocalizationTest {
             "已将运行时迁移至 0.6.0（600）",
             localizedMigrationMessage(context, "Migrated runtime to 0.6.0 (600)"),
         )
-        val gimp = catalog.apps.first { it.id == "gimp" }
-        assertTrue(localizedAppSummary(context, gimp).contains("图像"))
+        val kolourpaint = catalog.apps.first { it.id == "kolourpaint" }
+        assertTrue(localizedAppSummary(context, kolourpaint).contains("图像"))
     }
 
     @Test

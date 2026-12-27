@@ -70,7 +70,7 @@ class CaracalLogicTest {
         val x64Ids = catalog.compatibleApps(HostArchitecture.X86_64).map { it.id }.toSet()
 
         assertTrue(arm64Ids.contains("foot"))
-        assertTrue(arm64Ids.contains("mousepad"))
+        assertTrue(arm64Ids.contains("kwrite"))
         assertTrue(arm64Ids.contains("box64"))
         assertFalse(arm64Ids.contains("wine"))
 

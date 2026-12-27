@@ -16,15 +16,15 @@ class CaracalUiTokensTest {
     }
 
     @Test
-    fun selectsStarterAppsPreferringFootAndMousepad() {
+    fun selectsStarterAppsPreferringFootAndKwrite() {
         val sample =
             listOf(
-                fakeApp("gimp"),
-                fakeApp("mousepad"),
+                fakeApp("kolourpaint"),
+                fakeApp("kwrite"),
                 fakeApp("chromium"),
                 fakeApp("foot"),
             )
-        assertEquals(listOf("foot", "mousepad"), selectStarterApps(sample).map { it.id })
+        assertEquals(listOf("foot", "kwrite"), selectStarterApps(sample).map { it.id })
 
         val fallback = listOf(fakeApp("alpha"), fakeApp("beta"), fakeApp("gamma"))
         assertEquals(listOf("alpha", "beta"), selectStarterApps(fallback).map { it.id })

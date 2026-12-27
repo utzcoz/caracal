@@ -267,6 +267,6 @@ class CatalogAppRenderDeviceTest {
         private const val PNG_QUALITY = 100
         private const val CONTENT_SIZE_SHIFT = 32
         private const val CONTENT_SIZE_MASK = 0xFFFF_FFFFL
-        private val FALLBACK_BASELINE_IDS = listOf("foot", "kcalc", "mousepad", "libreoffice")
+        private val FALLBACK_BASELINE_IDS = listOf("foot", "kcalc", "kwrite", "libreoffice")
     }
 }

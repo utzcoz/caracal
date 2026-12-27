@@ -427,7 +427,7 @@ private object StoreRuntime {
                 "XDG_SESSION_DESKTOP" to "KDE",
                 "KDE_SESSION_VERSION" to "6",
                 "SDL_VIDEODRIVER" to "wayland",
-                "SAL_USE_VCLPLUGIN" to "gtk3",
+                "SAL_USE_VCLPLUGIN" to "qt6",
                 "XDG_CONFIG_HOME" to "${SubsystemMigrator.DEFAULT_HOME}/.config",
                 "XDG_CACHE_HOME" to "${SubsystemMigrator.DEFAULT_HOME}/.cache",
                 "XDG_DATA_HOME" to "${SubsystemMigrator.DEFAULT_HOME}/.local/share",

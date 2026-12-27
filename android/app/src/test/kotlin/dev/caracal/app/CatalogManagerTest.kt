@@ -28,6 +28,8 @@ class CatalogManagerTest {
         val rawJson = File(resolveCatalogDir(), "catalog.json").readBytes()
         val catalog = CatalogManager.parseCatalog(rawJson)
         assertEquals(2, catalog.version)
+        assertEquals(102, catalog.apps.size)
+        assertTrue(catalog.apps.none { it.quirkProfile.startsWith("gtk") })
 
         val arm64Apps = catalog.compatibleApps(HostArchitecture.ARM64)
         val x64Apps = catalog.compatibleApps(HostArchitecture.X86_64)

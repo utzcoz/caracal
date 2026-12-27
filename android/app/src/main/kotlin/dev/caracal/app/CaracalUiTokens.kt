@@ -17,7 +17,7 @@ internal fun formatBytesMb(bytes: Long): String {
 }
 
 internal fun selectStarterApps(apps: List<CatalogManager.CatalogApp>): List<CatalogManager.CatalogApp> {
-    val preferred = listOf("foot", "mousepad").mapNotNull { id -> apps.firstOrNull { it.id == id } }
+    val preferred = listOf("foot", "kwrite").mapNotNull { id -> apps.firstOrNull { it.id == id } }
     return preferred.ifEmpty { apps.take(2) }
 }
 

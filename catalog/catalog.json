@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "updatedAt": "2026-12-25T19:21:11Z",
+  "updatedAt": "2026-12-27T09:17:18Z",
   "apps": [
     {
       "id": "kde-plasma-desktop",
@@ -343,14 +343,14 @@
       ]
     },
     {
-      "id": "mousepad",
-      "name": "Mousepad",
-      "summary": "Simple and responsive GTK text editor for quick note-taking and config edits.",
+      "id": "kwrite",
+      "name": "KWrite",
+      "summary": "Lightweight KDE text editor built on the Kate text editing component.",
       "packages": [
-        "mousepad"
+        "kwrite"
       ],
-      "exec": "mousepad",
-      "quirkProfile": "gtk-wayland",
+      "exec": "kwrite",
+      "quirkProfile": "qt-wayland",
       "categories": [
         "Development",
         "TextEditor"
@@ -423,14 +423,14 @@
       ]
     },
     {
-      "id": "emacs",
-      "name": "GNU Emacs",
-      "summary": "Extensible, customizable, self-documenting Lisp text editor and IDE.",
+      "id": "featherpad",
+      "name": "FeatherPad",
+      "summary": "Fast, lightweight Qt6 plain-text editor with tabs and syntax highlighting.",
       "packages": [
-        "emacs"
+        "featherpad"
       ],
-      "exec": "emacs",
-      "quirkProfile": "gtk-wayland",
+      "exec": "featherpad",
+      "quirkProfile": "qt-wayland",
       "categories": [
         "Development",
         "TextEditor"
@@ -441,17 +441,17 @@
       ]
     },
     {
-      "id": "geany",
-      "name": "Geany",
-      "summary": "Fast and lightweight GTK integrated development environment.",
+      "id": "micro",
+      "name": "Micro Editor",
+      "summary": "Modern, intuitive terminal-based text editor with mouse and syntax support.",
       "packages": [
-        "geany"
+        "micro"
       ],
-      "exec": "geany",
-      "quirkProfile": "gtk-wayland",
+      "exec": "foot -e micro",
+      "quirkProfile": "wayland-native",
       "categories": [
         "Development",
-        "IDE"
+        "TextEditor"
       ],
       "architectures": [
         "arm64",
@@ -459,14 +459,14 @@
       ]
     },
     {
-      "id": "meld",
-      "name": "Meld",
-      "summary": "Visual diff and merge tool for files, directories, and version control.",
+      "id": "kompare",
+      "name": "Kompare",
+      "summary": "KDE graphical diff and patch viewer for comparing files and folders.",
       "packages": [
-        "meld"
+        "kompare"
       ],
-      "exec": "meld",
-      "quirkProfile": "gtk-wayland",
+      "exec": "kompare",
+      "quirkProfile": "qt-wayland",
       "categories": [
         "Development"
       ],
@@ -476,16 +476,17 @@
       ]
     },
     {
-      "id": "gitg",
-      "name": "gitg",
-      "summary": "GTK graphical repository viewer and commit browser for Git.",
+      "id": "kmplot",
+      "name": "KmPlot",
+      "summary": "KDE mathematical function plotter supporting Cartesian, polar, and parametric curves.",
       "packages": [
-        "gitg"
+        "kmplot"
       ],
-      "exec": "gitg",
-      "quirkProfile": "gtk-wayland",
+      "exec": "kmplot",
+      "quirkProfile": "qt-wayland",
       "categories": [
-        "Development"
+        "Science",
+        "Education"
       ],
       "architectures": [
         "arm64",
@@ -546,17 +547,16 @@
       ]
     },
     {
-      "id": "codeblocks",
-      "name": "Code::Blocks",
-      "summary": "Cross-platform C, C++, and Fortran IDE with plugin architecture.",
+      "id": "kcachegrind",
+      "name": "KCachegrind",
+      "summary": "KDE profiling visualization tool for analyzing Valgrind and Callgrind traces.",
       "packages": [
-        "codeblocks"
+        "kcachegrind"
       ],
-      "exec": "codeblocks",
-      "quirkProfile": "gtk-xwayland",
+      "exec": "kcachegrind",
+      "quirkProfile": "qt-wayland",
       "categories": [
-        "Development",
-        "IDE"
+        "Development"
       ],
       "architectures": [
         "arm64",
@@ -760,17 +760,16 @@
       ]
     },
     {
-      "id": "epiphany-browser",
-      "name": "GNOME Web",
-      "summary": "Simple and clean GTK web browser powered by WebKitGTK.",
+      "id": "konversation",
+      "name": "Konversation",
+      "summary": "User-friendly KDE IRC chat client with tabs, notifications, and scripting.",
       "packages": [
-        "epiphany-browser"
+        "konversation"
       ],
-      "exec": "epiphany",
-      "quirkProfile": "gtk-wayland",
+      "exec": "konversation",
+      "quirkProfile": "qt-wayland",
       "categories": [
-        "Network",
-        "WebBrowser"
+        "Network"
       ],
       "architectures": [
         "arm64",
@@ -796,16 +795,17 @@
       ]
     },
     {
-      "id": "claws-mail",
-      "name": "Claws Mail",
-      "summary": "Lightweight, fast, and extensible GTK email client.",
+      "id": "kget",
+      "name": "KGet",
+      "summary": "Versatile KDE download manager supporting HTTP, FTP, Metalink, and BitTorrent.",
       "packages": [
-        "claws-mail"
+        "kget"
       ],
-      "exec": "claws-mail",
-      "quirkProfile": "gtk-wayland",
+      "exec": "kget",
+      "quirkProfile": "qt-wayland",
       "categories": [
-        "Network"
+        "Network",
+        "Utility"
       ],
       "architectures": [
         "arm64",
@@ -813,16 +813,17 @@
       ]
     },
     {
-      "id": "filezilla",
-      "name": "FileZilla",
-      "summary": "Cross-platform FTP, FTPS, and SFTP file transfer client.",
+      "id": "mc",
+      "name": "Midnight Commander",
+      "summary": "Classic twin-panel terminal file manager with built-in viewer and FTP/SFTP.",
       "packages": [
-        "filezilla"
+        "mc"
       ],
-      "exec": "filezilla",
-      "quirkProfile": "gtk-xwayland",
+      "exec": "foot -e mc",
+      "quirkProfile": "wayland-native",
       "categories": [
-        "Network"
+        "System",
+        "Utility"
       ],
       "architectures": [
         "arm64",
@@ -830,14 +831,14 @@
       ]
     },
     {
-      "id": "remmina",
-      "name": "Remmina",
-      "summary": "Remote desktop client supporting RDP, VNC, SPICE, and SSH.",
+      "id": "krdc",
+      "name": "KRDC",
+      "summary": "KDE remote desktop client for connecting to VNC and RDP sessions.",
       "packages": [
-        "remmina"
+        "krdc"
       ],
-      "exec": "remmina",
-      "quirkProfile": "gtk-wayland",
+      "exec": "krdc",
+      "quirkProfile": "qt-wayland",
       "categories": [
         "Network",
         "Utility"
@@ -866,14 +867,14 @@
       ]
     },
     {
-      "id": "transmission-gtk",
-      "name": "Transmission",
-      "summary": "Fast, lightweight, and clean BitTorrent client.",
+      "id": "transmission-qt",
+      "name": "Transmission Qt",
+      "summary": "Fast, lightweight, and clean Qt BitTorrent client.",
       "packages": [
-        "transmission-gtk"
+        "transmission-qt"
       ],
-      "exec": "transmission-gtk",
-      "quirkProfile": "gtk-wayland",
+      "exec": "transmission-qt",
+      "quirkProfile": "qt-wayland",
       "categories": [
         "Network"
       ],
@@ -900,16 +901,17 @@
       ]
     },
     {
-      "id": "liferea",
-      "name": "Liferea",
-      "summary": "GTK desktop RSS and Atom feed aggregator.",
+      "id": "marble",
+      "name": "Marble",
+      "summary": "KDE virtual globe and world atlas with maps, routing, and astronomy layers.",
       "packages": [
-        "liferea"
+        "marble"
       ],
-      "exec": "liferea",
-      "quirkProfile": "gtk-wayland",
+      "exec": "marble",
+      "quirkProfile": "qt-wayland",
       "categories": [
-        "Network"
+        "Science",
+        "Education"
       ],
       "architectures": [
         "arm64",
@@ -953,16 +955,17 @@
       ]
     },
     {
-      "id": "dino-im",
-      "name": "Dino",
-      "summary": "Modern encrypted XMPP/Jabber desktop messaging client.",
+      "id": "kalzium",
+      "name": "Kalzium",
+      "summary": "Interactive KDE periodic table of elements and chemistry reference.",
       "packages": [
-        "dino-im"
+        "kalzium"
       ],
-      "exec": "dino-im",
-      "quirkProfile": "gtk-wayland",
+      "exec": "kalzium",
+      "quirkProfile": "qt-wayland",
       "categories": [
-        "Network"
+        "Science",
+        "Education"
       ],
       "architectures": [
         "arm64",
@@ -975,10 +978,11 @@
       "summary": "Full-featured office productivity suite for documents, spreadsheets, and slides.",
       "packages": [
         "libreoffice",
-        "libreoffice-gtk3"
+        "libreoffice-qt6",
+        "libreoffice-kf6"
       ],
       "exec": "libreoffice",
-      "quirkProfile": "gtk-wayland",
+      "quirkProfile": "qt-wayland",
       "categories": [
         "Office"
       ],
@@ -988,14 +992,14 @@
       ]
     },
     {
-      "id": "abiword",
-      "name": "AbiWord",
-      "summary": "Lightweight word processor compatible with Word and OpenDocument files.",
+      "id": "calligrawords",
+      "name": "Calligra Words",
+      "summary": "KDE word processor and desktop publishing app built on Qt.",
       "packages": [
-        "abiword"
+        "calligrawords"
       ],
-      "exec": "abiword",
-      "quirkProfile": "gtk-wayland",
+      "exec": "calligrawords",
+      "quirkProfile": "qt-wayland",
       "categories": [
         "Office"
       ],
@@ -1005,14 +1009,14 @@
       ]
     },
     {
-      "id": "gnumeric",
-      "name": "Gnumeric",
-      "summary": "Fast, accurate, and lightweight desktop spreadsheet application.",
+      "id": "calligrasheets",
+      "name": "Calligra Sheets",
+      "summary": "KDE spreadsheet application for calculations, charts, and data analysis.",
       "packages": [
-        "gnumeric"
+        "calligrasheets"
       ],
-      "exec": "gnumeric",
-      "quirkProfile": "gtk-wayland",
+      "exec": "calligrasheets",
+      "quirkProfile": "qt-wayland",
       "categories": [
         "Office"
       ],
@@ -1022,14 +1026,14 @@
       ]
     },
     {
-      "id": "evince",
-      "name": "Evince",
-      "summary": "Clean GTK document viewer for PDF, PostScript, and DjVu files.",
+      "id": "qpdfview",
+      "name": "qpdfview",
+      "summary": "Tabbed Qt document viewer for PDF, PostScript, and DjVu files.",
       "packages": [
-        "evince"
+        "qpdfview"
       ],
-      "exec": "evince",
-      "quirkProfile": "gtk-wayland",
+      "exec": "qpdfview",
+      "quirkProfile": "qt-wayland",
       "categories": [
         "Office",
         "Utility"
@@ -1040,17 +1044,17 @@
       ]
     },
     {
-      "id": "xournalpp",
-      "name": "Xournal++",
-      "summary": "Handwriting note-taking and PDF annotation app with stylus support.",
+      "id": "ghostwriter",
+      "name": "ghostwriter",
+      "summary": "Distraction-free KDE Markdown editor with live HTML preview.",
       "packages": [
-        "xournalpp"
+        "ghostwriter"
       ],
-      "exec": "xournalpp",
-      "quirkProfile": "gtk-wayland",
+      "exec": "ghostwriter",
+      "quirkProfile": "qt-wayland",
       "categories": [
         "Office",
-        "Education"
+        "TextEditor"
       ],
       "architectures": [
         "arm64",
@@ -1094,14 +1098,14 @@
       ]
     },
     {
-      "id": "gnucash",
-      "name": "GnuCash",
-      "summary": "Double-entry personal and small-business accounting suite.",
+      "id": "skrooge",
+      "name": "Skrooge",
+      "summary": "KDE personal finance manager with budgeting, reports, and multi-currency accounts.",
       "packages": [
-        "gnucash"
+        "skrooge"
       ],
-      "exec": "gnucash",
-      "quirkProfile": "gtk-wayland",
+      "exec": "skrooge",
+      "quirkProfile": "qt-wayland",
       "categories": [
         "Office"
       ],
@@ -1111,16 +1115,17 @@
       ]
     },
     {
-      "id": "homebank",
-      "name": "HomeBank",
-      "summary": "Simple personal finance manager with charts and budgeting.",
+      "id": "texstudio",
+      "name": "TeXstudio",
+      "summary": "Feature-rich Qt LaTeX writing environment with integrated PDF viewer.",
       "packages": [
-        "homebank"
+        "texstudio"
       ],
-      "exec": "homebank",
-      "quirkProfile": "gtk-wayland",
+      "exec": "texstudio",
+      "quirkProfile": "qt-wayland",
       "categories": [
-        "Office"
+        "Office",
+        "Science"
       ],
       "architectures": [
         "arm64",
@@ -1164,16 +1169,15 @@
       ]
     },
     {
-      "id": "zim",
-      "name": "Zim Desktop Wiki",
-      "summary": "Local personal wiki for structured notes, links, and diagrams.",
+      "id": "kcharselect",
+      "name": "KCharSelect",
+      "summary": "KDE Unicode character selector and inspector across all scripts.",
       "packages": [
-        "zim"
+        "kcharselect"
       ],
-      "exec": "zim",
-      "quirkProfile": "gtk-wayland",
+      "exec": "kcharselect",
+      "quirkProfile": "qt-wayland",
       "categories": [
-        "Office",
         "Utility"
       ],
       "architectures": [
@@ -1182,16 +1186,16 @@
       ]
     },
     {
-      "id": "cherrytree",
-      "name": "CherryTree",
-      "summary": "Hierarchical rich-text note-taking application with syntax highlighting.",
+      "id": "plasma-systemmonitor",
+      "name": "Plasma System Monitor",
+      "summary": "Modern KDE Plasma 6 system monitor for processes, CPU, memory, and network.",
       "packages": [
-        "cherrytree"
+        "plasma-systemmonitor"
       ],
-      "exec": "cherrytree",
-      "quirkProfile": "gtk-wayland",
+      "exec": "plasma-systemmonitor",
+      "quirkProfile": "qt-wayland",
       "categories": [
-        "Office",
+        "System",
         "Utility"
       ],
       "architectures": [
@@ -1218,14 +1222,14 @@
       ]
     },
     {
-      "id": "gimp",
-      "name": "GIMP",
-      "summary": "GNU Image Manipulation Program for photo retouching and image composition.",
+      "id": "kolourpaint",
+      "name": "KolourPaint",
+      "summary": "Easy-to-use KDE paint and image editing application for quick sketches and retouching.",
       "packages": [
-        "gimp"
+        "kolourpaint"
       ],
-      "exec": "gimp",
-      "quirkProfile": "gtk-xwayland",
+      "exec": "kolourpaint",
+      "quirkProfile": "qt-wayland",
       "categories": [
         "Graphics",
         "RasterGraphics"
@@ -1236,14 +1240,14 @@
       ]
     },
     {
-      "id": "inkscape",
-      "name": "Inkscape",
-      "summary": "Vector graphics editor built around the open SVG standard.",
+      "id": "karbon",
+      "name": "Karbon",
+      "summary": "KDE scalable vector drawing application for illustrations and SVG artwork.",
       "packages": [
-        "inkscape"
+        "karbon"
       ],
-      "exec": "inkscape",
-      "quirkProfile": "gtk-wayland",
+      "exec": "karbon",
+      "quirkProfile": "qt-wayland",
       "categories": [
         "Graphics"
       ],
@@ -1271,14 +1275,14 @@
       ]
     },
     {
-      "id": "darktable",
-      "name": "darktable",
-      "summary": "Non-destructive RAW photography workflow and digital darkroom.",
+      "id": "lximage-qt",
+      "name": "LXImage-Qt",
+      "summary": "Fast and lightweight Qt image viewer and screenshot utility.",
       "packages": [
-        "darktable"
+        "lximage-qt"
       ],
-      "exec": "darktable",
-      "quirkProfile": "gtk-wayland",
+      "exec": "lximage-qt",
+      "quirkProfile": "qt-wayland",
       "categories": [
         "Graphics",
         "RasterGraphics"
@@ -1289,14 +1293,14 @@
       ]
     },
     {
-      "id": "rawtherapee",
-      "name": "RawTherapee",
-      "summary": "Advanced cross-platform RAW photo processing engine.",
+      "id": "nomacs",
+      "name": "nomacs",
+      "summary": "Fast Qt image viewer supporting RAW photos, annotations, and metadata.",
       "packages": [
-        "rawtherapee"
+        "nomacs"
       ],
-      "exec": "rawtherapee",
-      "quirkProfile": "gtk-wayland",
+      "exec": "nomacs",
+      "quirkProfile": "qt-wayland",
       "categories": [
         "Graphics",
         "RasterGraphics"
@@ -1307,17 +1311,17 @@
       ]
     },
     {
-      "id": "mypaint",
-      "name": "MyPaint",
-      "summary": "Distraction-free digital painting canvas with expressive brushes.",
+      "id": "haruna",
+      "name": "Haruna",
+      "summary": "Modern KDE Qt/QML video player powered by mpv.",
       "packages": [
-        "mypaint"
+        "haruna"
       ],
-      "exec": "mypaint",
-      "quirkProfile": "gtk-wayland",
+      "exec": "haruna",
+      "quirkProfile": "qt-wayland",
       "categories": [
-        "Graphics",
-        "RasterGraphics"
+        "AudioVideo",
+        "Player"
       ],
       "architectures": [
         "arm64",
@@ -1325,17 +1329,17 @@
       ]
     },
     {
-      "id": "dia",
-      "name": "Dia",
-      "summary": "Structured diagram editor for flowcharts, UML, and network maps.",
+      "id": "qmmp",
+      "name": "Qmmp",
+      "summary": "Classic Qt audio player with equalizer, playlists, and broad codec support.",
       "packages": [
-        "dia"
+        "qmmp"
       ],
-      "exec": "dia",
-      "quirkProfile": "gtk-xwayland",
+      "exec": "qmmp",
+      "quirkProfile": "qt-wayland",
       "categories": [
-        "Graphics",
-        "Office"
+        "AudioVideo",
+        "Player"
       ],
       "architectures": [
         "arm64",
@@ -1343,16 +1347,17 @@
       ]
     },
     {
-      "id": "shotwell",
-      "name": "Shotwell",
-      "summary": "Clean GTK photo manager for organizing and editing image libraries.",
+      "id": "kid3-qt",
+      "name": "Kid3",
+      "summary": "Qt audio metadata tag editor supporting MP3, FLAC, Ogg, and Opus.",
       "packages": [
-        "shotwell"
+        "kid3-qt"
       ],
-      "exec": "shotwell",
-      "quirkProfile": "gtk-wayland",
+      "exec": "kid3-qt",
+      "quirkProfile": "qt-wayland",
       "categories": [
-        "Graphics"
+        "AudioVideo",
+        "Utility"
       ],
       "architectures": [
         "arm64",
@@ -1415,17 +1420,16 @@
       ]
     },
     {
-      "id": "fontforge",
-      "name": "FontForge",
-      "summary": "Full-featured outline and bitmap font editor and creator.",
+      "id": "rosegarden",
+      "name": "Rosegarden",
+      "summary": "Qt music composition, MIDI sequencer, and score notation editor.",
       "packages": [
-        "fontforge"
+        "rosegarden"
       ],
-      "exec": "fontforge",
-      "quirkProfile": "x11-xwayland",
+      "exec": "rosegarden",
+      "quirkProfile": "qt-wayland",
       "categories": [
-        "Graphics",
-        "Utility"
+        "AudioVideo"
       ],
       "architectures": [
         "arm64",
@@ -1469,14 +1473,14 @@
       ]
     },
     {
-      "id": "audacity",
-      "name": "Audacity",
-      "summary": "Multi-track audio editor and recorder for podcasts and sound design.",
+      "id": "kwave",
+      "name": "Kwave",
+      "summary": "KDE multi-track audio editor for recording, filtering, and playback.",
       "packages": [
-        "audacity"
+        "kwave"
       ],
-      "exec": "audacity",
-      "quirkProfile": "gtk-xwayland",
+      "exec": "kwave",
+      "quirkProfile": "qt-wayland",
       "categories": [
         "AudioVideo"
       ],
@@ -1554,14 +1558,14 @@
       ]
     },
     {
-      "id": "handbrake",
-      "name": "HandBrake",
-      "summary": "Open-source video transcoder with modern codec presets.",
+      "id": "mkvtoolnix-gui",
+      "name": "MKVToolNix GUI",
+      "summary": "Qt graphical suite for inspecting, editing, and muxing Matroska video files.",
       "packages": [
-        "handbrake"
+        "mkvtoolnix-gui"
       ],
-      "exec": "ghb",
-      "quirkProfile": "gtk-wayland",
+      "exec": "mkvtoolnix-gui",
+      "quirkProfile": "qt-wayland",
       "categories": [
         "AudioVideo"
       ],
@@ -1641,14 +1645,14 @@
       ]
     },
     {
-      "id": "wxmaxima",
-      "name": "wxMaxima",
-      "summary": "Graphical document interface for the Maxima computer algebra system.",
+      "id": "cantor",
+      "name": "Cantor",
+      "summary": "KDE mathematical worksheet frontend for Octave, Python, and algebra engines.",
       "packages": [
-        "wxmaxima"
+        "cantor"
       ],
-      "exec": "wxmaxima",
-      "quirkProfile": "gtk-xwayland",
+      "exec": "cantor",
+      "quirkProfile": "qt-wayland",
       "categories": [
         "Science",
         "Education"
@@ -1659,17 +1663,17 @@
       ]
     },
     {
-      "id": "kicad",
-      "name": "KiCad",
-      "summary": "Electronics design automation suite for schematics and PCB layout.",
+      "id": "labplot",
+      "name": "LabPlot",
+      "summary": "KDE interactive scientific graphing, statistics, and data analysis suite.",
       "packages": [
-        "kicad"
+        "labplot"
       ],
-      "exec": "kicad",
-      "quirkProfile": "gtk-wayland",
+      "exec": "labplot",
+      "quirkProfile": "qt-wayland",
       "categories": [
         "Science",
-        "Development"
+        "Education"
       ],
       "architectures": [
         "arm64",
@@ -1728,14 +1732,14 @@
       ]
     },
     {
-      "id": "gnome-mines",
-      "name": "GNOME Mines",
-      "summary": "Clean modern implementation of the classic Minesweeper puzzle game.",
+      "id": "kmines",
+      "name": "KMines",
+      "summary": "Classic KDE Minesweeper puzzle game built with Qt.",
       "packages": [
-        "gnome-mines"
+        "kmines"
       ],
-      "exec": "gnome-mines",
-      "quirkProfile": "gtk-wayland",
+      "exec": "kmines",
+      "quirkProfile": "qt-wayland",
       "categories": [
         "Game"
       ],
