@@ -128,6 +128,9 @@ pub const GPU_OP_IMPORT_AHB: u16 = 16;
 // GPU RPC flags.
 pub const GPU_FLAG_EXPORT_TOKEN: u32 = 1;
 pub const GPU_FLAG_RELEASE_TOKEN: u32 = 2;
+pub const GPU_FLAG_DAMAGE_RECT: u32 = 4;
+pub const GPU_FLAG_RETURN_FENCE: u32 = 8;
+pub const GPU_RESP_FLAG_HAS_FENCE: u32 = 1;
 
 // GPU RPC parameter keys and status codes.
 pub const GPU_PARAM_VULKAN_API: u64 = 1;
@@ -444,6 +447,9 @@ const _: () = assert!(size_of::<PresentRelease>() == 4);
 const _: () = assert!(size_of::<PresentTrailer>() == 64);
 const _: () = assert!(size_of::<PresentDamage>() == 32);
 const _: () = assert!(size_of::<PresentGpuRef>() == 32);
+const _: () = assert!(
+    size_of::<PresentGpuRef>() + size_of::<PresentDamage>() <= PRESENT_TRAILER_BYTES as usize
+);
 const _: () = assert!(size_of::<CameraReq>() == 20);
 const _: () = assert!(size_of::<GpuReq>() == 64);
 const _: () = assert!(size_of::<GpuResp>() == 32);
@@ -628,6 +634,29 @@ pub fn recv_with_fds(
     buf: &mut [u8],
     out_fds: &mut [RawFd],
 ) -> Result<(usize, usize), i32> {
+    recv_with_fds_flags(sock_fd, buf, out_fds, libc::MSG_CMSG_CLOEXEC)
+}
+
+/// Non-blocking variant of [`recv_with_fds`]; returns `Err(-EAGAIN)`/`Err(-EWOULDBLOCK)` when empty.
+pub fn recv_with_fds_nonblock(
+    sock_fd: RawFd,
+    buf: &mut [u8],
+    out_fds: &mut [RawFd],
+) -> Result<(usize, usize), i32> {
+    recv_with_fds_flags(
+        sock_fd,
+        buf,
+        out_fds,
+        libc::MSG_CMSG_CLOEXEC | libc::MSG_DONTWAIT,
+    )
+}
+
+fn recv_with_fds_flags(
+    sock_fd: RawFd,
+    buf: &mut [u8],
+    out_fds: &mut [RawFd],
+    flags: libc::c_int,
+) -> Result<(usize, usize), i32> {
     let mut iov = libc::iovec {
         iov_base: buf.as_mut_ptr().cast(),
         iov_len: buf.len(),
@@ -640,7 +669,7 @@ pub fn recv_with_fds(
     msg.msg_controllen = (cmsg_buf.len() * size_of::<u64>()) as _;
 
     let n = loop {
-        let r = unsafe { libc::recvmsg(sock_fd, &mut msg, libc::MSG_CMSG_CLOEXEC) };
+        let r = unsafe { libc::recvmsg(sock_fd, &mut msg, flags) };
         if r < 0 && last_errno() == libc::EINTR {
             continue;
         }
@@ -1345,6 +1374,43 @@ mod tests {
             assert!(!trailer_read_lock(ptr));
             trailer_read_unlock(ptr);
             assert_eq!(tr.lock_state, 0);
+        }
+    }
+
+    #[test]
+    fn recv_with_fds_nonblock_and_trailer_budget() {
+        const {
+            assert!(
+                size_of::<PresentGpuRef>() + size_of::<PresentDamage>()
+                    <= PRESENT_TRAILER_BYTES as usize
+            );
+        }
+        let mut sv = [-1 as RawFd; 2];
+        assert_eq!(
+            unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sv.as_mut_ptr()) },
+            0
+        );
+        let mut buf = [0u8; 4];
+        let mut fds = [-1 as RawFd; 2];
+        let err = recv_with_fds_nonblock(sv[1], &mut buf, &mut fds).unwrap_err();
+        assert!(err == -libc::EAGAIN || err == -libc::EWOULDBLOCK);
+
+        let mut pipe_fds = [-1 as RawFd; 2];
+        assert_eq!(unsafe { libc::pipe(pipe_fds.as_mut_ptr()) }, 0);
+        let payload = [1u8, 2, 3, 4];
+        assert_eq!(send_with_fds(sv[0], &payload, &[pipe_fds[0]]), Ok(4));
+        let (n, nfds) = recv_with_fds_nonblock(sv[1], &mut buf, &mut fds).unwrap();
+        assert_eq!(n, 4);
+        assert_eq!(buf, payload);
+        assert_eq!(nfds, 1);
+        assert!(fds[0] >= 0);
+
+        unsafe {
+            libc::close(fds[0]);
+            libc::close(pipe_fds[0]);
+            libc::close(pipe_fds[1]);
+            libc::close(sv[0]);
+            libc::close(sv[1]);
         }
     }
 }
