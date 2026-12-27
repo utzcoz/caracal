@@ -349,13 +349,46 @@ fn is_android_selinux_blocked_stat_norm_path(norm: &[u8]) -> bool {
     is_android_cgroup_norm_path(norm)
         || norm == b"/sys/devices/system/clocksource"
         || norm.starts_with(b"/sys/devices/system/clocksource/")
+        || norm == b"/sys/bus/clocksource"
+        || norm.starts_with(b"/sys/bus/clocksource/")
 }
 
-fn is_android_selinux_blocked_stat_path(guest_path: &[u8]) -> bool {
-    let Ok(norm) = path_translate::path_normalize(guest_path) else {
-        return false;
-    };
-    is_android_selinux_blocked_stat_norm_path(&norm)
+fn resolve_android_pseudo_norm_path(
+    pid: libc::pid_t,
+    dirfd: libc::c_int,
+    guest_path: &[u8],
+) -> Option<Vec<u8>> {
+    if guest_path.is_empty() {
+        return None;
+    }
+    if guest_path[0] == b'/' {
+        return path_translate::path_normalize(guest_path).ok();
+    }
+    if dirfd >= 0 {
+        if let Some(base) = readlink_raw(&format!("/proc/{pid}/fd/{dirfd}")) {
+            let is_pseudo = matches!(base.as_slice(), b"/sys" | b"/proc" | b"/dev")
+                || base.starts_with(b"/sys/")
+                || base.starts_with(b"/proc/")
+                || base.starts_with(b"/dev/");
+            if is_pseudo {
+                let mut joined = Vec::with_capacity(base.len() + 1 + guest_path.len());
+                joined.extend_from_slice(&base);
+                joined.push(b'/');
+                joined.extend_from_slice(guest_path);
+                return path_translate::path_normalize(&joined).ok();
+            }
+        }
+    }
+    None
+}
+
+fn is_android_selinux_blocked_stat_path(
+    pid: libc::pid_t,
+    dirfd: libc::c_int,
+    guest_path: &[u8],
+) -> bool {
+    resolve_android_pseudo_norm_path(pid, dirfd, guest_path)
+        .is_some_and(|norm| is_android_selinux_blocked_stat_norm_path(&norm))
 }
 
 #[cfg(test)]
@@ -409,37 +442,16 @@ fn is_android_selinux_blocked_open(
     dirfd: libc::c_int,
     guest_path: &[u8],
 ) -> bool {
-    if guest_path.is_empty() {
+    let Some(norm) = resolve_android_pseudo_norm_path(pid, dirfd, guest_path) else {
         return false;
+    };
+    if is_android_selinux_blocked_static_path(&norm) {
+        return true;
     }
     if guest_path[0] == b'/' {
-        let Ok(norm) = path_translate::path_normalize(guest_path) else {
-            return false;
-        };
-        if is_android_selinux_blocked_static_path(&norm) {
-            return true;
-        }
         if let Some(fd) = parse_proc_fd_num(&norm) {
             if let Some(target) = readlink_raw(&format!("/proc/{pid}/fd/{fd}")) {
                 return target.starts_with(b"/memfd:");
-            }
-        }
-        return false;
-    }
-    if dirfd >= 0 {
-        if let Some(base) = readlink_raw(&format!("/proc/{pid}/fd/{dirfd}")) {
-            let is_pseudo = matches!(base.as_slice(), b"/sys" | b"/proc" | b"/dev")
-                || base.starts_with(b"/sys/")
-                || base.starts_with(b"/proc/")
-                || base.starts_with(b"/dev/");
-            if is_pseudo {
-                let mut joined = Vec::with_capacity(base.len() + 1 + guest_path.len());
-                joined.extend_from_slice(&base);
-                joined.push(b'/');
-                joined.extend_from_slice(guest_path);
-                if let Ok(norm) = path_translate::path_normalize(&joined) {
-                    return is_android_selinux_blocked_static_path(&norm);
-                }
             }
         }
     }
@@ -1933,7 +1945,7 @@ fn handle_seccomp_stop_inner(
                 nr,
                 libc::SYS_newfstatat | SYS_STATX | libc::SYS_faccessat | SYS_FACCESSAT2
             )
-            && is_android_selinux_blocked_stat_path(&guest_path)
+            && is_android_selinux_blocked_stat_path(ps.pid, dirfd, &guest_path)
         {
             handle_emulate_ret(ps, &mut cr, -(libc::ENOENT as i64));
             return;
@@ -2178,7 +2190,7 @@ fn handle_seccomp_stop_inner(
         let orig_ptr = regs_get_arg(&cr, 0);
         if orig_ptr != 0 {
             if let Ok(gp) = mem_read_cstr(ps.pid, orig_ptr, PATH_MAX) {
-                if is_android_selinux_blocked_stat_path(&gp) {
+                if is_android_selinux_blocked_stat_path(ps.pid, libc::AT_FDCWD, &gp) {
                     handle_emulate_ret(ps, &mut cr, -(libc::ENOENT as i64));
                     return;
                 }
@@ -2214,7 +2226,7 @@ fn handle_seccomp_stop_inner(
         let orig_ptr = regs_get_arg(&cr, 0);
         if orig_ptr != 0 {
             if let Ok(gp) = mem_read_cstr(ps.pid, orig_ptr, PATH_MAX) {
-                if is_android_selinux_blocked_stat_path(&gp) {
+                if is_android_selinux_blocked_stat_path(ps.pid, libc::AT_FDCWD, &gp) {
                     handle_emulate_ret(ps, &mut cr, -(libc::ENOENT as i64));
                     return;
                 }
@@ -3959,11 +3971,23 @@ mod tests {
         assert!(is_android_selinux_blocked_static_path(
             b"/sys/devices/system/clocksource/clocksource0/current_clocksource"
         ));
-        assert!(is_android_selinux_blocked_stat_path(
+        assert!(is_android_selinux_blocked_stat_norm_path(
             b"/sys/devices/system/clocksource"
         ));
-        assert!(is_android_selinux_blocked_stat_path(
+        assert!(is_android_selinux_blocked_stat_norm_path(
             b"/sys/devices/system/clocksource/clocksource0/current_clocksource"
+        ));
+        assert!(is_android_selinux_blocked_static_path(
+            b"/sys/bus/clocksource"
+        ));
+        assert!(is_android_selinux_blocked_static_path(
+            b"/sys/bus/clocksource/devices/clocksource0/current_clocksource"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/sys/bus/clocksource"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/sys/bus/clocksource/devices/clocksource0/current_clocksource"
         ));
         assert!(is_android_selinux_blocked_static_path(
             b"/sys/fs/cgroup/memory.max"
