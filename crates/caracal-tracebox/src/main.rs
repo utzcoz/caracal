@@ -391,6 +391,8 @@ fn is_android_selinux_blocked_stat_norm_path(norm: &[u8]) -> bool {
         || norm.starts_with(b"/dev/usb/")
         || norm.starts_with(b"/sys/block/zram")
         || norm.starts_with(b"/sys/devices/virtual/block/zram")
+        || norm.starts_with(b"/sys/block/dm-")
+        || norm.starts_with(b"/sys/devices/virtual/block/dm-")
         || norm == b"/sys/class/power_supply"
         || norm.starts_with(b"/sys/class/power_supply/")
         || norm == b"/sys/class/thermal"
@@ -4628,6 +4630,13 @@ mod tests {
         assert!(is_android_selinux_blocked_static_path(
             b"/sys/devices/system/clocksource/clocksource0/current_clocksource"
         ));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/sys/block/dm-0"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/sys/devices/virtual/block/dm-0/queue"
+        ));
+        assert!(is_android_selinux_blocked_static_path(b"/sys/block/dm-0"));
         assert!(is_android_selinux_blocked_stat_norm_path(
             b"/sys/devices/system/clocksource"
         ));

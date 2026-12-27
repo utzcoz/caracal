@@ -324,22 +324,24 @@ fn timeval_to_timespec(tv_sec: i64, tv_usec: i64) -> Option<(i64, i64)> {
 
 pub(crate) fn is_benign_sigsys_probe(nr: u64) -> bool {
     #[cfg(target_arch = "x86_64")]
-    let (rseq_nr, pkey_mprotect_nr, pkey_alloc_nr, pkey_free_nr, userfaultfd_nr, uselib_hit) = (
+    let (rseq_nr, pkey_mprotect_nr, pkey_alloc_nr, pkey_free_nr, userfaultfd_nr, x86_legacy_hit) = (
         334u64,
         329u64,
         330u64,
         331u64,
         323u64,
-        nr == libc::SYS_uselib as u64,
+        nr == libc::SYS_uselib as u64
+            || nr == libc::SYS_ioperm as u64
+            || nr == libc::SYS_iopl as u64,
     );
     #[cfg(target_arch = "aarch64")]
-    let (rseq_nr, pkey_mprotect_nr, pkey_alloc_nr, pkey_free_nr, userfaultfd_nr, uselib_hit) =
+    let (rseq_nr, pkey_mprotect_nr, pkey_alloc_nr, pkey_free_nr, userfaultfd_nr, x86_legacy_hit) =
         (293u64, 288u64, 289u64, 290u64, 282u64, false);
 
     matches!(
         nr,
         425 | 426 | 427 | 435 | 436 | 439 | 444 | 445 | 446 | 447 | 452 | 457 | 458 | 462
-    ) || uselib_hit
+    ) || x86_legacy_hit
         || nr == pkey_mprotect_nr
         || nr == pkey_alloc_nr
         || nr == pkey_free_nr
@@ -1170,7 +1172,16 @@ mod tests {
             assert!(is_benign_sigsys_probe(nr), "expected benign nr={nr}");
         }
         #[cfg(target_arch = "x86_64")]
-        for nr in [323, 329, 330, 331, 334, libc::SYS_uselib as u64] {
+        for nr in [
+            323,
+            329,
+            330,
+            331,
+            334,
+            libc::SYS_uselib as u64,
+            libc::SYS_ioperm as u64,
+            libc::SYS_iopl as u64,
+        ] {
             assert!(is_benign_sigsys_probe(nr), "expected benign nr={nr}");
         }
         #[cfg(target_arch = "aarch64")]
