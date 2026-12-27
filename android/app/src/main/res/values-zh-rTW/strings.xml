@@ -347,4 +347,30 @@
     <string name="settings_theme_system">跟隨系統</string>
     <string name="settings_theme_light">淺色</string>
     <string name="settings_theme_dark">深色</string>
+
+    <!-- Permissions, Shared Folders & Backends -->
+    <string name="settings_perms_header">權限與能力</string>
+    <string name="settings_perm_notifications">通知</string>
+    <string name="settings_perm_microphone">麥克風</string>
+    <string name="settings_perm_camera">相機</string>
+    <string name="settings_perm_all_files">所有檔案存取</string>
+    <string name="settings_perm_granted">已授權</string>
+    <string name="settings_perm_grant">授權</string>
+    <string name="settings_cap_camera_title">相機橋接</string>
+    <string name="settings_cap_camera_subtitle">向 Linux 應用程式掛載 camera.sock。</string>
+    <string name="settings_cap_usb_title">USB 橋接</string>
+    <string name="settings_cap_usb_subtitle">向 Linux 應用程式掛載 usb.sock。</string>
+    <string name="settings_cap_network_title">訪客網路存取</string>
+    <string name="settings_cap_network_subtitle">允許 TCP 存取（關閉後啟用 Landlock ABI 4+ 限制）。</string>
+    <string name="settings_folders_header">共用 Android 資料夾</string>
+    <string name="settings_folders_empty">尚未掛載到 /mnt/android 的資料夾。</string>
+    <string name="settings_folders_mount">掛載資料夾</string>
+    <string name="settings_folders_ro">唯讀</string>
+    <string name="settings_folders_rw">讀寫</string>
+    <string name="settings_folders_remove">移除</string>
+    <string name="settings_backend_header">執行後端</string>
+    <string name="settings_backend_subtitle">選擇可用後端層級或預設使用 Tracebox。</string>
+    <string name="settings_backend_turnip_title">實驗性 Turnip 驅動</string>
+    <string name="settings_backend_turnip_subtitle">可選啟用 Adreno KGSL 存取（預設關閉）。</string>
+    <string name="settings_backend_unavailable">不可用</string>
 </resources>

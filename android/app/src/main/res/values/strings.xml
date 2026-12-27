@@ -354,4 +354,30 @@
     <string name="settings_theme_system">System</string>
     <string name="settings_theme_light">Light</string>
     <string name="settings_theme_dark">Dark</string>
+
+    <!-- Permissions, Shared Folders & Backends -->
+    <string name="settings_perms_header">Permissions &amp; Capabilities</string>
+    <string name="settings_perm_notifications">Notifications</string>
+    <string name="settings_perm_microphone">Microphone</string>
+    <string name="settings_perm_camera">Camera</string>
+    <string name="settings_perm_all_files">All Files Access</string>
+    <string name="settings_perm_granted">Granted</string>
+    <string name="settings_perm_grant">Grant</string>
+    <string name="settings_cap_camera_title">Camera bridge</string>
+    <string name="settings_cap_camera_subtitle">Expose camera.sock to Linux apps.</string>
+    <string name="settings_cap_usb_title">USB bridge</string>
+    <string name="settings_cap_usb_subtitle">Expose usb.sock to Linux apps.</string>
+    <string name="settings_cap_network_title">Guest network access</string>
+    <string name="settings_cap_network_subtitle">Allow TCP access (Landlock ABI 4+ when off).</string>
+    <string name="settings_folders_header">Shared Android Folders</string>
+    <string name="settings_folders_empty">No Android folders mounted under /mnt/android.</string>
+    <string name="settings_folders_mount">Mount folder</string>
+    <string name="settings_folders_ro">Read-only</string>
+    <string name="settings_folders_rw">Read/write</string>
+    <string name="settings_folders_remove">Remove</string>
+    <string name="settings_backend_header">Runtime Backend</string>
+    <string name="settings_backend_subtitle">Select an available backend tier or keep Tracebox.</string>
+    <string name="settings_backend_turnip_title">Experimental Turnip driver</string>
+    <string name="settings_backend_turnip_subtitle">Opt-in Adreno KGSL access (off by default).</string>
+    <string name="settings_backend_unavailable">Unavailable</string>
 </resources>

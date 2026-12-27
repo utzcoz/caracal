@@ -66,6 +66,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.caracal.backend.api.BackendTier
 import dev.caracal.backend.tracebox.SubsystemMigrator
 
 private enum class SettingsSection(
@@ -110,6 +111,12 @@ internal fun SettingsScreen(
     onSelectLanguage: (AppLanguage) -> Unit = {},
     onSelectThemeMode: (AppThemeMode) -> Unit = {},
     onOpenMirrors: () -> Unit = {},
+    permissionsCallbacks: PermissionsCardCallbacks = PermissionsCardCallbacks(),
+    onMountSharedFolder: () -> Unit = {},
+    onToggleSharedFolderReadOnly: (String, Boolean) -> Unit = { _, _ -> },
+    onRemoveSharedFolder: (String) -> Unit = {},
+    onSelectBackend: (BackendTier) -> Unit = {},
+    onToggleTurnip: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val phantom = rememberPhantomProcessStatus()
@@ -227,6 +234,14 @@ internal fun SettingsScreen(
                             }
                             SettingsSection.INPUT_SECURITY -> {
                                 InputAndSecurityCard(state.dnsSummary, state.landlockAbi)
+                                PermissionsAndCapabilitiesCard(state, permissionsCallbacks)
+                                RuntimeBackendCard(
+                                    preferredBackend = state.preferredBackend,
+                                    capabilities = state.backendCapabilities,
+                                    experimentalTurnipEnabled = state.experimentalTurnipEnabled,
+                                    onSelectBackend = onSelectBackend,
+                                    onToggleTurnip = onToggleTurnip,
+                                )
                                 if (phantom.monitoringEnabled) {
                                     BackgroundProcessCard(
                                         summary = localizedPhantomSummary(phantom),
@@ -244,6 +259,14 @@ internal fun SettingsScreen(
                                     onSelectThemeMode = onSelectThemeMode,
                                     onToggleDynamicColor = onToggleDynamicColor,
                                     onToggleUpscale = onToggleUpscale,
+                                )
+                                SharedFoldersCard(
+                                    folders = state.sharedFolders,
+                                    permissions = state.permissions,
+                                    onMountFolder = onMountSharedFolder,
+                                    onToggleReadOnly = onToggleSharedFolderReadOnly,
+                                    onRemoveFolder = onRemoveSharedFolder,
+                                    onOpenAllFilesSettings = permissionsCallbacks.onOpenAllFilesSettings,
                                 )
                                 FilesAndPackagesCard()
                             }
@@ -308,6 +331,28 @@ internal fun SettingsScreen(
                         AboutAndLegalCard(
                             appVersionName = state.appVersionName,
                             onOpenLicenses = onOpenLicenses,
+                        )
+                    }
+                    item(key = "permissions") {
+                        PermissionsAndCapabilitiesCard(state, permissionsCallbacks)
+                    }
+                    item(key = "shared-folders") {
+                        SharedFoldersCard(
+                            folders = state.sharedFolders,
+                            permissions = state.permissions,
+                            onMountFolder = onMountSharedFolder,
+                            onToggleReadOnly = onToggleSharedFolderReadOnly,
+                            onRemoveFolder = onRemoveSharedFolder,
+                            onOpenAllFilesSettings = permissionsCallbacks.onOpenAllFilesSettings,
+                        )
+                    }
+                    item(key = "backends") {
+                        RuntimeBackendCard(
+                            preferredBackend = state.preferredBackend,
+                            capabilities = state.backendCapabilities,
+                            experimentalTurnipEnabled = state.experimentalTurnipEnabled,
+                            onSelectBackend = onSelectBackend,
+                            onToggleTurnip = onToggleTurnip,
                         )
                     }
                     item(key = "advanced") {

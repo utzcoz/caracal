@@ -28,6 +28,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import dev.caracal.backend.api.BackendCapabilities
+import dev.caracal.backend.api.BackendTier
 
 private val CaracalDarkColorScheme =
     darkColorScheme(
@@ -277,4 +279,20 @@ internal data class SettingsUiState(
     val selectedThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val mirrorLabel: String = "",
     val activeOperation: ActiveAppOperation? = null,
+    val permissions: CapabilityPermissionsState = CapabilityPermissionsState(),
+    val cameraBridgeEnabled: Boolean = false,
+    val usbBridgeEnabled: Boolean = false,
+    val guestNetworkEnabled: Boolean = true,
+    val sharedFolders: List<SharedFolderMount> = emptyList(),
+    val preferredBackend: BackendTier = BackendTier.TRACEBOX,
+    val backendCapabilities: List<BackendCapabilities> = emptyList(),
+    val experimentalTurnipEnabled: Boolean = false,
+)
+
+internal data class PermissionsCardCallbacks(
+    val onRequestPermission: (String) -> Unit = {},
+    val onToggleCameraBridge: (Boolean) -> Unit = {},
+    val onToggleUsbBridge: (Boolean) -> Unit = {},
+    val onToggleGuestNetwork: (Boolean) -> Unit = {},
+    val onOpenAllFilesSettings: () -> Unit = {},
 )

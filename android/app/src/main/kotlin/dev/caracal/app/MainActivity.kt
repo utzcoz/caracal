@@ -64,6 +64,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.caracal.backend.api.BackendCapabilities
+import dev.caracal.backend.api.BackendTier
 import dev.caracal.backend.tracebox.DebianMirrorConfig
 import dev.caracal.backend.tracebox.DebianMirrorSelection
 import dev.caracal.backend.tracebox.HostDnsResolver
@@ -117,10 +119,45 @@ class MainActivity : ComponentActivity() {
     private var selectedThemeMode by mutableStateOf(AppThemeMode.SYSTEM)
     private var mirrorSelection by mutableStateOf(DebianMirrorSelection.DEFAULT)
     private var appVersionName by mutableStateOf(DEFAULT_APP_VERSION)
+    private var permissionsState by mutableStateOf(CapabilityPermissionsState())
+    private var cameraBridgeEnabled by mutableStateOf(false)
+    private var usbBridgeEnabled by mutableStateOf(false)
+    private var guestNetworkEnabled by mutableStateOf(true)
+    private var sharedFolders by mutableStateOf<List<SharedFolderMount>>(emptyList())
+    private var preferredBackend by mutableStateOf(BackendTier.TRACEBOX)
+    private var backendCapabilities by mutableStateOf<List<BackendCapabilities>>(emptyList())
+    private var experimentalTurnipEnabled by mutableStateOf(false)
     private var pendingSnackbar by mutableStateOf<Pair<Long, String>?>(null)
     private var snackbarSeq = 0L
     private val storeLogLines = mutableStateListOf<String>()
     private val autostartLogLines = mutableStateListOf<String>()
+
+    private val permissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            permissionsState = RuntimePermissionHelper.queryPermissions(applicationContext)
+        }
+
+    private val folderPickerLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val data = result.data
+            val uri = data?.data
+            if (result.resultCode == RESULT_OK && uri != null) {
+                SafMountManager.persistTreePermission(applicationContext, uri, data.flags)
+                val hostPath = SafMountManager.resolveHostPathFromTreeUri(uri)
+                if (hostPath != null) {
+                    val mount =
+                        SharedFolderMount(
+                            uriString = uri.toString(),
+                            hostPath = hostPath,
+                            guestName = SafMountManager.sanitizeGuestFolderName(hostPath),
+                            readOnly = true,
+                        )
+                    val updated = sharedFolders.filterNot { it.uriString == mount.uriString } + mount
+                    sharedFolders = updated
+                    CapabilityPreferences.saveSharedFolders(applicationContext, updated)
+                }
+            }
+        }
 
     private val mirrorSettingsLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -149,6 +186,13 @@ class MainActivity : ComponentActivity() {
         selectedLanguage = AppLanguageManager.currentLanguage(applicationContext)
         selectedThemeMode = CaracalPreferences.getThemeMode(applicationContext)
         mirrorSelection = CaracalPreferences.getMirrorSelection(applicationContext)
+        permissionsState = RuntimePermissionHelper.queryPermissions(applicationContext)
+        cameraBridgeEnabled = CapabilityPreferences.isCameraBridgeEnabled(applicationContext)
+        usbBridgeEnabled = CapabilityPreferences.isUsbBridgeEnabled(applicationContext)
+        guestNetworkEnabled = CapabilityPreferences.isGuestNetworkEnabled(applicationContext)
+        sharedFolders = CapabilityPreferences.getSharedFolders(applicationContext)
+        preferredBackend = CapabilityPreferences.getPreferredBackendTier(applicationContext)
+        experimentalTurnipEnabled = BackendSelector.isTurnipEnabled(applicationContext)
         appVersionName = readAppVersionName(this)
         migrationStep = getString(R.string.migrating_verifying)
         dnsSummary = getString(R.string.status_unknown)
@@ -179,9 +223,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        ForegroundActivityTracker.set(this)
         selectedLanguage = AppLanguageManager.currentLanguage(applicationContext)
         selectedThemeMode = CaracalPreferences.getThemeMode(applicationContext)
         mirrorSelection = CaracalPreferences.getMirrorSelection(applicationContext)
+        permissionsState = RuntimePermissionHelper.queryPermissions(applicationContext)
         if (screenMode == ScreenMode.SHELL) refreshState()
     }
 
@@ -317,6 +363,14 @@ class MainActivity : ComponentActivity() {
                                         selectedThemeMode = selectedThemeMode,
                                         mirrorLabel = mirrorPresetLabel(this, mirrorSelection.preset),
                                         activeOperation = activeOperation,
+                                        permissions = permissionsState,
+                                        cameraBridgeEnabled = cameraBridgeEnabled,
+                                        usbBridgeEnabled = usbBridgeEnabled,
+                                        guestNetworkEnabled = guestNetworkEnabled,
+                                        sharedFolders = sharedFolders,
+                                        preferredBackend = preferredBackend,
+                                        backendCapabilities = backendCapabilities,
+                                        experimentalTurnipEnabled = experimentalTurnipEnabled,
                                     ),
                                 onCheckUpdates = ::checkSystemUpdates,
                                 onUpgradePackages = ::upgradeSystemPackages,
@@ -348,6 +402,73 @@ class MainActivity : ComponentActivity() {
                                 onResetConfirmed = ::resetEnvironment,
                                 onOpenDiagnostics = {
                                     startActivity(Intent(this, DiagnosticsActivity::class.java))
+                                },
+                                permissionsCallbacks =
+                                    PermissionsCardCallbacks(
+                                        onRequestPermission = { perm -> permissionLauncher.launch(perm) },
+                                        onToggleCameraBridge = { enabled ->
+                                            cameraBridgeEnabled = enabled
+                                            CapabilityPreferences.setCameraBridgeEnabled(
+                                                applicationContext,
+                                                enabled,
+                                            )
+                                        },
+                                        onToggleUsbBridge = { enabled ->
+                                            usbBridgeEnabled = enabled
+                                            CapabilityPreferences.setUsbBridgeEnabled(
+                                                applicationContext,
+                                                enabled,
+                                            )
+                                        },
+                                        onToggleGuestNetwork = { enabled ->
+                                            guestNetworkEnabled = enabled
+                                            CapabilityPreferences.setGuestNetworkEnabled(
+                                                applicationContext,
+                                                enabled,
+                                            )
+                                        },
+                                        onOpenAllFilesSettings = {
+                                            runCatching {
+                                                startActivity(
+                                                    RuntimePermissionHelper.createAllFilesSettingsIntent(
+                                                        this,
+                                                    ),
+                                                )
+                                            }
+                                                .onFailure {
+                                                    runCatching {
+                                                        startActivity(
+                                                            RuntimePermissionHelper
+                                                                .createAllFilesFallbackIntent(),
+                                                        )
+                                                    }
+                                                }
+                                        },
+                                    ),
+                                onMountSharedFolder = {
+                                    runCatching {
+                                        folderPickerLauncher.launch(SafMountManager.createOpenTreeIntent())
+                                    }
+                                },
+                                onToggleSharedFolderReadOnly = { uriStr, ro ->
+                                    val updated = sharedFolders.map {
+                                        if (it.uriString == uriStr) it.copy(readOnly = ro) else it
+                                    }
+                                    sharedFolders = updated
+                                    CapabilityPreferences.saveSharedFolders(applicationContext, updated)
+                                },
+                                onRemoveSharedFolder = { uriStr ->
+                                    val updated = sharedFolders.filterNot { it.uriString == uriStr }
+                                    sharedFolders = updated
+                                    CapabilityPreferences.saveSharedFolders(applicationContext, updated)
+                                },
+                                onSelectBackend = { tier ->
+                                    preferredBackend = tier
+                                    CapabilityPreferences.setPreferredBackendTier(applicationContext, tier)
+                                },
+                                onToggleTurnip = { enabled ->
+                                    experimentalTurnipEnabled = enabled
+                                    BackendSelector.setTurnipEnabled(applicationContext, enabled)
                                 },
                                 modifier = contentModifier,
                             )
@@ -451,6 +572,7 @@ class MainActivity : ComponentActivity() {
             }
                 .getOrDefault(getString(R.string.status_unavailable))
             val caps = backend.probeCapabilities()
+            val allCaps = BackendSelector(applicationContext).probeAll()
             try {
                 val catalog = CatalogManager.loadVerifiedCatalog(applicationContext)
                 val apps = catalog.compatibleApps(hostArch)
@@ -465,6 +587,7 @@ class MainActivity : ComponentActivity() {
                     compositorReady = compReady
                     dnsSummary = dns
                     landlockAbi = caps.landlockAbi
+                    backendCapabilities = allCaps
                 }
             } catch (e: IOException) {
                 Log.w(TAG, "Failed to load catalog: ${e.message}")
