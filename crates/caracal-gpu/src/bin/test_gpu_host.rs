@@ -338,6 +338,40 @@ fn main() {
     }
     assert_eq!(rpc(sock, &info, &[]).0.status, GPU_STATUS_ERR_INVALID);
 
+    // 1 MiB transfer throughput sanity check (16 roundtrips).
+    let bench_size = 1024 * 1024usize;
+    let bench_iters = 16usize;
+    let mut cbench = make_req(GPU_OP_RESOURCE_CREATE_BLOB);
+    cbench.ctx_id = ctx_id;
+    cbench.arg0 = bench_size as u64;
+    let (rbench, _, _) = rpc(sock, &cbench, &[]);
+    assert_eq!(rbench.status, GPU_STATUS_OK);
+    let bench_id = rbench.value0;
+    let bench_payload: Vec<u8> = (0..bench_size).map(|i| (i & 0xFF) as u8).collect();
+    let bench_start = std::time::Instant::now();
+    for _ in 0..bench_iters {
+        let mut bxto = make_req(GPU_OP_TRANSFER_TO_HOST);
+        bxto.ctx_id = ctx_id;
+        bxto.res_id = bench_id;
+        let (br, _, _) = rpc(sock, &bxto, &bench_payload);
+        assert_eq!(br.status, GPU_STATUS_OK);
+
+        let mut bxfrom = make_req(GPU_OP_TRANSFER_FROM_HOST);
+        bxfrom.ctx_id = ctx_id;
+        bxfrom.res_id = bench_id;
+        bxfrom.arg0 = bench_size as u64;
+        let (br2, out2, _) = rpc(sock, &bxfrom, &[]);
+        assert_eq!(br2.status, GPU_STATUS_OK);
+        assert_eq!(out2.len(), bench_size);
+    }
+    let elapsed_s = bench_start.elapsed().as_secs_f64().max(1e-6);
+    let total_mb = (bench_size * bench_iters * 2) as f64 / (1024.0 * 1024.0);
+    let mb_per_s = total_mb / elapsed_s;
+    let mut unref_bench = make_req(GPU_OP_RESOURCE_UNREF);
+    unref_bench.ctx_id = ctx_id;
+    unref_bench.res_id = bench_id;
+    assert_eq!(rpc(sock, &unref_bench, &[]).0.status, GPU_STATUS_OK);
+
     // Leave one dangling resource before disconnect to test cleanup.
     let (leak_res, _, _) = rpc(sock, &cblob, &[]);
     assert_eq!(leak_res.status, GPU_STATUS_OK);
@@ -374,7 +408,7 @@ fn main() {
     let _ = std::fs::remove_dir_all(&temp_dir);
 
     println!(
-        "GPU_HOST_TEST_PASS caps=\"{caps}\" requests={}",
+        "GPU_HOST_TEST_PASS caps=\"{caps}\" requests={} mb_per_s={mb_per_s:.1}",
         server.request_count()
     );
 }

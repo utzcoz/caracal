@@ -151,12 +151,53 @@ struct GpuResource {
     size: usize,
     width: u32,
     height: u32,
+    map: *mut u8,
+    map_len: usize,
+    map_writable: bool,
+    #[cfg(target_os = "android")]
+    is_3d: bool,
+    #[cfg(target_os = "android")]
+    use_ahb: bool,
     #[cfg(target_os = "android")]
     ahb: *mut ahb::AHardwareBuffer,
+    #[cfg(target_os = "android")]
+    ahb_dirty: bool,
 }
 
-#[cfg(target_os = "android")]
 unsafe impl Send for GpuResource {}
+
+fn try_mmap_fd(fd: RawFd, size: usize) -> (*mut u8, usize, bool) {
+    if fd < 0 || size == 0 {
+        return (ptr::null_mut(), 0, false);
+    }
+    let rw = unsafe {
+        libc::mmap(
+            ptr::null_mut(),
+            size,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            fd,
+            0,
+        )
+    };
+    if rw != libc::MAP_FAILED {
+        return (rw.cast::<u8>(), size, true);
+    }
+    let ro = unsafe {
+        libc::mmap(
+            ptr::null_mut(),
+            size,
+            libc::PROT_READ,
+            libc::MAP_SHARED,
+            fd,
+            0,
+        )
+    };
+    if ro != libc::MAP_FAILED {
+        return (ro.cast::<u8>(), size, false);
+    }
+    (ptr::null_mut(), 0, false)
+}
 
 impl GpuResource {
     fn allocate(
@@ -167,12 +208,7 @@ impl GpuResource {
         use_ahb: bool,
     ) -> Result<Self, i32> {
         let fd = create_backing_fd(size)?;
-        #[cfg(target_os = "android")]
-        let ahb_ptr = if use_ahb {
-            ahb::try_alloc(width, height, size, is_3d)
-        } else {
-            ptr::null_mut()
-        };
+        let (map, map_len, map_writable) = try_mmap_fd(fd, size);
         #[cfg(not(target_os = "android"))]
         let _ = (is_3d, use_ahb);
 
@@ -181,8 +217,17 @@ impl GpuResource {
             size,
             width,
             height,
+            map,
+            map_len,
+            map_writable,
             #[cfg(target_os = "android")]
-            ahb: ahb_ptr,
+            is_3d,
+            #[cfg(target_os = "android")]
+            use_ahb,
+            #[cfg(target_os = "android")]
+            ahb: ptr::null_mut(),
+            #[cfg(target_os = "android")]
+            ahb_dirty: false,
         })
     }
 
@@ -194,26 +239,88 @@ impl GpuResource {
         } else {
             fallback_size.min(GPU_MAX_PAYLOAD_USIZE)
         };
+        let (map, map_len, map_writable) = try_mmap_fd(fd, size);
         Ok(Self {
             fd,
             size,
             width: size as u32,
             height: 1,
+            map,
+            map_len,
+            map_writable,
+            #[cfg(target_os = "android")]
+            is_3d: false,
+            #[cfg(target_os = "android")]
+            use_ahb: false,
             #[cfg(target_os = "android")]
             ahb: ptr::null_mut(),
+            #[cfg(target_os = "android")]
+            ahb_dirty: false,
         })
     }
 
-    fn write_at(&self, offset: usize, data: &[u8]) -> Result<(), i32> {
+    #[inline]
+    fn as_slice(&self) -> Option<&[u8]> {
+        if !self.map.is_null() && self.map_len >= self.size {
+            Some(unsafe { core::slice::from_raw_parts(self.map, self.size) })
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn as_mut_slice(&mut self) -> Option<&mut [u8]> {
+        if !self.map.is_null() && self.map_len >= self.size && self.map_writable {
+            Some(unsafe { core::slice::from_raw_parts_mut(self.map, self.size) })
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn mark_ahb_dirty(&mut self) {
+        #[cfg(target_os = "android")]
+        {
+            self.ahb_dirty = true;
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    #[allow(dead_code)]
+    fn ensure_ahb_synced(&mut self) -> *mut ahb::AHardwareBuffer {
+        if !self.use_ahb {
+            return ptr::null_mut();
+        }
+        if self.ahb.is_null() {
+            self.ahb = ahb::try_alloc(self.width, self.height, self.size, self.is_3d);
+            if self.ahb.is_null() {
+                return ptr::null_mut();
+            }
+            self.ahb_dirty = true;
+        }
+        if self.ahb_dirty {
+            if let Some(src) = self.as_slice() {
+                ahb::write_bytes(self.ahb, 0, src);
+                self.ahb_dirty = false;
+            } else if let Ok(data) = self.read_at(0, self.size) {
+                ahb::write_bytes(self.ahb, 0, &data);
+                self.ahb_dirty = false;
+            }
+        }
+        self.ahb
+    }
+
+    fn write_at(&mut self, offset: usize, data: &[u8]) -> Result<(), i32> {
         let end = offset.checked_add(data.len()).ok_or(-libc::EINVAL)?;
         if end > self.size {
             return Err(-libc::EINVAL);
         }
-        pwrite_all(self.fd, data, offset as libc::off_t)?;
-        #[cfg(target_os = "android")]
-        if !self.ahb.is_null() {
-            ahb::write_bytes(self.ahb, offset, data);
+        if let Some(dst) = self.as_mut_slice() {
+            dst[offset..end].copy_from_slice(data);
+        } else {
+            pwrite_all(self.fd, data, offset as libc::off_t)?;
         }
+        self.mark_ahb_dirty();
         Ok(())
     }
 
@@ -222,6 +329,9 @@ impl GpuResource {
             return Err(-libc::EINVAL);
         }
         let actual = len.min(self.size - offset);
+        if let Some(src) = self.as_slice() {
+            return Ok(src[offset..offset + actual].to_vec());
+        }
         let mut out = vec![0u8; actual];
         pread_all(self.fd, &mut out, offset as libc::off_t)?;
         Ok(out)
@@ -238,6 +348,14 @@ impl Drop for GpuResource {
         if !self.ahb.is_null() {
             ahb::release(self.ahb);
             self.ahb = ptr::null_mut();
+        }
+        if !self.map.is_null() && self.map_len > 0 {
+            unsafe {
+                libc::munmap(self.map.cast(), self.map_len);
+            }
+            self.map = ptr::null_mut();
+            self.map_len = 0;
+            self.map_writable = false;
         }
         if self.fd >= 0 {
             unsafe {
@@ -490,24 +608,145 @@ impl Drop for ActiveClientGuard {
     }
 }
 
+const RX_SCRATCH_RETAIN_BYTES: usize = 65_536;
+const RX_SCRATCH_SHRINK_THRESHOLD: usize = 256 * 1024;
+
 fn handle_client(sock_fd: RawFd, shared: Arc<SharedState>) {
     let _guard = ActiveClientGuard::new(Arc::clone(&shared));
     let mut state = ClientState::new();
+    let mut rx_scratch: Vec<u8> = Vec::new();
 
     while !shared.stop_flag.load(Ordering::Acquire) {
-        let Some((req, payload, recvd_fd)) = recv_request(sock_fd, &shared.stop_flag) else {
+        let Some((req, mut recvd_fd)) = recv_req_header(sock_fd, &shared.stop_flag) else {
             break;
         };
         shared.request_count.fetch_add(1, Ordering::Relaxed);
 
+        let payload_len = req.payload_len as usize;
+        let hdr_valid = req.magic == MAGIC_GPU && req.version == PROTO_VERSION;
+
+        if hdr_valid && req.opcode == GPU_OP_TRANSFER_TO_HOST {
+            let offset = usize::try_from(req.arg0).unwrap_or(usize::MAX);
+            let end_opt = offset.checked_add(payload_len);
+            let resp = match (state.resources.get_mut(&req.res_id), end_opt) {
+                (Some(res), Some(end)) if end <= res.size => {
+                    if payload_len == 0 {
+                        ok_resp(0, 0, 0)
+                    } else if let Some(dst) = res.as_mut_slice() {
+                        if !recv_exact_capturing_fd(
+                            sock_fd,
+                            &mut dst[offset..end],
+                            &shared.stop_flag,
+                            &mut recvd_fd,
+                        ) {
+                            close_fd_opt(&mut recvd_fd);
+                            break;
+                        }
+                        res.mark_ahb_dirty();
+                        ok_resp(payload_len as u64, 0, 0)
+                    } else {
+                        rx_scratch.resize(payload_len, 0);
+                        if !recv_exact_capturing_fd(
+                            sock_fd,
+                            &mut rx_scratch[..payload_len],
+                            &shared.stop_flag,
+                            &mut recvd_fd,
+                        ) {
+                            close_fd_opt(&mut recvd_fd);
+                            break;
+                        }
+                        let r = if res.write_at(offset, &rx_scratch[..payload_len]).is_ok() {
+                            ok_resp(payload_len as u64, 0, 0)
+                        } else {
+                            err_resp(GPU_STATUS_ERR_INVALID)
+                        };
+                        if rx_scratch.capacity() > RX_SCRATCH_SHRINK_THRESHOLD {
+                            rx_scratch.shrink_to(RX_SCRATCH_RETAIN_BYTES);
+                        }
+                        r
+                    }
+                }
+                _ => {
+                    if payload_len > 0
+                        && !drain_payload(sock_fd, payload_len, &shared.stop_flag, &mut recvd_fd)
+                    {
+                        close_fd_opt(&mut recvd_fd);
+                        break;
+                    }
+                    err_resp(GPU_STATUS_ERR_INVALID)
+                }
+            };
+            close_fd_opt(&mut recvd_fd);
+            if write_all(sock_fd, as_bytes(&resp)).is_err() {
+                break;
+            }
+            continue;
+        }
+
+        if hdr_valid && req.opcode == GPU_OP_TRANSFER_FROM_HOST {
+            if payload_len > 0
+                && !drain_payload(sock_fd, payload_len, &shared.stop_flag, &mut recvd_fd)
+            {
+                close_fd_opt(&mut recvd_fd);
+                break;
+            }
+            close_fd_opt(&mut recvd_fd);
+            let req_len = req.arg0.min(u64::from(GPU_MAX_PAYLOAD)) as usize;
+            let offset = usize::try_from(req.arg1).unwrap_or(usize::MAX);
+            let send_ok = match state.resources.get(&req.res_id) {
+                Some(res) if offset <= res.size => {
+                    let actual = req_len.min(res.size - offset);
+                    let resp = ok_resp(actual as u64, 0, actual);
+                    if let Some(src) = res.as_slice() {
+                        write_all_vectored(sock_fd, as_bytes(&resp), &src[offset..offset + actual])
+                            .is_ok()
+                    } else if let Ok(bytes) = res.read_at(offset, actual) {
+                        write_all_vectored(sock_fd, as_bytes(&resp), &bytes).is_ok()
+                    } else {
+                        let e = err_resp(GPU_STATUS_ERR_INVALID);
+                        write_all(sock_fd, as_bytes(&e)).is_ok()
+                    }
+                }
+                _ => {
+                    let e = err_resp(GPU_STATUS_ERR_INVALID);
+                    write_all(sock_fd, as_bytes(&e)).is_ok()
+                }
+            };
+            if !send_ok {
+                break;
+            }
+            continue;
+        }
+
+        if payload_len > 0 {
+            rx_scratch.resize(payload_len, 0);
+            if !recv_exact_capturing_fd(
+                sock_fd,
+                &mut rx_scratch[..payload_len],
+                &shared.stop_flag,
+                &mut recvd_fd,
+            ) {
+                close_fd_opt(&mut recvd_fd);
+                break;
+            }
+        }
+        let payload = if payload_len > 0 {
+            &rx_scratch[..payload_len]
+        } else {
+            &[]
+        };
+
         let (resp, resp_payload, export_fd) =
-            dispatch_request(&shared, &mut state, &req, &payload, recvd_fd);
+            dispatch_request(&shared, &mut state, &req, payload, recvd_fd);
+
+        if rx_scratch.capacity() > RX_SCRATCH_SHRINK_THRESHOLD {
+            rx_scratch.shrink_to(RX_SCRATCH_RETAIN_BYTES);
+        }
 
         let send_ok = if let Some(efd) = export_fd {
             send_with_fds(sock_fd, as_bytes(&resp), &[efd]).is_ok()
         } else {
-            write_all(sock_fd, as_bytes(&resp)).is_ok()
-                && (resp_payload.is_empty() || write_all(sock_fd, &resp_payload).is_ok())
+            write_all_vectored(sock_fd, as_bytes(&resp), &resp_payload).is_ok()
         };
         if !send_ok {
             break;
@@ -731,11 +970,11 @@ fn handle_import_fd(
 }
 
 fn handle_transfer_to_host(
-    state: &ClientState,
+    state: &mut ClientState,
     req: &GpuReq,
     payload: &[u8],
 ) -> (GpuResp, Vec<u8>, Option<RawFd>) {
-    let Some(res) = state.resources.get(&req.res_id) else {
+    let Some(res) = state.resources.get_mut(&req.res_id) else {
         return (err_resp(GPU_STATUS_ERR_INVALID), Vec::new(), None);
     };
     let offset = usize::try_from(req.arg0).unwrap_or(usize::MAX);
@@ -816,10 +1055,7 @@ fn recv_exact_capturing_fd(
     true
 }
 
-fn recv_request(
-    sock_fd: RawFd,
-    stop_flag: &AtomicBool,
-) -> Option<(GpuReq, Vec<u8>, Option<RawFd>)> {
+fn recv_req_header(sock_fd: RawFd, stop_flag: &AtomicBool) -> Option<(GpuReq, Option<RawFd>)> {
     let mut hdr_buf = [0u8; size_of::<GpuReq>()];
     let mut captured_fd: Option<RawFd> = None;
     if !recv_exact_capturing_fd(sock_fd, &mut hdr_buf, stop_flag, &mut captured_fd) {
@@ -833,14 +1069,24 @@ fn recv_request(
         let _ = write_all(sock_fd, as_bytes(&resp));
         return None;
     }
-    let mut payload = vec![0u8; req.payload_len as usize];
-    if !payload.is_empty()
-        && !recv_exact_capturing_fd(sock_fd, &mut payload, stop_flag, &mut captured_fd)
-    {
-        close_fd_opt(&mut captured_fd);
-        return None;
+    Some((req, captured_fd))
+}
+
+fn drain_payload(
+    sock_fd: RawFd,
+    mut remaining: usize,
+    stop_flag: &AtomicBool,
+    captured_fd: &mut Option<RawFd>,
+) -> bool {
+    let mut sink = [0u8; 8192];
+    while remaining > 0 {
+        let chunk = remaining.min(sink.len());
+        if !recv_exact_capturing_fd(sock_fd, &mut sink[..chunk], stop_flag, captured_fd) {
+            return false;
+        }
+        remaining -= chunk;
     }
-    Some((req, payload, captured_fd))
+    true
 }
 
 fn create_backing_fd(size: usize) -> Result<RawFd, i32> {
@@ -923,6 +1169,54 @@ fn pread_all(fd: RawFd, buf: &mut [u8], base_off: libc::off_t) -> Result<(), i32
             return Err(-libc::EIO);
         }
         read += n as usize;
+    }
+    Ok(())
+}
+
+fn write_all_vectored(fd: RawFd, hdr: &[u8], body: &[u8]) -> Result<(), i32> {
+    if body.is_empty() {
+        return write_all(fd, hdr);
+    }
+    let total = hdr.len() + body.len();
+    let mut sent = 0usize;
+    while sent < total {
+        let mut iovs = [
+            libc::iovec {
+                iov_base: ptr::null_mut(),
+                iov_len: 0,
+            },
+            libc::iovec {
+                iov_base: ptr::null_mut(),
+                iov_len: 0,
+            },
+        ];
+        let iov_len = if sent < hdr.len() {
+            iovs[0].iov_base = hdr[sent..].as_ptr().cast_mut().cast();
+            iovs[0].iov_len = hdr.len() - sent;
+            iovs[1].iov_base = body.as_ptr().cast_mut().cast();
+            iovs[1].iov_len = body.len();
+            2
+        } else {
+            let body_off = sent - hdr.len();
+            iovs[0].iov_base = body[body_off..].as_ptr().cast_mut().cast();
+            iovs[0].iov_len = body.len() - body_off;
+            1
+        };
+        let mut msg: libc::msghdr = unsafe { zeroed() };
+        msg.msg_iov = iovs.as_mut_ptr();
+        msg.msg_iovlen = iov_len;
+        let n = unsafe { libc::sendmsg(fd, &msg, libc::MSG_NOSIGNAL) };
+        if n < 0 {
+            let err = last_errno();
+            if err == libc::EINTR {
+                continue;
+            }
+            return Err(-err);
+        }
+        if n == 0 {
+            return Err(-libc::EPIPE);
+        }
+        sent += n as usize;
     }
     Ok(())
 }
@@ -1102,7 +1396,8 @@ mod tests {
 
     #[test]
     fn gpu_resource_io_bounds_and_import() {
-        let res = GpuResource::allocate(16, 8, 64, true, false).expect("alloc");
+        let mut res = GpuResource::allocate(16, 8, 64, true, false).expect("alloc");
+        assert!(res.as_slice().is_some());
         assert_eq!(res.dims_packed(), 16u64 | (8u64 << 32));
         res.write_at(4, b"hello").expect("write_at");
         assert_eq!(res.read_at(4, 5).expect("read_at"), b"hello");
@@ -1114,6 +1409,117 @@ mod tests {
         assert!(dup_fd >= 0);
         let imported = GpuResource::from_imported_fd(dup_fd, 8).expect("import");
         assert_eq!(imported.read_at(4, 5).expect("read imported"), b"hello");
+    }
+
+    #[test]
+    fn gpu_server_zero_copy_multimeg_partial_and_drain() {
+        let dir = unique_dir("zc");
+        let mut srv = GpuServer::start(&dir, false).expect("start server");
+        let stream = UnixStream::connect(srv.socket_path()).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        use std::os::fd::AsRawFd;
+        let fd = stream.as_raw_fd();
+
+        let size = 2 * 1024 * 1024usize;
+        let (rblob, _, _) = send_req(
+            fd,
+            GPU_OP_RESOURCE_CREATE_BLOB,
+            0,
+            (size as u64, 0),
+            0,
+            &[],
+            &[],
+        );
+        assert_eq!(rblob.status, GPU_STATUS_OK);
+        let blob_id = rblob.value0;
+
+        let payload: Vec<u8> = (0..size).map(|i| ((i * 31 + 17) & 0xFF) as u8).collect();
+        let (tw, _, _) = send_req(
+            fd,
+            GPU_OP_TRANSFER_TO_HOST,
+            blob_id,
+            (0, 0),
+            0,
+            &payload,
+            &[],
+        );
+        assert_eq!((tw.status, tw.value0), (GPU_STATUS_OK, size as u64));
+
+        // Verify shared fd contains exact bytes without extra copy.
+        let (exp, _, efd) = send_req(fd, GPU_OP_EXPORT_BLOB, blob_id, (0, 0), 0, &[], &[]);
+        assert_eq!(exp.status, GPU_STATUS_OK);
+        let exported_fd = efd.expect("exported fd");
+        let mut sample = [0u8; 64];
+        pread_all(exported_fd, &mut sample, 1024).expect("pread sample");
+        assert_eq!(&sample, &payload[1024..1088]);
+        unsafe { libc::close(exported_fd) };
+
+        // Full readback.
+        let (tr, body, _) = send_req(
+            fd,
+            GPU_OP_TRANSFER_FROM_HOST,
+            blob_id,
+            (size as u64, 0),
+            0,
+            &[],
+            &[],
+        );
+        assert_eq!(tr.status, GPU_STATUS_OK);
+        assert_eq!(body, payload);
+
+        // Partial offset write/read without clobbering neighbors.
+        let patch = b"PATCH-SLICE!";
+        let (pw, _, _) = send_req(
+            fd,
+            GPU_OP_TRANSFER_TO_HOST,
+            blob_id,
+            (4096, 0),
+            0,
+            patch,
+            &[],
+        );
+        assert_eq!(pw.status, GPU_STATUS_OK);
+        let (pr, pbody, _) = send_req(
+            fd,
+            GPU_OP_TRANSFER_FROM_HOST,
+            blob_id,
+            ((patch.len() + 8) as u64, 4092),
+            0,
+            &[],
+            &[],
+        );
+        assert_eq!(pr.status, GPU_STATUS_OK);
+        assert_eq!(&pbody[..4], &payload[4092..4096]);
+        assert_eq!(&pbody[4..4 + patch.len()], patch);
+        assert_eq!(
+            &pbody[4 + patch.len()..],
+            &payload[4096 + patch.len()..4100 + patch.len()]
+        );
+
+        // Invalid res_id and OOB transfer with non-empty payload must drain cleanly.
+        let junk = vec![0x5Au8; 16_384];
+        let (bad_id, _, _) = send_req(fd, GPU_OP_TRANSFER_TO_HOST, 9999, (0, 0), 0, &junk, &[]);
+        assert_eq!(bad_id.status, GPU_STATUS_ERR_INVALID);
+        let (bad_oob, _, _) = send_req(
+            fd,
+            GPU_OP_TRANSFER_TO_HOST,
+            blob_id,
+            ((size - 16) as u64, 0),
+            0,
+            &junk,
+            &[],
+        );
+        assert_eq!(bad_oob.status, GPU_STATUS_ERR_INVALID);
+
+        // Connection stays usable after drained errors.
+        let (ping, _, _) = send_req(fd, GPU_OP_PING, 0, (0xCAFE, 0), 0, &[], &[]);
+        assert_eq!((ping.status, ping.value0), (GPU_STATUS_OK, 0xCAFE));
+
+        drop(stream);
+        srv.stop();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
