@@ -16,7 +16,8 @@ pub enum Pend {
     RestoreTwo,
     LinkFallback,
     ChownFallback,
-    StatNlink,
+    StatFixup,
+    PeerCred,
     BindAlias,
 }
 
@@ -52,10 +53,15 @@ pub struct ProcState {
     pub link_new_host: Vec<u8>,
     pub link_follow: bool,
 
-    // For patching st_nlink/stx_nlink after fallback-copied hardlinks.
+    // For patching st_nlink/stx_nlink and virtual st_uid/st_gid on stat exit.
     pub stat_buf_addr: u64,
     pub stat_is_statx: bool,
-    pub stat_nlink: u32,
+    pub stat_nlink: Option<u32>,
+    pub stat_owner: Option<(u32, u32)>,
+
+    // For virtualizing getsockopt(SOL_SOCKET, SO_PEERCRED).
+    pub peercred_buf_addr: u64,
+    pub peercred_len_addr: u64,
 
     // For aliasing AF_UNIX bind paths that exceed sockaddr_un.sun_path.
     pub bind_alias_link_host: Vec<u8>,
@@ -89,7 +95,10 @@ impl ProcState {
             link_follow: false,
             stat_buf_addr: 0,
             stat_is_statx: false,
-            stat_nlink: 0,
+            stat_nlink: None,
+            stat_owner: None,
+            peercred_buf_addr: 0,
+            peercred_len_addr: 0,
             bind_alias_link_host: Vec::new(),
             bind_alias_target_guest: Vec::new(),
             bind_alias_sock_host: Vec::new(),

@@ -272,7 +272,7 @@ pub fn apply_profile(
                 for p in host_dev {
                     add_path_rule(ruleset_fd, p, dev_rw);
                 }
-                for sub in [b"/tmp".as_slice(), b"/dev/shm", b"/.s"] {
+                for sub in [b"/tmp".as_slice(), b"/dev/shm", b"/.s", b"/var/lib/xkb"] {
                     add_rootfs_sub_rule(ruleset_fd, rootfs, sub, rw_all);
                 }
                 for bind in rw_binds {

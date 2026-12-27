@@ -167,6 +167,12 @@ impl PathCtx {
         let _ = self.add_bind(b"/proc", b"/proc");
         let _ = self.add_bind(b"/dev", b"/dev");
         let _ = self.add_bind(b"/sys", b"/sys");
+        if self.rootfs != b"/" {
+            let mut shm = Vec::with_capacity(self.rootfs.len() + b"/dev/shm".len());
+            shm.extend_from_slice(&self.rootfs);
+            shm.extend_from_slice(b"/dev/shm");
+            let _ = self.add_bind(&shm, b"/dev/shm");
+        }
     }
 
     /// Reverse-translates a host path back to a guest path.
@@ -490,6 +496,10 @@ mod tests {
         assert_eq!(
             ctx.guest_to_host_ex(pid, libc::AT_FDCWD, b"/dev/null", false),
             Ok((b"/dev/null".to_vec(), false))
+        );
+        assert_eq!(
+            ctx.guest_to_host_ex(pid, libc::AT_FDCWD, b"/dev/shm/foo", false),
+            Ok((b"/tmp/dev/shm/foo".to_vec(), false))
         );
         assert_eq!(
             ctx.guest_to_host_ex(pid, libc::AT_FDCWD, b"/sys/kernel", false),
