@@ -52,10 +52,12 @@ case "${FLAVOR}" in
   play)
     PKG="dev.caracal.app.play"
     APK="${ROOT}/android/app/build/outputs/apk/play/debug/app-play-debug.apk"
+    ASSEMBLE_TASK="assemblePlayDebug"
     ;;
   foss)
     PKG="dev.caracal.app.foss"
     APK="${ROOT}/android/app/build/outputs/apk/foss/debug/app-foss-debug.apk"
+    ASSEMBLE_TASK="assembleFossDebug"
     ;;
   *)
     echo "error: unsupported flavor '${FLAVOR}' (expected play or foss)" >&2
@@ -74,7 +76,7 @@ if [[ "$(adb -s "${SERIAL}" get-state 2>/dev/null || true)" != "device" ]]; then
 fi
 
 if [[ ! -f "${APK}" ]]; then
-  echo "error: missing APK ${APK}; build with gradle :app:assemble${FLAVOR^}Debug" >&2
+  echo "error: missing APK ${APK}; build with gradle :app:${ASSEMBLE_TASK}" >&2
   exit 1
 fi
 

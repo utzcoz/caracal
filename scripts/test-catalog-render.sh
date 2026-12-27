@@ -70,7 +70,12 @@ if [[ -z "${SERIAL}" ]]; then
   if [[ "${COUNT}" -eq 1 ]]; then
     SERIAL="$(echo "${ONLINE}" | head -n 1)"
   elif [[ "${COUNT}" -eq 0 && -n "${AVD_NAME}" ]]; then
-    SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+      DEFAULT_SDK_ROOT="${HOME}/Library/Android/sdk"
+    else
+      DEFAULT_SDK_ROOT="${HOME}/Android/Sdk"
+    fi
+    SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-${DEFAULT_SDK_ROOT}}}"
     EMU_BIN="${SDK_ROOT}/emulator/emulator"
     if [[ ! -x "${EMU_BIN}" ]]; then
       echo "error: emulator binary not found at ${EMU_BIN}" >&2
@@ -163,7 +168,14 @@ if ! adb -s "${SERIAL}" shell "run-as ${APP_PKG} test -f files/rootfs/etc/debian
       echo "Downloading pinned Debian 13 (${DEB_ARCH}) rootfs..."
       curl -fsSL -o "${CACHE_DEB}" "${DEBIAN_URL}"
     fi
-    echo "${DEBIAN_SHA256}  ${CACHE_DEB}" | sha256sum --check --strict
+    if command -v sha256sum >/dev/null 2>&1; then
+      echo "${DEBIAN_SHA256}  ${CACHE_DEB}" | sha256sum --check --strict
+    elif command -v shasum >/dev/null 2>&1; then
+      echo "${DEBIAN_SHA256}  ${CACHE_DEB}" | shasum -a 256 -c -
+    else
+      echo "error: neither sha256sum nor shasum found" >&2
+      exit 1
+    fi
     BUNDLE_TAR="${CACHE_DEB}"
   fi
   echo "Staging rootfs tarball ${BUNDLE_TAR} into ${APP_PKG}..."

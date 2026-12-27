@@ -24,6 +24,17 @@ BINS=(
     "libcaracal_shim.so"
 )
 
+sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1"
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1"
+    else
+        echo "error: neither sha256sum nor shasum found" >&2
+        exit 1
+    fi
+}
+
 SUMS_FILE="${OUT_DIR}/SHA256SUMS"
 : > "${SUMS_FILE}"
 
@@ -31,7 +42,7 @@ for bin in "${BINS[@]}"; do
     SRC="${TARGET_DIR}/${bin}"
     if [[ -f "${SRC}" ]]; then
         cp -f "${SRC}" "${OUT_DIR}/${bin}"
-        sha256sum "${OUT_DIR}/${bin}" >> "${SUMS_FILE}"
+        sha256_file "${OUT_DIR}/${bin}" >> "${SUMS_FILE}"
     else
         echo "warning: expected release artifact not found: ${SRC}" >&2
     fi

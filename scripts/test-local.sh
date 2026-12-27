@@ -9,6 +9,38 @@ DEBIAN_SHA256="6fc242d221a673263eabd14a9ad9584d3177c96e5cb504c891497338e2f912f5"
 ROOTFS="/tmp/caracal-test-rootfs"
 BUNDLE_TAR="/tmp/caracal-test-rootfs-bundle.tar.gz"
 
+verify_sha256() {
+  local expected="$1"
+  local file="$2"
+  if command -v sha256sum >/dev/null 2>&1; then
+    echo "${expected}  ${file}" | sha256sum --check --strict
+  elif command -v shasum >/dev/null 2>&1; then
+    echo "${expected}  ${file}" | shasum -a 256 -c -
+  else
+    echo "error: neither sha256sum nor shasum found" >&2
+    exit 1
+  fi
+}
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  echo "=== macOS host detected: running cross-platform checks ==="
+  (cd "${ROOT}" && cargo fmt --all -- --check)
+  bash -n "${ROOT}"/scripts/*.sh "${ROOT}"/prebuilts/*.sh
+  sh -n "${ROOT}"/guest-overlay/usr/local/bin/caracal-*
+  "${ROOT}/catalog/verify-catalog.sh"
+  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    echo "=== Running Linux host runtime suite in Docker ==="
+    docker run --rm --cap-add=SYS_PTRACE --security-opt seccomp=unconfined \
+      -v "${ROOT}:/src" -w /src \
+      "${CARACAL_HOST_DOCKER_IMAGE:-rust:1-bookworm}" \
+      bash -lc './scripts/test-local.sh'
+    exit 0
+  fi
+  echo "note: Linux ptrace/LD_PRELOAD host tests require Linux or Docker." >&2
+  echo "      Start Docker Desktop and re-run ./scripts/test-local.sh for full runtime checks." >&2
+  exit 0
+fi
+
 chmod +x "${ROOT}/guest-overlay/usr/sbin/policy-rc.d" \
   "${ROOT}/guest-overlay/usr/local/bin/sudo" \
   "${ROOT}/guest-overlay/usr/local/bin/caracal-apt"
@@ -54,9 +86,13 @@ if [[ ! -f "${ROOTFS}/etc/debian_version" ]]; then
     echo "Downloading pinned Debian 13 rootfs tarball..."
     curl -fsSL -o "${DEBIAN_TAR}" "${DEBIAN_URL}"
   fi
-  echo "${DEBIAN_SHA256}  ${DEBIAN_TAR}" | sha256sum --check --strict
+  verify_sha256 "${DEBIAN_SHA256}" "${DEBIAN_TAR}"
   mkdir -p "${ROOTFS}"
-  tar -xzf "${DEBIAN_TAR}" -C "${ROOTFS}" --no-same-owner --exclude='dev/*'
+  tar_extract_args=()
+  if tar --version 2>/dev/null | grep -qi gnu; then
+    tar_extract_args+=(--no-same-owner)
+  fi
+  tar -xzf "${DEBIAN_TAR}" -C "${ROOTFS}" "${tar_extract_args[@]}" --exclude='dev/*'
   mkdir -p "${ROOTFS}/proc" "${ROOTFS}/dev" "${ROOTFS}/sys" "${ROOTFS}/tmp"
 fi
 

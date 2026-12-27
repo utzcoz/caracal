@@ -13,7 +13,7 @@ set -euo pipefail
 #   6. Large 32 MB archive integrity (tar -czf + extract under -0 and --uid 1000)
 #
 # Usage:
-#   scripts/test-pressure-pixel.sh --serial <adb-serial> [--pkg <android-pkg>] [--runs <n>]
+#   scripts/test-pressure-pixel.sh [--serial <adb-serial>] [--pkg <android-pkg>] [--runs <n>] [--reuse-rootfs] [<adb-serial>]
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SERIAL="${ANDROID_SERIAL:-}"
@@ -25,8 +25,10 @@ while [[ $# -gt 0 ]]; do
     --serial) SERIAL="$2"; shift 2 ;;
     --pkg) APP_PKG="$2"; shift 2 ;;
     --runs) RUNS="$2"; shift 2 ;;
+    --reuse-rootfs) shift ;;
     -h|--help) sed -n '3,16p' "$0"; exit 0 ;;
-    *) echo "error: unknown option: $1" >&2; exit 2 ;;
+    -*) echo "error: unknown option: $1" >&2; exit 2 ;;
+    *) SERIAL="$1"; shift ;;
   esac
 done
 
@@ -45,7 +47,13 @@ if [[ -z "${APK_PATH}" ]]; then
   echo "error: package ${APP_PKG} not installed on ${SERIAL}" >&2
   exit 1
 fi
-NATIVE_LIB_DIR="$(dirname "${APK_PATH}")/lib/arm64"
+ABI="$(adb -s "${SERIAL}" shell getprop ro.product.cpu.abi | tr -d '\r\n')"
+case "${ABI}" in
+  arm64-v8a) LIB_ARCH="arm64" ;;
+  x86_64) LIB_ARCH="x86_64" ;;
+  *) echo "error: unsupported device ABI '${ABI}'" >&2; exit 1 ;;
+esac
+NATIVE_LIB_DIR="$(dirname "${APK_PATH}")/lib/${LIB_ARCH}"
 
 echo "=== Caracal Linux Pressure Suite ==="
 echo "Serial: ${SERIAL}"

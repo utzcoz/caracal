@@ -16,7 +16,7 @@ set -euo pipefail
 #   --skip-build  Reuse previously built arm64 binaries and only repack rootfs.
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-DOCKER_IMAGE="${CARACAL_ARM64_DOCKER_IMAGE:-clash-verge-arm64-builder:ubuntu22.04}"
+DOCKER_IMAGE="${CARACAL_ARM64_DOCKER_IMAGE:-rust:1-bookworm}"
 BUILD_DIR="${CARACAL_ARM64_BUILD_DIR:-/tmp/caracal-arm64-build}"
 DEBIAN_URL="https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/e36653f9967231373aeba7cff2102fd004ac4f4a/trixie/slim/oci/blobs/rootfs.tar.gz"
 DEBIAN_SHA256="2b70e040f7d132c8d366ee0223462552686510fb372ea5a83822973c30f19e36"
@@ -50,17 +50,47 @@ GUEST_BINS=(
   caracal-gpu-probe
 )
 
+verify_sha256() {
+  local expected="$1"
+  local file="$2"
+  if command -v sha256sum >/dev/null 2>&1; then
+    echo "${expected}  ${file}" | sha256sum --check --strict
+  elif command -v shasum >/dev/null 2>&1; then
+    echo "${expected}  ${file}" | shasum -a 256 -c -
+  else
+    echo "error: neither sha256sum nor shasum found" >&2
+    exit 1
+  fi
+}
+
+tar_extract_args=()
+if tar --version 2>/dev/null | grep -qi gnu; then
+  tar_extract_args+=(--no-same-owner)
+fi
+
 if [[ "${SKIP_BUILD}" -eq 0 ]]; then
   echo "=== 1. Cross-compiling arm64 guest binaries in Docker (${DOCKER_IMAGE}) ==="
-  mkdir -p "${BUILD_DIR}"
+  mkdir -p "${BUILD_DIR}/cargo-registry" "${BUILD_DIR}/target"
   docker run --rm \
     -v "${ROOT}:/src:ro" \
-    -v "${BUILD_DIR}:/build" \
+    -v "${BUILD_DIR}/target:/build/target" \
+    -v "${BUILD_DIR}/cargo-registry:/usr/local/cargo/registry" \
     -w /src \
     -e CARGO_TARGET_DIR=/build/target \
-    -e CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
     "${DOCKER_IMAGE}" \
-    bash -lc 'cargo build --release --target aarch64-unknown-linux-gnu -p caracal-shim -p caracal-compositor -p caracal-gpu && chmod -R a+rX /build/target/aarch64-unknown-linux-gnu/release'
+    bash -lc '
+      set -euo pipefail
+      rustup target add aarch64-unknown-linux-gnu >/dev/null 2>&1 || true
+      if [ "$(uname -m)" != "aarch64" ]; then
+        if ! command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+        fi
+        export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+      fi
+      cargo build --release --target aarch64-unknown-linux-gnu -p caracal-shim -p caracal-compositor -p caracal-gpu
+      chmod -R a+rX /build/target/aarch64-unknown-linux-gnu/release
+    '
 else
   echo "=== 1. Skipping Docker build (--skip-build) ==="
 fi
@@ -95,11 +125,11 @@ if [[ ! -f "${DEBIAN_TAR}" ]]; then
   echo "Downloading pinned Debian 13 arm64 rootfs tarball..."
   curl -fSL --retry 3 --retry-delay 2 --retry-all-errors -o "${DEBIAN_TAR}" "${DEBIAN_URL}"
 fi
-echo "${DEBIAN_SHA256}  ${DEBIAN_TAR}" | sha256sum --check --strict
+verify_sha256 "${DEBIAN_SHA256}" "${DEBIAN_TAR}"
 
 rm -rf "${ROOTFS_DIR}"
 mkdir -p "${ROOTFS_DIR}"
-tar -xzf "${DEBIAN_TAR}" -C "${ROOTFS_DIR}" --no-same-owner --exclude='dev/*'
+tar -xzf "${DEBIAN_TAR}" -C "${ROOTFS_DIR}" "${tar_extract_args[@]}" --exclude='dev/*'
 mkdir -p "${ROOTFS_DIR}/proc" "${ROOTFS_DIR}/dev" "${ROOTFS_DIR}/sys" "${ROOTFS_DIR}/tmp"
 
 cp -a "${ROOT}/guest-overlay/." "${ROOTFS_DIR}/"

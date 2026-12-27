@@ -69,7 +69,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-for tool in keytool openssl base64 realpath; do
+for tool in keytool openssl base64 python3; do
   if ! command -v "${tool}" >/dev/null 2>&1; then
     echo "error: required command '${tool}' not found" >&2
     exit 1
@@ -87,9 +87,13 @@ if [[ "${UPLOAD_GH}" -eq 1 ]]; then
   fi
 fi
 
+canonical_path() {
+  python3 -c 'import os, sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "$1"
+}
+
 # Resolve canonical paths and refuse writing inside the repository.
-ROOT_REAL="$(realpath "${ROOT}")"
-KEYSTORE_REAL="$(realpath -m "${KEYSTORE}")"
+ROOT_REAL="$(canonical_path "${ROOT}")"
+KEYSTORE_REAL="$(canonical_path "${KEYSTORE}")"
 if [[ "${KEYSTORE_REAL}" == "${ROOT_REAL}" || "${KEYSTORE_REAL}" == "${ROOT_REAL}/"* ]]; then
   echo "error: refusing to write signing keystore inside the repository: ${KEYSTORE_REAL}" >&2
   echo "       choose a path outside '${ROOT_REAL}' (default: ~/.caracal-keys/caracal-release.p12)" >&2

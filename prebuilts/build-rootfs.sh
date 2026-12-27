@@ -91,9 +91,32 @@ fi
 
 cp -a "${WORK_DIR}/overlay/." "${ROOTFS_DIR}/"
 
+sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1"
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1"
+    else
+        echo "error: neither sha256sum nor shasum found" >&2
+        exit 1
+    fi
+}
+
+resolve_gnu_tar() {
+    if tar --version 2>/dev/null | grep -qi gnu; then
+        echo "tar"
+    elif command -v gtar >/dev/null 2>&1; then
+        echo "gtar"
+    else
+        echo "error: GNU tar is required for reproducible archives (on macOS: brew install gnu-tar)" >&2
+        exit 1
+    fi
+}
+
+GNU_TAR="$(resolve_gnu_tar)"
 OUT_TAR="${OUT_DIR}/caracal-rootfs-trixie-${ARCH}.tar.zst"
-tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner \
+"${GNU_TAR}" --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner \
     -C "${ROOTFS_DIR}" -cf - . | zstd -T0 -19 -o "${OUT_TAR}"
 
-sha256sum "${OUT_TAR}" | tee "${OUT_DIR}/SHA256SUMS"
+sha256_file "${OUT_TAR}" | tee "${OUT_DIR}/SHA256SUMS"
 echo "Done: ${OUT_TAR}"

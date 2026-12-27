@@ -28,6 +28,41 @@ esac
 
 mkdir -p "${OUT_DIR}" "${WORK_DIR}"
 
+sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1"
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1"
+    else
+        echo "error: neither sha256sum nor shasum found" >&2
+        exit 1
+    fi
+}
+
+verify_sha256() {
+    local expected="$1"
+    local file="$2"
+    if command -v sha256sum >/dev/null 2>&1; then
+        echo "${expected}  ${file}" | sha256sum -c -
+    elif command -v shasum >/dev/null 2>&1; then
+        echo "${expected}  ${file}" | shasum -a 256 -c -
+    else
+        echo "error: neither sha256sum nor shasum found" >&2
+        exit 1
+    fi
+}
+
+resolve_gnu_tar() {
+    if tar --version 2>/dev/null | grep -qi gnu; then
+        echo "tar"
+    elif command -v gtar >/dev/null 2>&1; then
+        echo "gtar"
+    else
+        echo "error: GNU tar is required for reproducible archives (on macOS: brew install gnu-tar)" >&2
+        exit 1
+    fi
+}
+
 if [[ -n "${MESA_SRC_DIR:-}" ]]; then
     SRC_DIR="${MESA_SRC_DIR}"
 else
@@ -41,7 +76,7 @@ else
     if [[ ! -f "${TARBALL_PATH}" ]]; then
         curl --fail --location --retry 3 --output "${TARBALL_PATH}" "${MESA_URL}"
     fi
-    echo "${MESA_SHA256}  ${TARBALL_PATH}" | sha256sum -c -
+    verify_sha256 "${MESA_SHA256}" "${TARBALL_PATH}"
     tar -xf "${TARBALL_PATH}" -C "${WORK_DIR}"
     SRC_DIR="${WORK_DIR}/mesa-${MESA_VERSION}"
 fi
@@ -74,9 +109,10 @@ ninja -C "${BUILD_DIR}"
 echo "Installing Mesa (${ARCH}) to ${OUT_DIR}/sysroot..."
 DESTDIR="${OUT_DIR}/sysroot" ninja -C "${BUILD_DIR}" install
 
+GNU_TAR="$(resolve_gnu_tar)"
 ARCHIVE="${OUT_DIR}/caracal-mesa-${MESA_VERSION}-${ARCH}.tar.xz"
-tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner \
+"${GNU_TAR}" --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner \
     -C "${OUT_DIR}/sysroot" -cJf "${ARCHIVE}" .
 
-sha256sum "${ARCHIVE}" | tee "${OUT_DIR}/SHA256SUMS"
+sha256_file "${ARCHIVE}" | tee "${OUT_DIR}/SHA256SUMS"
 echo "Done: ${ARCHIVE}"
