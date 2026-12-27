@@ -105,6 +105,7 @@ fn build_seccomp_filter_inner(
     trace_sys(&mut f, libc::SYS_utimensat as u32);
     trace_sys(&mut f, SYS_STATX);
     trace_sys(&mut f, libc::SYS_statfs as u32);
+    trace_sys(&mut f, libc::SYS_inotify_add_watch as u32);
     trace_sys(&mut f, libc::SYS_chdir as u32);
     trace_sys(&mut f, libc::SYS_getcwd as u32);
     trace_sys(&mut f, libc::SYS_truncate as u32);
@@ -377,6 +378,7 @@ mod tests {
             libc::SYS_execve,
             libc::SYS_execveat,
             libc::SYS_openat,
+            libc::SYS_inotify_add_watch,
             libc::SYS_bind,
             libc::SYS_connect,
         ] {

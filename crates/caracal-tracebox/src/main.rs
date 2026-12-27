@@ -350,6 +350,9 @@ fn is_android_selinux_blocked_static_path(norm_path: &[u8]) -> bool {
     }
     if norm_path == b"/proc/pressure"
         || norm_path.starts_with(b"/proc/pressure/")
+        || norm_path == b"/proc/sys/fs/inotify/max_user_watches"
+        || norm_path == b"/sys/devices/virtual/dmi"
+        || norm_path.starts_with(b"/sys/devices/virtual/dmi/")
         || norm_path == b"/sys/fs/cgroup"
         || norm_path.starts_with(b"/sys/fs/cgroup/")
     {
@@ -958,6 +961,40 @@ fn resolve_long_unix_connect_err(host_sock: &[u8]) -> i32 {
     }
 }
 
+fn is_zero_capset_bytes(version: u32, pid: i32, current_pid: i32, data: &[u8]) -> bool {
+    if pid != 0 && pid != current_pid {
+        return false;
+    }
+    let expected = match version {
+        0x1998_0330 => 12,
+        0x2007_1026 | 0x2008_0522 => 24,
+        _ => return false,
+    };
+    data.len() == expected && data.iter().all(|&b| b == 0)
+}
+
+fn is_zero_capset(pid: libc::pid_t, hdr_ptr: u64, data_ptr: u64) -> bool {
+    if hdr_ptr == 0 || data_ptr == 0 {
+        return false;
+    }
+    let mut hdr = [0u8; 8];
+    if mem_read(pid, hdr_ptr, &mut hdr).is_err() {
+        return false;
+    }
+    let version = u32::from_ne_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+    let target_pid = i32::from_ne_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
+    let expected = match version {
+        0x1998_0330 => 12,
+        0x2007_1026 | 0x2008_0522 => 24,
+        _ => return false,
+    };
+    let mut data = [0u8; 24];
+    if mem_read(pid, data_ptr, &mut data[..expected]).is_err() {
+        return false;
+    }
+    is_zero_capset_bytes(version, target_pid, pid, &data[..expected])
+}
+
 fn handle_emulate_ret(ps: &mut ProcState, cr: &mut CaracalRegs, ret: i64) {
     ps.pend = Pend::EmuRet;
     ps.emu_ret = ret;
@@ -979,7 +1016,7 @@ fn handle_execve(cfg: &RunnerCfg, ps: &mut ProcState, cr: &mut CaracalRegs, is_e
         0
     };
 
-    let guest_path = match mem_read_cstr(ps.pid, path_ptr, PATH_MAX) {
+    let raw_guest_path = match mem_read_cstr(ps.pid, path_ptr, PATH_MAX) {
         Ok(p) => p,
         Err(_) => {
             handle_emulate_ret(ps, cr, -(libc::EFAULT as i64));
@@ -988,10 +1025,20 @@ fn handle_execve(cfg: &RunnerCfg, ps: &mut ProcState, cr: &mut CaracalRegs, is_e
     };
 
     // Allow our own direct redirect to the loader.
-    if guest_path == cfg.loader_path {
+    if raw_guest_path == cfg.loader_path {
         ps.in_exec_redirect = true;
         return;
     }
+
+    let self_exe = format!("/proc/{}/exe", ps.pid);
+    let guest_path = if (raw_guest_path == b"/proc/self/exe"
+        || raw_guest_path == self_exe.as_bytes())
+        && !ps.guest_exe.is_empty()
+    {
+        ps.guest_exe.clone()
+    } else {
+        raw_guest_path
+    };
 
     let follow = (flags & libc::AT_SYMLINK_NOFOLLOW) == 0;
     let host_exec = match cfg
@@ -1555,7 +1602,14 @@ fn handle_seccomp_stop_inner(
                     };
                     match nr {
                         libc::SYS_capget => 0,
-                        libc::SYS_setgroups | libc::SYS_capset => -(libc::EPERM as i64),
+                        libc::SYS_capset => {
+                            if is_zero_capset(ps.pid, regs_get_arg(&cr, 0), regs_get_arg(&cr, 1)) {
+                                0
+                            } else {
+                                -(libc::EPERM as i64)
+                            }
+                        }
+                        libc::SYS_setgroups => -(libc::EPERM as i64),
                         libc::SYS_setuid | libc::SYS_setfsuid => {
                             if (regs_get_arg(&cr, 0) as u32) == own_uid {
                                 0
@@ -2116,6 +2170,41 @@ fn handle_seccomp_stop_inner(
             if let Ok(gp) = mem_read_cstr(ps.pid, orig_ptr, PATH_MAX) {
                 if is_android_selinux_blocked_open(ps.pid, &gp) {
                     handle_emulate_ret(ps, &mut cr, -(libc::EACCES as i64));
+                    return;
+                }
+            }
+        }
+    }
+
+    if nr == libc::SYS_inotify_add_watch {
+        match rewrite_path_arg(
+            cfg,
+            ps.pid,
+            &mut cr,
+            1,
+            libc::AT_FDCWD,
+            true,
+            scratch,
+            false,
+        ) {
+            Ok(Some(orig1)) => {
+                let _ = regs_set(ps.pid, &cr);
+                ps.restore_arg0_idx = Some(1);
+                ps.restore_arg0_val = orig1;
+                ps.pend = Pend::RestoreOne;
+            }
+            Ok(None) => {}
+            Err(e) => handle_emulate_ret(ps, &mut cr, e as i64),
+        }
+        return;
+    }
+
+    if cfg!(target_os = "android") && nr == libc::SYS_statfs {
+        let orig_ptr = regs_get_arg(&cr, 0);
+        if orig_ptr != 0 {
+            if let Ok(gp) = mem_read_cstr(ps.pid, orig_ptr, PATH_MAX) {
+                if is_android_cgroup_path(&gp) {
+                    handle_emulate_ret(ps, &mut cr, -(libc::ENOENT as i64));
                     return;
                 }
             }
@@ -3340,6 +3429,7 @@ fn profile_syscall_name(nr: libc::c_long) -> String {
         libc::SYS_fchownat => "fchownat",
         libc::SYS_utimensat => "utimensat",
         libc::SYS_statfs => "statfs",
+        libc::SYS_inotify_add_watch => "inotify_add_watch",
         libc::SYS_chdir => "chdir",
         libc::SYS_getcwd => "getcwd",
         libc::SYS_truncate => "truncate",
@@ -3852,6 +3942,15 @@ mod tests {
             b"/proc/pressure/memory"
         ));
         assert!(is_android_selinux_blocked_static_path(
+            b"/proc/sys/fs/inotify/max_user_watches"
+        ));
+        assert!(is_android_selinux_blocked_static_path(
+            b"/sys/devices/virtual/dmi"
+        ));
+        assert!(is_android_selinux_blocked_static_path(
+            b"/sys/devices/virtual/dmi/id/product_name"
+        ));
+        assert!(is_android_selinux_blocked_static_path(
             b"/sys/fs/cgroup/memory.max"
         ));
         assert!(is_android_selinux_blocked_static_path(b"/proc/self/root"));
@@ -3864,6 +3963,17 @@ mod tests {
         assert!(is_android_cgroup_path(b"/sys/fs/cgroup"));
         assert!(is_android_cgroup_path(b"/sys/fs/cgroup/memory.max"));
         assert!(!is_android_cgroup_path(b"/sys/fs/cgroup2"));
+
+        let zeros24 = [0u8; 24];
+        let mut nonzero24 = [0u8; 24];
+        nonzero24[4] = 1;
+        assert!(is_zero_capset_bytes(0x1998_0330, 0, 42, &zeros24[..12]));
+        assert!(is_zero_capset_bytes(0x2007_1026, 42, 42, &zeros24));
+        assert!(is_zero_capset_bytes(0x2008_0522, 0, 42, &zeros24));
+        assert!(!is_zero_capset_bytes(0x2008_0522, 99, 42, &zeros24));
+        assert!(!is_zero_capset_bytes(0x2008_0522, 0, 42, &nonzero24));
+        assert!(!is_zero_capset_bytes(0x2008_0522, 0, 42, &zeros24[..12]));
+        assert!(!is_zero_capset_bytes(0x1234_5678, 0, 42, &zeros24));
 
         assert_eq!(parse_proc_fd_num(b"/proc/self/fd/7"), Some(7));
         assert_eq!(parse_proc_fd_num(b"/proc/1234/fd/42"), Some(42));

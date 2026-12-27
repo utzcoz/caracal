@@ -118,6 +118,33 @@ impl ProcState {
             self.mmap_fd_copy = -1;
         }
     }
+
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    pub fn orig_arg_or(&self, idx: usize, current: u64) -> u64 {
+        if self.restore_arg0_idx == Some(idx) && self.restore_arg0_val != 0 {
+            self.restore_arg0_val
+        } else if self.restore_arg1_idx == Some(idx) && self.restore_arg1_val != 0 {
+            self.restore_arg1_val
+        } else {
+            current
+        }
+    }
+
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    pub fn clear_pending_rewrite(&mut self) {
+        self.pend = Pend::None;
+        self.restore_arg0_idx = None;
+        self.restore_arg0_val = 0;
+        self.restore_arg1_idx = None;
+        self.restore_arg1_val = 0;
+        self.stat_buf_addr = 0;
+        self.stat_is_statx = false;
+        self.stat_nlink = None;
+        self.stat_owner = None;
+        self.link_old_host.clear();
+        self.link_new_host.clear();
+        self.link_follow = false;
+    }
 }
 
 impl Drop for ProcState {
@@ -185,7 +212,8 @@ pub fn handle_sigsys(ps: &mut ProcState, _fake_root: bool, verbose: bool) -> boo
                 return true;
             }
             libc::SYS_open => {
-                let path = regs_get_arg(&cr, 0);
+                let path = ps.orig_arg_or(0, regs_get_arg(&cr, 0));
+                ps.clear_pending_rewrite();
                 let flags = regs_get_arg(&cr, 1);
                 let mode = regs_get_arg(&cr, 2);
                 regs_rewind_syscall(&mut cr);
@@ -198,7 +226,8 @@ pub fn handle_sigsys(ps: &mut ProcState, _fake_root: bool, verbose: bool) -> boo
                 return false;
             }
             libc::SYS_creat => {
-                let path = regs_get_arg(&cr, 0);
+                let path = ps.orig_arg_or(0, regs_get_arg(&cr, 0));
+                ps.clear_pending_rewrite();
                 let mode = regs_get_arg(&cr, 1);
                 regs_rewind_syscall(&mut cr);
                 regs_set_nr(&mut cr, libc::SYS_openat as u64);
@@ -214,7 +243,8 @@ pub fn handle_sigsys(ps: &mut ProcState, _fake_root: bool, verbose: bool) -> boo
                 return false;
             }
             libc::SYS_stat => {
-                let path = regs_get_arg(&cr, 0);
+                let path = ps.orig_arg_or(0, regs_get_arg(&cr, 0));
+                ps.clear_pending_rewrite();
                 let st = regs_get_arg(&cr, 1);
                 regs_rewind_syscall(&mut cr);
                 regs_set_nr(&mut cr, libc::SYS_newfstatat as u64);
@@ -226,7 +256,8 @@ pub fn handle_sigsys(ps: &mut ProcState, _fake_root: bool, verbose: bool) -> boo
                 return false;
             }
             libc::SYS_lstat => {
-                let path = regs_get_arg(&cr, 0);
+                let path = ps.orig_arg_or(0, regs_get_arg(&cr, 0));
+                ps.clear_pending_rewrite();
                 let st = regs_get_arg(&cr, 1);
                 regs_rewind_syscall(&mut cr);
                 regs_set_nr(&mut cr, libc::SYS_newfstatat as u64);
@@ -238,7 +269,8 @@ pub fn handle_sigsys(ps: &mut ProcState, _fake_root: bool, verbose: bool) -> boo
                 return false;
             }
             libc::SYS_access => {
-                let path = regs_get_arg(&cr, 0);
+                let path = ps.orig_arg_or(0, regs_get_arg(&cr, 0));
+                ps.clear_pending_rewrite();
                 let mode = regs_get_arg(&cr, 1);
                 regs_rewind_syscall(&mut cr);
                 regs_set_nr(&mut cr, libc::SYS_faccessat as u64);
@@ -250,7 +282,8 @@ pub fn handle_sigsys(ps: &mut ProcState, _fake_root: bool, verbose: bool) -> boo
                 return false;
             }
             libc::SYS_readlink => {
-                let path = regs_get_arg(&cr, 0);
+                let path = ps.orig_arg_or(0, regs_get_arg(&cr, 0));
+                ps.clear_pending_rewrite();
                 let buf = regs_get_arg(&cr, 1);
                 let sz = regs_get_arg(&cr, 2);
                 regs_rewind_syscall(&mut cr);
@@ -263,7 +296,8 @@ pub fn handle_sigsys(ps: &mut ProcState, _fake_root: bool, verbose: bool) -> boo
                 return false;
             }
             libc::SYS_mkdir => {
-                let path = regs_get_arg(&cr, 0);
+                let path = ps.orig_arg_or(0, regs_get_arg(&cr, 0));
+                ps.clear_pending_rewrite();
                 let mode = regs_get_arg(&cr, 1);
                 regs_rewind_syscall(&mut cr);
                 regs_set_nr(&mut cr, libc::SYS_mkdirat as u64);
@@ -274,7 +308,8 @@ pub fn handle_sigsys(ps: &mut ProcState, _fake_root: bool, verbose: bool) -> boo
                 return false;
             }
             libc::SYS_rmdir => {
-                let path = regs_get_arg(&cr, 0);
+                let path = ps.orig_arg_or(0, regs_get_arg(&cr, 0));
+                ps.clear_pending_rewrite();
                 regs_rewind_syscall(&mut cr);
                 regs_set_nr(&mut cr, libc::SYS_unlinkat as u64);
                 regs_set_arg(&mut cr, 0, at_fdcwd);
@@ -284,7 +319,8 @@ pub fn handle_sigsys(ps: &mut ProcState, _fake_root: bool, verbose: bool) -> boo
                 return false;
             }
             libc::SYS_unlink => {
-                let path = regs_get_arg(&cr, 0);
+                let path = ps.orig_arg_or(0, regs_get_arg(&cr, 0));
+                ps.clear_pending_rewrite();
                 regs_rewind_syscall(&mut cr);
                 regs_set_nr(&mut cr, libc::SYS_unlinkat as u64);
                 regs_set_arg(&mut cr, 0, at_fdcwd);
@@ -294,8 +330,9 @@ pub fn handle_sigsys(ps: &mut ProcState, _fake_root: bool, verbose: bool) -> boo
                 return false;
             }
             libc::SYS_rename => {
-                let oldp = regs_get_arg(&cr, 0);
-                let newp = regs_get_arg(&cr, 1);
+                let oldp = ps.orig_arg_or(0, regs_get_arg(&cr, 0));
+                let newp = ps.orig_arg_or(1, regs_get_arg(&cr, 1));
+                ps.clear_pending_rewrite();
                 regs_rewind_syscall(&mut cr);
                 regs_set_nr(&mut cr, libc::SYS_renameat as u64);
                 regs_set_arg(&mut cr, 0, at_fdcwd);
@@ -307,7 +344,8 @@ pub fn handle_sigsys(ps: &mut ProcState, _fake_root: bool, verbose: bool) -> boo
             }
             libc::SYS_symlink => {
                 let target = regs_get_arg(&cr, 0);
-                let linkp = regs_get_arg(&cr, 1);
+                let linkp = ps.orig_arg_or(1, regs_get_arg(&cr, 1));
+                ps.clear_pending_rewrite();
                 regs_rewind_syscall(&mut cr);
                 regs_set_nr(&mut cr, libc::SYS_symlinkat as u64);
                 regs_set_arg(&mut cr, 0, target);
@@ -317,8 +355,9 @@ pub fn handle_sigsys(ps: &mut ProcState, _fake_root: bool, verbose: bool) -> boo
                 return false;
             }
             libc::SYS_link => {
-                let oldp = regs_get_arg(&cr, 0);
-                let newp = regs_get_arg(&cr, 1);
+                let oldp = ps.orig_arg_or(0, regs_get_arg(&cr, 0));
+                let newp = ps.orig_arg_or(1, regs_get_arg(&cr, 1));
+                ps.clear_pending_rewrite();
                 regs_rewind_syscall(&mut cr);
                 regs_set_nr(&mut cr, libc::SYS_linkat as u64);
                 regs_set_arg(&mut cr, 0, at_fdcwd);
@@ -330,7 +369,8 @@ pub fn handle_sigsys(ps: &mut ProcState, _fake_root: bool, verbose: bool) -> boo
                 return false;
             }
             libc::SYS_chmod => {
-                let path = regs_get_arg(&cr, 0);
+                let path = ps.orig_arg_or(0, regs_get_arg(&cr, 0));
+                ps.clear_pending_rewrite();
                 let mode = regs_get_arg(&cr, 1);
                 regs_rewind_syscall(&mut cr);
                 regs_set_nr(&mut cr, libc::SYS_fchmodat as u64);
@@ -343,11 +383,13 @@ pub fn handle_sigsys(ps: &mut ProcState, _fake_root: bool, verbose: bool) -> boo
             }
             libc::SYS_chown | libc::SYS_lchown => {
                 if fake_root {
+                    ps.clear_pending_rewrite();
                     regs_set_ret(&mut cr, 0);
                     let _ = regs_set(ps.pid, &cr);
                     return false;
                 }
-                let path = regs_get_arg(&cr, 0);
+                let path = ps.orig_arg_or(0, regs_get_arg(&cr, 0));
+                ps.clear_pending_rewrite();
                 let owner = regs_get_arg(&cr, 1);
                 let group = regs_get_arg(&cr, 2);
                 let flags = if nr as libc::c_long == libc::SYS_lchown {
@@ -485,4 +527,46 @@ pub fn handle_sigsys(ps: &mut ProcState, _fake_root: bool, verbose: bool) -> boo
     regs_set_ret(&mut cr, -(libc::ENOSYS as i64));
     let _ = regs_set(ps.pid, &cr);
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn orig_arg_or_and_clear_pending_rewrite() {
+        let mut ps = ProcState::new(42, b"/usr/bin/app".to_vec());
+        ps.pend = Pend::StatFixup;
+        ps.restore_arg0_idx = Some(0);
+        ps.restore_arg0_val = 0x1000;
+        ps.restore_arg1_idx = Some(1);
+        ps.restore_arg1_val = 0x2000;
+        ps.stat_buf_addr = 0x3000;
+        ps.stat_nlink = Some(2);
+        ps.stat_owner = Some((1000, 1000));
+        ps.link_old_host = b"/old".to_vec();
+        ps.link_new_host = b"/new".to_vec();
+        ps.link_follow = true;
+
+        assert_eq!(ps.orig_arg_or(0, 0x9999), 0x1000);
+        assert_eq!(ps.orig_arg_or(1, 0x8888), 0x2000);
+        assert_eq!(ps.orig_arg_or(2, 0x7777), 0x7777);
+
+        // Zero saved value must fall back to current register value.
+        ps.restore_arg0_val = 0;
+        assert_eq!(ps.orig_arg_or(0, 0x9999), 0x9999);
+
+        ps.clear_pending_rewrite();
+        assert!(ps.pend == Pend::None);
+        assert_eq!(ps.restore_arg0_idx, None);
+        assert_eq!(ps.restore_arg0_val, 0);
+        assert_eq!(ps.restore_arg1_idx, None);
+        assert_eq!(ps.restore_arg1_val, 0);
+        assert_eq!(ps.stat_buf_addr, 0);
+        assert_eq!(ps.stat_nlink, None);
+        assert_eq!(ps.stat_owner, None);
+        assert!(ps.link_old_host.is_empty());
+        assert!(ps.link_new_host.is_empty());
+        assert!(!ps.link_follow);
+    }
 }
