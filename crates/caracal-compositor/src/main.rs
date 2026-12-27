@@ -7,17 +7,17 @@ mod xwayland;
 use caracal_proto::{
     as_bytes, from_bytes_copy, recv_with_fds, trailer_offset, trailer_write_lock,
     trailer_write_unlock, validate_hdr, validate_present_meta, CtrlDisplayMetrics,
-    CtrlWindowCreate, CtrlWindowId, CtrlWindowResize, InputMsg, MsgHdr, PresentFrame, PresentHello,
-    PresentMeta, PresentRelease, PresentTrailer, CTRL_CLIPBOARD_SET, CTRL_DISPLAY_METRICS,
-    CTRL_IME_COMMIT, CTRL_MAX_CLIP_BYTES, CTRL_WINDOW_ACTIVATE, CTRL_WINDOW_CREATE,
-    CTRL_WINDOW_DESTROY, CTRL_WINDOW_RESIZE, CTRL_WINDOW_TITLE, INPUT_AXIS_DEFER_FRAME,
-    INPUT_AXIS_FIXED256, INPUT_BTN_TAP, INPUT_KEY, INPUT_KEY_HAS_MODS, INPUT_PTR_AXIS,
-    INPUT_PTR_BUTTON, INPUT_PTR_LEAVE, INPUT_PTR_MOTION, INPUT_READY, INPUT_TOUCH_CANCEL,
-    INPUT_TOUCH_DOWN, INPUT_TOUCH_FRAME, INPUT_TOUCH_MOTION, INPUT_TOUCH_UP, MAGIC_CTRL,
-    MAGIC_INPUT, MAGIC_META, MAGIC_TRLR, PRESENT_ACK, PRESENT_FMT_BGRA_PASSTHROUGH,
-    PRESENT_FMT_SLOT_DAMAGE, PRESENT_FMT_SWAPCHAIN, PRESENT_FRAME_BGRA, PRESENT_FRAME_MAGIC,
-    PRESENT_FRAME_OPAQUE, PRESENT_HELLO_SWAPCHAIN, PRESENT_RELEASE_MAGIC, PRESENT_REL_UNUSABLE,
-    PRESENT_SWAPCHAIN_SLOTS, PROTO_VERSION,
+    CtrlWindowCreate, CtrlWindowId, CtrlWindowResize, InputMsg, MsgHdr, PresentDamage,
+    PresentFrame, PresentHello, PresentMeta, PresentRelease, PresentTrailer, CTRL_CLIPBOARD_SET,
+    CTRL_DISPLAY_METRICS, CTRL_IME_COMMIT, CTRL_MAX_CLIP_BYTES, CTRL_WINDOW_ACTIVATE,
+    CTRL_WINDOW_CREATE, CTRL_WINDOW_DESTROY, CTRL_WINDOW_RESIZE, CTRL_WINDOW_TITLE,
+    INPUT_AXIS_DEFER_FRAME, INPUT_AXIS_FIXED256, INPUT_BTN_TAP, INPUT_KEY, INPUT_KEY_HAS_MODS,
+    INPUT_PTR_AXIS, INPUT_PTR_BUTTON, INPUT_PTR_LEAVE, INPUT_PTR_MOTION, INPUT_READY,
+    INPUT_TOUCH_CANCEL, INPUT_TOUCH_DOWN, INPUT_TOUCH_FRAME, INPUT_TOUCH_MOTION, INPUT_TOUCH_UP,
+    MAGIC_CTRL, MAGIC_INPUT, MAGIC_META, MAGIC_TRLR, PRESENT_ACK, PRESENT_FMT_BGRA_PASSTHROUGH,
+    PRESENT_FMT_SLOT_DAMAGE, PRESENT_FMT_SWAPCHAIN, PRESENT_FRAME_BGRA, PRESENT_FRAME_HAS_DAMAGE,
+    PRESENT_FRAME_MAGIC, PRESENT_FRAME_OPAQUE, PRESENT_HELLO_SWAPCHAIN, PRESENT_RELEASE_MAGIC,
+    PRESENT_REL_UNUSABLE, PRESENT_SWAPCHAIN_SLOTS, PROTO_VERSION,
 };
 use clipboard::ClipboardState;
 use ime::ImeState;
@@ -148,6 +148,154 @@ fn send_all_blocking(fd: RawFd, data: &[u8]) -> Result<(), ()> {
         sent += rc as usize;
     }
     Ok(())
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+struct DamageRect {
+    x0: u32,
+    y0: u32,
+    x1: u32,
+    y1: u32,
+}
+
+impl DamageRect {
+    fn full(w: u32, h: u32) -> Self {
+        Self {
+            x0: 0,
+            y0: 0,
+            x1: w,
+            y1: h,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.x0 >= self.x1 || self.y0 >= self.y1
+    }
+
+    fn width(&self) -> u32 {
+        self.x1.saturating_sub(self.x0)
+    }
+
+    fn height(&self) -> u32 {
+        self.y1.saturating_sub(self.y0)
+    }
+
+    fn union(self, other: Self) -> Self {
+        if self.is_empty() {
+            return other;
+        }
+        if other.is_empty() {
+            return self;
+        }
+        Self {
+            x0: self.x0.min(other.x0),
+            y0: self.y0.min(other.y0),
+            x1: self.x1.max(other.x1),
+            y1: self.y1.max(other.y1),
+        }
+    }
+
+    fn clamp(self, w: u32, h: u32) -> Self {
+        let x0 = self.x0.min(w);
+        let y0 = self.y0.min(h);
+        let x1 = self.x1.min(w).max(x0);
+        let y1 = self.y1.min(h).max(y0);
+        Self { x0, y0, x1, y1 }
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    fn from_i32_rect(
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        scale: i32,
+        crop_x: u32,
+        crop_y: u32,
+        eff_w: u32,
+        eff_h: u32,
+    ) -> Self {
+        if w <= 0 || h <= 0 {
+            return Self::default();
+        }
+        let mut raw = None;
+        accum_raw_damage(&mut raw, x, y, w, h);
+        raw.map_or_else(Self::default, |r| {
+            raw_damage_to_rect(r, scale, crop_x, crop_y, eff_w, eff_h)
+        })
+    }
+}
+
+fn accum_raw_damage(dst: &mut Option<(i64, i64, i64, i64)>, x: i32, y: i32, w: i32, h: i32) {
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let nx0 = i64::from(x);
+    let ny0 = i64::from(y);
+    let nx1 = nx0.saturating_add(i64::from(w));
+    let ny1 = ny0.saturating_add(i64::from(h));
+    *dst = Some(match *dst {
+        Some((ox0, oy0, ox1, oy1)) => (ox0.min(nx0), oy0.min(ny0), ox1.max(nx1), oy1.max(ny1)),
+        None => (nx0, ny0, nx1, ny1),
+    });
+}
+
+fn raw_damage_to_rect(
+    raw: (i64, i64, i64, i64),
+    scale: i32,
+    crop_x: u32,
+    crop_y: u32,
+    eff_w: u32,
+    eff_h: u32,
+) -> DamageRect {
+    if eff_w == 0 || eff_h == 0 {
+        return DamageRect::default();
+    }
+    let s = i64::from(scale.max(1));
+    let bx0 = raw.0.saturating_mul(s);
+    let by0 = raw.1.saturating_mul(s);
+    let bx1 = raw.2.saturating_mul(s);
+    let by1 = raw.3.saturating_mul(s);
+    let cx = i64::from(crop_x);
+    let cy = i64::from(crop_y);
+    let ew = i64::from(eff_w);
+    let eh = i64::from(eff_h);
+    let rx0 = bx0.saturating_sub(cx).clamp(0, ew) as u32;
+    let ry0 = by0.saturating_sub(cy).clamp(0, eh) as u32;
+    let rx1 = bx1.saturating_sub(cx).clamp(0, ew) as u32;
+    let ry1 = by1.saturating_sub(cy).clamp(0, eh) as u32;
+    if rx0 >= rx1 || ry0 >= ry1 {
+        DamageRect::default()
+    } else {
+        DamageRect {
+            x0: rx0,
+            y0: ry0,
+            x1: rx1,
+            y1: ry1,
+        }
+    }
+}
+
+fn plan_slot_update(
+    slot_initialized: bool,
+    slot_last_fmt: u16,
+    slot_dirty: Option<DamageRect>,
+    fmt_flags: u16,
+    copy_w: u32,
+    copy_h: u32,
+    unpresented: Option<DamageRect>,
+) -> (DamageRect, DamageRect) {
+    if !slot_initialized || slot_last_fmt != fmt_flags {
+        let full = DamageRect::full(copy_w, copy_h);
+        (full, full)
+    } else {
+        let copy_rect = slot_dirty.unwrap_or_default().clamp(copy_w, copy_h);
+        let frame_dmg = unpresented
+            .unwrap_or_else(|| DamageRect::full(copy_w, copy_h))
+            .clamp(copy_w, copy_h);
+        (copy_rect, frame_dmg)
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -473,6 +621,9 @@ struct SwapSlot {
     map: *mut u8,
     size: usize,
     in_flight: bool,
+    initialized: bool,
+    dirty: Option<DamageRect>,
+    last_fmt_flags: u16,
 }
 
 impl SwapSlot {
@@ -481,6 +632,9 @@ impl SwapSlot {
             map: ptr::null_mut(),
             size: 0,
             in_flight: false,
+            initialized: false,
+            dirty: None,
+            last_fmt_flags: 0,
         }
     }
 
@@ -491,6 +645,9 @@ impl SwapSlot {
             self.size = 0;
         }
         self.in_flight = false;
+        self.initialized = false;
+        self.dirty = None;
+        self.last_fmt_flags = 0;
     }
 }
 
@@ -513,6 +670,9 @@ struct WindowState {
     base_h: u32,
 
     pending_buffer: Option<Option<wl_buffer::WlBuffer>>,
+    pending_surface_damage: Option<(i64, i64, i64, i64)>,
+    pending_buffer_damage: Option<(i64, i64, i64, i64)>,
+    pending_damage_seen: bool,
     pending_callbacks: Vec<wl_callback::WlCallback>,
     active_callbacks: Vec<wl_callback::WlCallback>,
 
@@ -547,6 +707,10 @@ struct WindowState {
     release_buf: [u8; size_of::<PresentRelease>()],
     release_got: usize,
     retained_swap_buf: Option<RetainedSwapBuffer>,
+    memfd_initialized: bool,
+    last_crop: (u32, u32, u32, u32),
+    unpresented_damage: Option<DamageRect>,
+    damage_seq: u32,
 
     // Staging buffer when commit arrives before present.sock handshake completes
     // or while all 3 swapchain slots are in flight.
@@ -575,6 +739,9 @@ impl WindowState {
             base_w: 0,
             base_h: 0,
             pending_buffer: None,
+            pending_surface_damage: None,
+            pending_buffer_damage: None,
+            pending_damage_seen: false,
             pending_callbacks: Vec::new(),
             active_callbacks: Vec::new(),
             token: 0,
@@ -605,6 +772,10 @@ impl WindowState {
             release_buf: [0u8; size_of::<PresentRelease>()],
             release_got: 0,
             retained_swap_buf: None,
+            memfd_initialized: false,
+            last_crop: (0, 0, 0, 0),
+            unpresented_damage: None,
+            damage_seq: 0,
             staging_rgba: Vec::new(),
             staging_w: 0,
             staging_h: 0,
@@ -650,7 +821,83 @@ impl WindowState {
         self.meta_got = 0;
         self.release_got = 0;
         self.next_slot = 0;
+        self.memfd_initialized = false;
+        self.last_crop = (0, 0, 0, 0);
+        self.unpresented_damage = None;
+        self.damage_seq = 0;
         self.release_retained_swap_buf();
+    }
+
+    fn record_damage(&mut self, rect: DamageRect) {
+        if rect.is_empty() {
+            return;
+        }
+        for slot in &mut self.swap_slots {
+            slot.dirty = Some(match slot.dirty {
+                Some(prev) => prev.union(rect),
+                None => rect,
+            });
+        }
+        self.unpresented_damage = Some(match self.unpresented_damage {
+            Some(prev) => prev.union(rect),
+            None => rect,
+        });
+    }
+
+    fn compute_commit_damage(&mut self, cx: u32, cy: u32, eff_w: u32, eff_h: u32) -> DamageRect {
+        let surf_raw = self.pending_surface_damage.take();
+        let buf_raw = self.pending_buffer_damage.take();
+        let seen = std::mem::replace(&mut self.pending_damage_seen, false);
+        let crop_changed = self.last_crop != (cx, cy, eff_w, eff_h);
+        self.last_crop = (cx, cy, eff_w, eff_h);
+        if !seen || !self.created || crop_changed {
+            return DamageRect::full(eff_w, eff_h);
+        }
+        let mut rect = DamageRect::default();
+        if let Some(sr) = surf_raw {
+            rect = rect.union(raw_damage_to_rect(
+                sr,
+                self.buffer_scale,
+                cx,
+                cy,
+                eff_w,
+                eff_h,
+            ));
+        }
+        if let Some(br) = buf_raw {
+            rect = rect.union(raw_damage_to_rect(br, 1, cx, cy, eff_w, eff_h));
+        }
+        rect
+    }
+
+    fn write_slot_damage_trailer(&mut self, slot: usize, dmg: DamageRect) -> u16 {
+        if !self.host_supports_slot_damage {
+            return 0;
+        }
+        let tr_off = trailer_offset(self.meta.stride_bytes, self.meta.height);
+        let dst_ptr = self.swap_slots[slot].map;
+        let dst_len = self.swap_slots[slot].size;
+        if dst_ptr.is_null() || tr_off.saturating_add(size_of::<PresentDamage>()) > dst_len {
+            return 0;
+        }
+        self.damage_seq = self.damage_seq.wrapping_add(1).max(1);
+        let trailer = PresentDamage {
+            magic: MAGIC_TRLR,
+            seq: self.damage_seq,
+            x: dmg.x0,
+            y: dmg.y0,
+            width: dmg.width(),
+            height: dmg.height(),
+            reserved: [0; 2],
+        };
+        unsafe {
+            ptr::copy_nonoverlapping(
+                as_bytes(&trailer).as_ptr(),
+                dst_ptr.add(tr_off),
+                size_of::<PresentDamage>(),
+            );
+        }
+        PRESENT_FRAME_HAS_DAMAGE
     }
 
     fn release_retained_swap_buf(&mut self) {
@@ -736,6 +983,8 @@ impl WindowState {
             if dst_ptr.is_null() || dst_stride * (copy_h as usize) > dst_len {
                 return;
             }
+            let full = DamageRect::full(copy_w, copy_h);
+            self.record_damage(full);
             unsafe {
                 if src_stride == dst_stride && row_bytes == src_stride {
                     ptr::copy_nonoverlapping(rgba.as_ptr(), dst_ptr, row_bytes * (copy_h as usize));
@@ -749,7 +998,12 @@ impl WindowState {
                     }
                 }
             }
-            let _ = self.send_present_frame(slot, 0);
+            self.swap_slots[slot].initialized = true;
+            self.swap_slots[slot].dirty = None;
+            self.swap_slots[slot].last_fmt_flags = 0;
+            self.unpresented_damage = None;
+            let dmg_flag = self.write_slot_damage_trailer(slot, full);
+            let _ = self.send_present_frame(slot, dmg_flag);
             return;
         }
 
@@ -1664,19 +1918,45 @@ impl CompState {
                                     };
                                     let dst_slice =
                                         unsafe { std::slice::from_raw_parts_mut(dst_ptr, dst_len) };
-                                    let frame_flags = copy_shm_rect(
+                                    let fmt_flags = copy_shm_rect(
                                         src_slice,
                                         ret.shm.stride,
                                         dst_slice,
                                         dst_stride,
                                         0,
                                         0,
-                                        copy_w as usize,
-                                        copy_h as usize,
+                                        0,
+                                        0,
                                         ret.shm.fmt,
                                         win.host_supports_bgra,
                                     );
-                                    let _ = win.send_present_frame(slot, frame_flags);
+                                    let (copy_rect, frame_dmg) = plan_slot_update(
+                                        win.swap_slots[slot].initialized,
+                                        win.swap_slots[slot].last_fmt_flags,
+                                        win.swap_slots[slot].dirty,
+                                        fmt_flags,
+                                        copy_w,
+                                        copy_h,
+                                        win.unpresented_damage,
+                                    );
+                                    let frame_flags = copy_shm_rect(
+                                        src_slice,
+                                        ret.shm.stride,
+                                        dst_slice,
+                                        dst_stride,
+                                        copy_rect.x0 as usize,
+                                        copy_rect.y0 as usize,
+                                        copy_rect.width() as usize,
+                                        copy_rect.height() as usize,
+                                        ret.shm.fmt,
+                                        win.host_supports_bgra,
+                                    );
+                                    win.swap_slots[slot].initialized = true;
+                                    win.swap_slots[slot].dirty = None;
+                                    win.swap_slots[slot].last_fmt_flags = frame_flags;
+                                    win.unpresented_damage = None;
+                                    let dmg_flag = win.write_slot_damage_trailer(slot, frame_dmg);
+                                    let _ = win.send_present_frame(slot, frame_flags | dmg_flag);
                                 }
                                 drop(pool_guard);
                                 ret.buffer.release();
@@ -1783,6 +2063,9 @@ impl CompState {
                                                     map: mapped.cast::<u8>(),
                                                     size: slot_size,
                                                     in_flight: false,
+                                                    initialized: false,
+                                                    dirty: None,
+                                                    last_fmt_flags: 0,
                                                 };
                                             }
                                         }
@@ -2569,6 +2852,28 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                     win.pending_buffer = Some(buffer);
                 }
             }
+            wl_surface::Request::Damage {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                if let Some(win) = state.windows.get_mut(&win_id) {
+                    accum_raw_damage(&mut win.pending_surface_damage, x, y, width, height);
+                    win.pending_damage_seen = true;
+                }
+            }
+            wl_surface::Request::DamageBuffer {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                if let Some(win) = state.windows.get_mut(&win_id) {
+                    accum_raw_damage(&mut win.pending_buffer_damage, x, y, width, height);
+                    win.pending_damage_seen = true;
+                }
+            }
             wl_surface::Request::SetBufferScale { scale } => {
                 if scale >= 1 {
                     if let Some(win) = state.windows.get_mut(&win_id) {
@@ -2782,6 +3087,7 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                 let mut resize_req: Option<(u64, u32, u32)> = None;
                 let mut need_composite = false;
                 if let Some(win) = state.windows.get_mut(&win_id) {
+                    let commit_damage = win.compute_commit_damage(cx, cy, eff_w, eff_h);
                     let has_subsurfaces = !win.subsurfaces.is_empty();
                     let pool_guard = shm_data.pool.lock().unwrap();
                     let src_off = shm_data
@@ -2866,15 +3172,21 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                                 let _ = trailer_write_lock(win.trailer);
                                 let dst_slice =
                                     std::slice::from_raw_parts_mut(win.present_map, dst_len);
+                                let copy_rect = if !win.memfd_initialized {
+                                    win.memfd_initialized = true;
+                                    DamageRect::full(copy_w, copy_h)
+                                } else {
+                                    commit_damage.clamp(copy_w, copy_h)
+                                };
                                 let _ = copy_shm_rect(
                                     src_slice,
                                     shm_data.stride,
                                     dst_slice,
                                     dst_stride,
-                                    0,
-                                    0,
-                                    copy_w as usize,
-                                    copy_h as usize,
+                                    copy_rect.x0 as usize,
+                                    copy_rect.y0 as usize,
+                                    copy_rect.width() as usize,
+                                    copy_rect.height() as usize,
                                     shm_data.fmt,
                                     false,
                                 );
@@ -2900,6 +3212,7 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                             buffer.release();
                             win.fire_active_callbacks(now_ms);
                         } else if win.present_ready && win.swapchain_mode {
+                            win.record_damage(commit_damage);
                             if let Some(slot) = win.acquire_free_swap_slot() {
                                 win.release_retained_swap_buf();
                                 let copy_w = eff_w.min(win.meta.width);
@@ -2910,19 +3223,45 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                                 if !dst_ptr.is_null() && dst_stride * (copy_h as usize) <= dst_len {
                                     let dst_slice =
                                         unsafe { std::slice::from_raw_parts_mut(dst_ptr, dst_len) };
-                                    let frame_flags = copy_shm_rect(
+                                    let fmt_flags = copy_shm_rect(
                                         src_slice,
                                         shm_data.stride,
                                         dst_slice,
                                         dst_stride,
                                         0,
                                         0,
-                                        copy_w as usize,
-                                        copy_h as usize,
+                                        0,
+                                        0,
                                         shm_data.fmt,
                                         win.host_supports_bgra,
                                     );
-                                    let _ = win.send_present_frame(slot, frame_flags);
+                                    let (copy_rect, frame_dmg) = plan_slot_update(
+                                        win.swap_slots[slot].initialized,
+                                        win.swap_slots[slot].last_fmt_flags,
+                                        win.swap_slots[slot].dirty,
+                                        fmt_flags,
+                                        copy_w,
+                                        copy_h,
+                                        win.unpresented_damage,
+                                    );
+                                    let frame_flags = copy_shm_rect(
+                                        src_slice,
+                                        shm_data.stride,
+                                        dst_slice,
+                                        dst_stride,
+                                        copy_rect.x0 as usize,
+                                        copy_rect.y0 as usize,
+                                        copy_rect.width() as usize,
+                                        copy_rect.height() as usize,
+                                        shm_data.fmt,
+                                        win.host_supports_bgra,
+                                    );
+                                    win.swap_slots[slot].initialized = true;
+                                    win.swap_slots[slot].dirty = None;
+                                    win.swap_slots[slot].last_fmt_flags = frame_flags;
+                                    win.unpresented_damage = None;
+                                    let dmg_flag = win.write_slot_damage_trailer(slot, frame_dmg);
+                                    let _ = win.send_present_frame(slot, frame_flags | dmg_flag);
                                 }
                                 buffer.release();
                                 win.fire_active_callbacks(now_ms);
@@ -4078,5 +4417,132 @@ mod tests {
         assert_eq!(f, 0);
         assert_eq!(&dst[0..12], &[0xAA; 12]);
         assert_eq!(&dst[12..16], &[77, 66, 55, 88]);
+    }
+
+    #[test]
+    fn damage_rect_handles_overflow_negative_scale_and_crop() {
+        assert_eq!(
+            DamageRect::from_i32_rect(0, 0, i32::MAX, i32::MAX, 1, 0, 0, 800, 600),
+            DamageRect::full(800, 600)
+        );
+        assert_eq!(
+            DamageRect::from_i32_rect(-5, -10, 30, 40, 2, 10, 20, 100, 100),
+            DamageRect {
+                x0: 0,
+                y0: 0,
+                x1: 40,
+                y1: 40,
+            }
+        );
+        assert!(DamageRect::from_i32_rect(200, 200, 10, 10, 1, 0, 0, 100, 100).is_empty());
+        assert!(DamageRect::from_i32_rect(10, 10, 0, 20, 1, 0, 0, 100, 100).is_empty());
+    }
+
+    #[test]
+    fn swapchain_buffer_age_simulation_matches_reference() {
+        let w = 8u32;
+        let h = 8u32;
+        let stride = (w * 4) as usize;
+        let bytes = stride * (h as usize);
+        let mut reference = vec![0u8; bytes];
+        let mut slots = [vec![0u8; bytes], vec![0u8; bytes], vec![0u8; bytes]];
+        let mut init = [false; 3];
+        let mut dirty: [Option<DamageRect>; 3] = [None; 3];
+        let mut last_fmt = [0u16; 3];
+        let mut unpresented: Option<DamageRect> = None;
+
+        let updates = [
+            (
+                0usize,
+                DamageRect {
+                    x0: 0,
+                    y0: 0,
+                    x1: 2,
+                    y1: 2,
+                },
+                10u8,
+            ),
+            (
+                1usize,
+                DamageRect {
+                    x0: 2,
+                    y0: 0,
+                    x1: 4,
+                    y1: 2,
+                },
+                20u8,
+            ),
+            (
+                2usize,
+                DamageRect {
+                    x0: 4,
+                    y0: 4,
+                    x1: 6,
+                    y1: 6,
+                },
+                30u8,
+            ),
+            (
+                0usize,
+                DamageRect {
+                    x0: 6,
+                    y0: 6,
+                    x1: 8,
+                    y1: 8,
+                },
+                40u8,
+            ),
+        ];
+
+        for (step, &(slot, dmg, color)) in updates.iter().enumerate() {
+            for y in dmg.y0..dmg.y1 {
+                for x in dmg.x0..dmg.x1 {
+                    let o = (y as usize) * stride + (x as usize) * 4;
+                    reference[o..o + 4].copy_from_slice(&[color, color + 1, color + 2, 255]);
+                }
+            }
+            for d in &mut dirty {
+                *d = Some(d.map_or(dmg, |p| p.union(dmg)));
+            }
+            unpresented = Some(unpresented.map_or(dmg, |p| p.union(dmg)));
+
+            let (copy_rect, frame_dmg) = plan_slot_update(
+                init[slot],
+                last_fmt[slot],
+                dirty[slot],
+                0,
+                w,
+                h,
+                unpresented,
+            );
+            if step == 3 {
+                // Slot 0 reused: must receive union of frames 2, 3, and 4 (not frame 1).
+                let expected_copy = DamageRect {
+                    x0: 2,
+                    y0: 0,
+                    x1: 8,
+                    y1: 8,
+                };
+                assert_eq!(copy_rect, expected_copy);
+                assert_eq!(frame_dmg, dmg);
+            }
+            let _ = copy_shm_rect(
+                &reference,
+                stride,
+                &mut slots[slot],
+                stride,
+                copy_rect.x0 as usize,
+                copy_rect.y0 as usize,
+                copy_rect.width() as usize,
+                copy_rect.height() as usize,
+                ShmPixelFormat::Rgba,
+                false,
+            );
+            init[slot] = true;
+            dirty[slot] = None;
+            last_fmt[slot] = 0;
+            unpresented = None;
+            assert_eq!(slots[slot], reference);
+        }
     }
 }
