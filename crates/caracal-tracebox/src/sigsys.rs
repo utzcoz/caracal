@@ -886,8 +886,13 @@ pub fn handle_sigsys(
     let rseq_nr: u64 = 334;
     #[cfg(target_arch = "aarch64")]
     let rseq_nr: u64 = 293;
-    let benign_probe =
-        matches!(nr, 435 | 436 | 439) || nr == libc::SYS_set_robust_list as u64 || nr == rseq_nr;
+    let benign_probe = matches!(nr, 435 | 436 | 439)
+        || nr == libc::SYS_set_robust_list as u64
+        || nr == rseq_nr
+        || nr == libc::SYS_shmget as u64
+        || nr == libc::SYS_shmat as u64
+        || nr == libc::SYS_shmctl as u64
+        || nr == libc::SYS_shmdt as u64;
     if verbose {
         eprintln!("caracal-tracebox: sigsys nr={nr} -> ENOSYS");
     } else if !benign_probe && ps.unhandled_sigsys_logs < 8 {
