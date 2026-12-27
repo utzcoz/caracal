@@ -147,7 +147,11 @@ class RenderAndLaunchConfigTest {
         try {
             val qtEnv = resolveQuirkLaunchEnv("qt-wayland", rootfs)
             assertEquals("wayland;xcb", qtEnv["QT_QPA_PLATFORM"])
-            assertEquals(QTWEBENGINE_CHROMIUM_FLAGS_DEFAULT, qtEnv["QTWEBENGINE_CHROMIUM_FLAGS"])
+            assertEquals("1", qtEnv["QTWEBENGINE_DISABLE_SANDBOX"])
+            assertEquals(
+                "$QTWEBENGINE_CHROMIUM_FLAGS_DEFAULT $QTWEBENGINE_SOFTWARE_GPU_FLAGS",
+                qtEnv["QTWEBENGINE_CHROMIUM_FLAGS"],
+            )
             assertEquals("1", qtEnv["LIBGL_ALWAYS_SOFTWARE"])
 
             val geckoEnv = resolveQuirkLaunchEnv("gecko-wayland", rootfs)
@@ -186,6 +190,10 @@ class RenderAndLaunchConfigTest {
             icdFile.parentFile?.mkdirs()
             icdFile.writeText("{}")
             assertNull(resolveQuirkLaunchEnv("wayland-native", rootfs)["LIBGL_ALWAYS_SOFTWARE"])
+            assertEquals(
+                QTWEBENGINE_CHROMIUM_FLAGS_DEFAULT,
+                resolveQuirkLaunchEnv("qt-wayland", rootfs)["QTWEBENGINE_CHROMIUM_FLAGS"],
+            )
         } finally {
             rootfs.deleteRecursively()
         }

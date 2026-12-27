@@ -20,6 +20,7 @@ private val CHROMIUM_QUIRK_PROFILES = setOf("chromium-ozone", "electron-ozone")
 private val WINE_EXECUTABLES = setOf("wine", "winecfg")
 
 internal const val QTWEBENGINE_CHROMIUM_FLAGS_DEFAULT = "--no-sandbox --no-zygote --disable-gpu-sandbox"
+internal const val QTWEBENGINE_SOFTWARE_GPU_FLAGS = "--disable-gpu --disable-gpu-compositing"
 
 internal fun resolveEffectiveLaunchExec(exec: String, quirkProfile: String = ""): String {
     val trimmed = exec.trim()
@@ -65,10 +66,19 @@ private fun buildChromiumLaunchExec(trimmed: String): String {
 }
 
 internal fun resolveQuirkLaunchEnv(quirkProfile: String, rootfsDir: File): Map<String, String> = buildMap {
+    val hasHardwareVulkanIcd = File(rootfsDir, "usr/share/vulkan/icd.d/virtio_icd.json").isFile
     when (quirkProfile) {
         "qt-wayland" -> {
             put("QT_QPA_PLATFORM", "wayland;xcb")
-            put("QTWEBENGINE_CHROMIUM_FLAGS", QTWEBENGINE_CHROMIUM_FLAGS_DEFAULT)
+            put("QTWEBENGINE_DISABLE_SANDBOX", "1")
+            put(
+                "QTWEBENGINE_CHROMIUM_FLAGS",
+                if (hasHardwareVulkanIcd) {
+                    QTWEBENGINE_CHROMIUM_FLAGS_DEFAULT
+                } else {
+                    "$QTWEBENGINE_CHROMIUM_FLAGS_DEFAULT $QTWEBENGINE_SOFTWARE_GPU_FLAGS"
+                },
+            )
         }
         "gecko-wayland" -> {
             put("MOZ_ENABLE_WAYLAND", "1")
@@ -95,7 +105,7 @@ internal fun resolveQuirkLaunchEnv(quirkProfile: String, rootfsDir: File): Map<S
     if (File(rootfsDir, "usr/bin/Xwayland").isFile && "DISPLAY" !in this) {
         put("DISPLAY", ":1")
     }
-    if (!File(rootfsDir, "usr/share/vulkan/icd.d/virtio_icd.json").isFile) {
+    if (!hasHardwareVulkanIcd) {
         put("LIBGL_ALWAYS_SOFTWARE", "1")
     }
 }
