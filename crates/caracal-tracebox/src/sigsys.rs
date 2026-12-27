@@ -1,7 +1,7 @@
 use crate::arch::{regs_get, regs_get_arg, regs_get_nr, regs_set, regs_set_ret, CaracalRegs};
 use crate::mem_io::mem_read;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pend {
     None,
     EmuRet,
@@ -26,11 +26,27 @@ pub enum Pend {
     BindAlias,
 }
 
+impl Pend {
+    pub fn is_injected_syscall(self) -> bool {
+        matches!(
+            self,
+            Self::MmapMprotectEnter
+                | Self::MmapMprotectExit
+                | Self::MprotectAnonFinalEnter
+                | Self::MprotectAnonFinalExit
+                | Self::SigsysEnter
+                | Self::SigsysExit
+        )
+    }
+}
+
 pub struct ProcState {
     pub pid: libc::pid_t,
     pub guest_exe: Vec<u8>,
     pub pending_guest_exe: Option<Vec<u8>>,
     pub in_exec_redirect: bool,
+    pub known_from_fork: bool,
+    pub deferred_signals: Vec<libc::c_int>,
 
     pub pend: Pend,
     pub emu_ret: i64,
@@ -84,11 +100,21 @@ pub struct ProcState {
 
 impl ProcState {
     pub fn new(pid: libc::pid_t, guest_exe: Vec<u8>) -> Self {
+        Self::new_inner(pid, guest_exe, true)
+    }
+
+    pub fn new_early(pid: libc::pid_t) -> Self {
+        Self::new_inner(pid, Vec::new(), false)
+    }
+
+    fn new_inner(pid: libc::pid_t, guest_exe: Vec<u8>, known_from_fork: bool) -> Self {
         Self {
             pid,
             guest_exe,
             pending_guest_exe: None,
             in_exec_redirect: false,
+            known_from_fork,
+            deferred_signals: Vec::new(),
             pend: Pend::None,
             emu_ret: 0,
             out_buf_addr: 0,
