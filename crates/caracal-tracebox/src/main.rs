@@ -393,6 +393,8 @@ fn is_android_selinux_blocked_stat_norm_path(norm: &[u8]) -> bool {
         || norm.starts_with(b"/sys/devices/virtual/block/zram")
         || norm.starts_with(b"/sys/block/dm-")
         || norm.starts_with(b"/sys/devices/virtual/block/dm-")
+        || norm == b"/sys/dev/block"
+        || norm.starts_with(b"/sys/dev/block/")
         || norm == b"/sys/class/power_supply"
         || norm.starts_with(b"/sys/class/power_supply/")
         || norm == b"/sys/class/thermal"
@@ -2310,6 +2312,12 @@ fn handle_seccomp_stop_inner(
                 if handle_readlink_proc_exe(ps, &mut cr, buf_addr, buf_len) {
                     return;
                 }
+            }
+            if cfg!(target_os = "android")
+                && is_android_selinux_blocked_stat_path(cfg, ps.pid, dirfd, &gp)
+            {
+                handle_emulate_ret(ps, &mut cr, -(libc::ENOENT as i64));
+                return;
             }
         }
         let orig0 =
@@ -4764,6 +4772,20 @@ mod tests {
         ));
         assert!(is_android_selinux_blocked_stat_norm_path(
             b"/sys/devices/virtual/block/zram0/mm_stat"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(b"/sys/dev/block"));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/sys/dev/block/254:0"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/sys/dev/block/254:0/queue/rotational"
+        ));
+        assert!(is_android_selinux_blocked_static_path(b"/sys/dev/block"));
+        assert!(is_android_selinux_blocked_static_path(
+            b"/sys/dev/block/254:0"
+        ));
+        assert!(is_android_selinux_blocked_static_path(
+            b"/sys/dev/block/254:0/queue/rotational"
         ));
         assert!(is_android_selinux_blocked_stat_norm_path(
             b"/sys/class/power_supply"
