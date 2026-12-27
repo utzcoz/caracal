@@ -45,6 +45,9 @@ const SYS_FACCESSAT2: u32 = 439;
 #[cfg(target_arch = "aarch64")]
 const SYS_FACCESSAT2: u32 = 439;
 
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+const SYS_FCHMODAT2: u32 = 452;
+
 #[cfg(target_arch = "x86_64")]
 const SYS_RENAMEAT2: u32 = 316;
 #[cfg(target_arch = "aarch64")]
@@ -111,6 +114,7 @@ fn build_seccomp_filter_inner(
     trace_sys(&mut f, libc::SYS_renameat as u32);
     trace_sys(&mut f, SYS_RENAMEAT2);
     trace_sys(&mut f, libc::SYS_fchmodat as u32);
+    trace_sys(&mut f, SYS_FCHMODAT2);
     trace_sys(&mut f, libc::SYS_fchownat as u32);
     trace_sys(&mut f, libc::SYS_utimensat as u32);
     trace_sys(&mut f, SYS_STATX);
@@ -420,6 +424,7 @@ mod tests {
         ] {
             assert_eq!(eval_bpf(&base, nr as u32, [0; 6]), SECCOMP_RET_TRACE);
         }
+        assert_eq!(eval_bpf(&base, SYS_FCHMODAT2, [0; 6]), SECCOMP_RET_TRACE);
         for nr in [
             libc::SYS_read,
             libc::SYS_write,

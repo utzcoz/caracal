@@ -31,6 +31,7 @@ const PT_INTERP: u32 = 3;
 
 const SYS_OPENAT2: libc::c_long = 437;
 const SYS_FACCESSAT2: libc::c_long = 439;
+const SYS_FCHMODAT2: libc::c_long = 452;
 #[cfg(target_arch = "x86_64")]
 const SYS_RENAMEAT2: libc::c_long = 316;
 #[cfg(target_arch = "aarch64")]
@@ -351,6 +352,8 @@ fn is_android_selinux_blocked_stat_norm_path(norm: &[u8]) -> bool {
         || norm.starts_with(b"/sys/devices/system/clocksource/")
         || norm == b"/sys/bus/clocksource"
         || norm.starts_with(b"/sys/bus/clocksource/")
+        || norm == b"/dev/snd"
+        || norm.starts_with(b"/dev/snd/")
 }
 
 fn resolve_android_pseudo_norm_path(
@@ -589,7 +592,9 @@ fn single_at_follow_symlink(
         libc::SYS_unlinkat | libc::SYS_mkdirat => false,
         libc::SYS_openat => !is_open_nofollow(arg2),
         SYS_OPENAT2 => !is_open_nofollow(open2_flags),
-        libc::SYS_newfstatat | libc::SYS_utimensat | SYS_FACCESSAT2 => (arg3 & nofollow) == 0,
+        libc::SYS_newfstatat | libc::SYS_utimensat | SYS_FACCESSAT2 | SYS_FCHMODAT2 => {
+            (arg3 & nofollow) == 0
+        }
         SYS_STATX => (arg2 & nofollow) == 0,
         libc::SYS_fchownat => (arg4 & nofollow) == 0,
         _ => true,
@@ -1879,6 +1884,7 @@ fn handle_seccomp_stop_inner(
             | libc::SYS_mkdirat
             | libc::SYS_unlinkat
             | libc::SYS_fchmodat
+            | SYS_FCHMODAT2
             | libc::SYS_fchownat
             | libc::SYS_utimensat
             | SYS_STATX
@@ -1913,6 +1919,7 @@ fn handle_seccomp_stop_inner(
             libc::SYS_mkdirat
             | libc::SYS_unlinkat
             | libc::SYS_fchmodat
+            | SYS_FCHMODAT2
             | libc::SYS_fchownat
             | libc::SYS_utimensat => true,
             _ => false,
@@ -3430,6 +3437,7 @@ fn profile_syscall_name(nr: libc::c_long) -> String {
         libc::SYS_linkat => "linkat",
         libc::SYS_renameat => "renameat",
         libc::SYS_fchmodat => "fchmodat",
+        SYS_FCHMODAT2 => "fchmodat2",
         libc::SYS_fchownat => "fchownat",
         libc::SYS_utimensat => "utimensat",
         libc::SYS_statfs => "statfs",
@@ -3714,6 +3722,8 @@ mod tests {
         assert!(!single_at_follow_symlink(SYS_STATX, 0, nofollow, 0, 0));
         assert!(single_at_follow_symlink(SYS_FACCESSAT2, 0, 0, 0, 0));
         assert!(!single_at_follow_symlink(SYS_FACCESSAT2, 0, 0, nofollow, 0));
+        assert!(single_at_follow_symlink(SYS_FCHMODAT2, 0, 0, 0, 0));
+        assert!(!single_at_follow_symlink(SYS_FCHMODAT2, 0, 0, nofollow, 0));
         assert!(single_at_follow_symlink(libc::SYS_newfstatat, 0, 0, 0, 0));
         assert!(!single_at_follow_symlink(
             libc::SYS_newfstatat,
@@ -3988,6 +3998,14 @@ mod tests {
         ));
         assert!(is_android_selinux_blocked_stat_norm_path(
             b"/sys/bus/clocksource/devices/clocksource0/current_clocksource"
+        ));
+        assert!(is_android_selinux_blocked_static_path(b"/dev/snd"));
+        assert!(is_android_selinux_blocked_static_path(
+            b"/dev/snd/controlC0"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(b"/dev/snd"));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/dev/snd/controlC0"
         ));
         assert!(is_android_selinux_blocked_static_path(
             b"/sys/fs/cgroup/memory.max"

@@ -324,6 +324,7 @@ pub fn handle_sigsys(
         use std::ffi::CString;
 
         const SYS_FACCESSAT2_NUM: libc::c_long = 439;
+        const SYS_FCHMODAT2_NUM: libc::c_long = 452;
         let at_fdcwd = libc::AT_FDCWD as i64 as u64;
         match nr as libc::c_long {
             libc::SYS_fork | libc::SYS_vfork => {
@@ -520,6 +521,52 @@ pub fn handle_sigsys(
                 regs_set_arg(&mut cr, 3, 0);
                 let _ = regs_set(ps.pid, &cr);
                 return false;
+            }
+            SYS_FCHMODAT2_NUM => {
+                if regs_get_arg(&cr, 3) != 0 {
+                    regs_set_ret(&mut cr, -(libc::ENOSYS as i64));
+                    let _ = regs_set(ps.pid, &cr);
+                    return false;
+                }
+                let dirfd = regs_get_arg(&cr, 0);
+                let path = ps.orig_arg_or(1, regs_get_arg(&cr, 1));
+                let mode = regs_get_arg(&cr, 2);
+                ps.clear_pending_rewrite();
+                ps.sigsys_restore_regs = Some(cr);
+                regs_rewind_syscall(&mut cr);
+                regs_set_nr(&mut cr, libc::SYS_fchmodat as u64);
+                regs_set_arg(&mut cr, 0, dirfd);
+                regs_set_arg(&mut cr, 1, path);
+                regs_set_arg(&mut cr, 2, mode);
+                regs_set_arg(&mut cr, 3, 0);
+                let _ = regs_set(ps.pid, &cr);
+                return false;
+            }
+            libc::SYS_alarm => {
+                let secs = regs_get_arg(&cr, 0) as u32 as i64;
+                let itimer: [i64; 4] = [0, 0, secs, 0];
+                let bytes = unsafe {
+                    std::slice::from_raw_parts(
+                        itimer.as_ptr().cast::<u8>(),
+                        std::mem::size_of::<[i64; 4]>(),
+                    )
+                };
+                let scratch = regs_get_sp(&cr).wrapping_sub(12288) & !15u64;
+                if mem_write(ps.pid, scratch, bytes).is_err() {
+                    regs_set_ret(&mut cr, -(libc::EFAULT as i64));
+                    let _ = regs_set(ps.pid, &cr);
+                    return false;
+                }
+                ps.saved_regs = cr;
+                ps.pend = Pend::SigsysEnter;
+                regs_rewind_syscall(&mut cr);
+                regs_set_nr(&mut cr, libc::SYS_setitimer as u64);
+                const ITIMER_REAL: u64 = 0;
+                regs_set_arg(&mut cr, 0, ITIMER_REAL);
+                regs_set_arg(&mut cr, 1, scratch);
+                regs_set_arg(&mut cr, 2, 0);
+                let _ = regs_set(ps.pid, &cr);
+                return true;
             }
             libc::SYS_dup2 => {
                 let oldfd = regs_get_arg(&cr, 0) as libc::c_int;
@@ -886,7 +933,7 @@ pub fn handle_sigsys(
     let rseq_nr: u64 = 334;
     #[cfg(target_arch = "aarch64")]
     let rseq_nr: u64 = 293;
-    let benign_probe = matches!(nr, 435 | 436 | 439)
+    let benign_probe = matches!(nr, 435 | 436 | 439 | 452)
         || nr == libc::SYS_set_robust_list as u64
         || nr == rseq_nr
         || nr == libc::SYS_shmget as u64
