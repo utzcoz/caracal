@@ -376,6 +376,8 @@ fn is_android_selinux_blocked_stat_norm_path(norm: &[u8]) -> bool {
         || is_android_proc_net_path(norm)
         || norm == b"/proc/asound"
         || norm.starts_with(b"/proc/asound/")
+        || norm == b"/proc/bus/pci"
+        || norm.starts_with(b"/proc/bus/pci/")
         || norm == b"/proc/modules"
         || norm == b"/proc/sys/kernel/pid_max"
         || norm == b"/proc/tty/drivers"
@@ -4145,6 +4147,10 @@ mod tests {
         ));
         assert!(is_android_selinux_blocked_stat_norm_path(
             b"/proc/asound/cards"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(b"/proc/bus/pci"));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/proc/bus/pci/devices"
         ));
         assert!(is_android_selinux_blocked_stat_norm_path(b"/proc/modules"));
         assert!(is_android_selinux_blocked_stat_norm_path(
