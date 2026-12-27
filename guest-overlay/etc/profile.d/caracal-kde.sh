@@ -9,6 +9,11 @@ export QT_QPA_PLATFORMTHEME="${QT_QPA_PLATFORMTHEME:-kde}"
 export QT_STYLE_OVERRIDE="${QT_STYLE_OVERRIDE:-breeze}"
 export QT_WAYLAND_DISABLE_WINDOWDECORATION="${QT_WAYLAND_DISABLE_WINDOWDECORATION:-0}"
 export PLASMA_USE_QT_SCALING="${PLASMA_USE_QT_SCALING:-1}"
+_caracal_bus_sock="${XDG_RUNTIME_DIR:-/run/user/1000}/bus"
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -S "${_caracal_bus_sock}" ]; then
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=${_caracal_bus_sock}"
+fi
+unset _caracal_bus_sock
 export QTWEBENGINE_DISABLE_SANDBOX="${QTWEBENGINE_DISABLE_SANDBOX:-1}"
 if [ -f /usr/share/vulkan/icd.d/virtio_icd.json ]; then
     export QTWEBENGINE_CHROMIUM_FLAGS="${QTWEBENGINE_CHROMIUM_FLAGS:---no-sandbox --no-zygote --disable-gpu-sandbox}"

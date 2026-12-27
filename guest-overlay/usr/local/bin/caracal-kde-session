@@ -39,6 +39,12 @@ run_session() {
     fi
 }
 
+_caracal_bus_sock="${XDG_RUNTIME_DIR:-/run/user/1000}/bus"
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -S "${_caracal_bus_sock}" ]; then
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=${_caracal_bus_sock}"
+fi
+unset _caracal_bus_sock
+
 if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
     exec dbus-run-session -- "$0" "$@"
 fi

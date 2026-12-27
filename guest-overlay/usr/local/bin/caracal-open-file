@@ -1,0 +1,61 @@
+#!/bin/sh
+# Ask the Caracal host portal to open an Android document and print its guest path.
+set -eu
+
+mime="${1:-*/*}"
+sock="${CARACAL_CAPS_DIR:-/run/caracal-host/caps}/portal.sock"
+
+exec python3 - "$sock" "$mime" <<'PY'
+import socket
+import struct
+import sys
+
+MAGIC_PORTAL = 0x54505243
+PROTO_VERSION = 1
+PORTAL_OP_OPEN_FILE = 9
+HDR_FMT = "<IHHII"
+HDR_SIZE = struct.calcsize(HDR_FMT)
+
+
+def recv_exact(conn: socket.socket, count: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < count:
+        chunk = conn.recv(count - len(buf))
+        if not chunk:
+            break
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def main() -> int:
+    sock_path, mime = sys.argv[1], sys.argv[2]
+    payload = mime.encode("utf-8")
+    hdr = struct.pack(HDR_FMT, MAGIC_PORTAL, PROTO_VERSION, PORTAL_OP_OPEN_FILE, len(payload), 0)
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.connect(sock_path)
+            conn.sendall(hdr)
+            conn.sendall(payload)
+            conn.shutdown(socket.SHUT_WR)
+            resp_hdr = recv_exact(conn, HDR_SIZE)
+            if len(resp_hdr) != HDR_SIZE:
+                sys.stderr.write("caracal-open-file: truncated portal response header\n")
+                return 1
+            magic, version, _op, resp_len, flags = struct.unpack(HDR_FMT, resp_hdr)
+            if magic != MAGIC_PORTAL or version != PROTO_VERSION:
+                sys.stderr.write("caracal-open-file: invalid portal response header\n")
+                return 1
+            body = recv_exact(conn, resp_len) if resp_len > 0 else b""
+            if flags != 0:
+                msg = body.decode("utf-8", errors="replace").strip() or "open failed"
+                sys.stderr.write(f"caracal-open-file: {msg}\n")
+                return 1
+            sys.stdout.write(body.decode("utf-8", errors="replace") + "\n")
+            return 0
+    except OSError as exc:
+        sys.stderr.write(f"caracal-open-file: {exc}\n")
+        return 1
+
+
+raise SystemExit(main())
+PY
