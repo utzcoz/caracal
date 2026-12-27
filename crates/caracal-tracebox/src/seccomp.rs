@@ -236,6 +236,7 @@ fn collect_rules(
     push_trace(SYS_FACCESSAT2);
     push_trace(libc::SYS_readlinkat as u32);
     push_trace(libc::SYS_mkdirat as u32);
+    push_trace(libc::SYS_mknodat as u32);
     push_trace(libc::SYS_unlinkat as u32);
     push_trace(libc::SYS_symlinkat as u32);
     push_trace(libc::SYS_linkat as u32);
@@ -251,6 +252,14 @@ fn collect_rules(
     push_trace(libc::SYS_chdir as u32);
     push_trace(libc::SYS_getcwd as u32);
     push_trace(libc::SYS_truncate as u32);
+    push_trace(libc::SYS_getxattr as u32);
+    push_trace(libc::SYS_lgetxattr as u32);
+    push_trace(libc::SYS_setxattr as u32);
+    push_trace(libc::SYS_lsetxattr as u32);
+    push_trace(libc::SYS_listxattr as u32);
+    push_trace(libc::SYS_llistxattr as u32);
+    push_trace(libc::SYS_removexattr as u32);
+    push_trace(libc::SYS_lremovexattr as u32);
 
     // AF_UNIX socket path translation for Wayland/broker/IPC sockets.
     push_trace(libc::SYS_bind as u32);
@@ -266,6 +275,7 @@ fn collect_rules(
         push_trace(libc::SYS_access as u32);
         push_trace(libc::SYS_readlink as u32);
         push_trace(libc::SYS_mkdir as u32);
+        push_trace(libc::SYS_mknod as u32);
         push_trace(libc::SYS_rmdir as u32);
         push_trace(libc::SYS_unlink as u32);
         push_trace(libc::SYS_symlink as u32);

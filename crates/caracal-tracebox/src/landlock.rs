@@ -16,6 +16,14 @@ const LANDLOCK_ACCESS_FS_MAKE_BLOCK: u64 = 1 << 11;
 const LANDLOCK_ACCESS_FS_MAKE_SYM: u64 = 1 << 12;
 const LANDLOCK_ACCESS_FS_REFER: u64 = 1 << 13;
 const LANDLOCK_ACCESS_FS_TRUNCATE: u64 = 1 << 14;
+const LANDLOCK_ACCESS_FS_IOCTL_DEV: u64 = 1 << 15;
+
+const LANDLOCK_ACCESS_NET_BIND_TCP: u64 = 1 << 0;
+const LANDLOCK_ACCESS_NET_CONNECT_TCP: u64 = 1 << 1;
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
+const LANDLOCK_ACCESS_NET_TCP_ALL: u64 =
+    LANDLOCK_ACCESS_NET_BIND_TCP | LANDLOCK_ACCESS_NET_CONNECT_TCP;
 
 const LANDLOCK_ACCESS_FS_ABI_V1_ALL: u64 = LANDLOCK_ACCESS_FS_EXECUTE
     | LANDLOCK_ACCESS_FS_WRITE_FILE
@@ -37,7 +45,8 @@ const LANDLOCK_ACCESS_FS_RO_EXEC: u64 =
 const LANDLOCK_ACCESS_FS_DEV_RW: u64 = LANDLOCK_ACCESS_FS_READ_FILE
     | LANDLOCK_ACCESS_FS_WRITE_FILE
     | LANDLOCK_ACCESS_FS_READ_DIR
-    | LANDLOCK_ACCESS_FS_TRUNCATE;
+    | LANDLOCK_ACCESS_FS_TRUNCATE
+    | LANDLOCK_ACCESS_FS_IOCTL_DEV;
 
 const LANDLOCK_ACCESS_FS_FILE_ONLY: u64 = LANDLOCK_ACCESS_FS_EXECUTE
     | LANDLOCK_ACCESS_FS_WRITE_FILE
@@ -58,6 +67,13 @@ const PR_SET_NO_NEW_PRIVS: libc::c_int = 38;
 #[repr(C)]
 struct LandlockRulesetAttr {
     handled_access_fs: u64,
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[repr(C)]
+struct LandlockRulesetAttrV4 {
+    handled_access_fs: u64,
+    handled_access_net: u64,
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -111,7 +127,7 @@ pub fn landlock_abi() -> i32 {
     }
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
 fn handled_fs_for_abi(abi: i32) -> u64 {
     let mut mask = LANDLOCK_ACCESS_FS_ABI_V1_ALL;
     if abi >= 2 {
@@ -120,7 +136,19 @@ fn handled_fs_for_abi(abi: i32) -> u64 {
     if abi >= 3 {
         mask |= LANDLOCK_ACCESS_FS_TRUNCATE;
     }
+    if abi >= 5 {
+        mask |= LANDLOCK_ACCESS_FS_IOCTL_DEV;
+    }
     mask
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
+fn handled_net_for_abi(abi: i32, allow_net: bool) -> u64 {
+    if abi >= 4 && !allow_net {
+        LANDLOCK_ACCESS_NET_TCP_ALL
+    } else {
+        0
+    }
 }
 
 /// Zero-allocation helper safe to call after `fork()`.
@@ -196,7 +224,9 @@ pub fn apply_profile(
     profile: LandlockProfile,
     rootfs: &[u8],
     loader_dir: &[u8],
+    ro_binds: &[Vec<u8>],
     rw_binds: &[Vec<u8>],
+    allow_net: bool,
 ) -> Result<(), i32> {
     if profile == LandlockProfile::None {
         return Ok(());
@@ -209,20 +239,36 @@ pub fn apply_profile(
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     {
         let handled = handled_fs_for_abi(abi);
+        let handled_net = handled_net_for_abi(abi, allow_net);
         let ro_exec = LANDLOCK_ACCESS_FS_RO_EXEC & handled;
         let dev_rw = LANDLOCK_ACCESS_FS_DEV_RW & handled;
         let rw_all = handled;
 
-        let ruleset_attr = LandlockRulesetAttr {
-            handled_access_fs: handled,
-        };
-        let ruleset_fd = unsafe {
-            libc::syscall(
-                SYS_LANDLOCK_CREATE_RULESET,
-                &ruleset_attr as *const LandlockRulesetAttr,
-                std::mem::size_of::<LandlockRulesetAttr>(),
-                0u32,
-            )
+        let ruleset_fd = if handled_net != 0 {
+            let attr = LandlockRulesetAttrV4 {
+                handled_access_fs: handled,
+                handled_access_net: handled_net,
+            };
+            unsafe {
+                libc::syscall(
+                    SYS_LANDLOCK_CREATE_RULESET,
+                    &attr as *const LandlockRulesetAttrV4,
+                    std::mem::size_of::<LandlockRulesetAttrV4>(),
+                    0u32,
+                )
+            }
+        } else {
+            let attr = LandlockRulesetAttr {
+                handled_access_fs: handled,
+            };
+            unsafe {
+                libc::syscall(
+                    SYS_LANDLOCK_CREATE_RULESET,
+                    &attr as *const LandlockRulesetAttr,
+                    std::mem::size_of::<LandlockRulesetAttr>(),
+                    0u32,
+                )
+            }
         };
         if ruleset_fd < 0 {
             return Err(-crate::mem_io::errno());
@@ -257,6 +303,9 @@ pub fn apply_profile(
                 ] {
                     add_rootfs_sub_rule(ruleset_fd, rootfs, sub, rw_all);
                 }
+                for bind in ro_binds {
+                    add_path_rule(ruleset_fd, bind, ro_exec);
+                }
                 for bind in rw_binds {
                     add_path_rule(ruleset_fd, bind, rw_all);
                 }
@@ -275,6 +324,9 @@ pub fn apply_profile(
                 for sub in [b"/tmp".as_slice(), b"/dev/shm", b"/.s", b"/var/lib/xkb"] {
                     add_rootfs_sub_rule(ruleset_fd, rootfs, sub, rw_all);
                 }
+                for bind in ro_binds {
+                    add_path_rule(ruleset_fd, bind, ro_exec);
+                }
                 for bind in rw_binds {
                     add_path_rule(ruleset_fd, bind, rw_all);
                 }
@@ -288,6 +340,9 @@ pub fn apply_profile(
                     add_path_rule(ruleset_fd, p, dev_rw);
                 }
                 add_path_rule(ruleset_fd, rootfs, rw_all);
+                for bind in ro_binds {
+                    add_path_rule(ruleset_fd, bind, ro_exec);
+                }
                 for bind in rw_binds {
                     add_path_rule(ruleset_fd, bind, rw_all);
                 }
@@ -319,7 +374,7 @@ pub fn apply_profile(
 
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
-        let _ = (rootfs, loader_dir, rw_binds);
+        let _ = (rootfs, loader_dir, ro_binds, rw_binds, allow_net);
         Ok(())
     }
 }
@@ -362,20 +417,35 @@ mod tests {
         let v3 = handled_fs_for_abi(3);
         assert_ne!(v3 & LANDLOCK_ACCESS_FS_REFER, 0);
         assert_ne!(v3 & LANDLOCK_ACCESS_FS_TRUNCATE, 0);
+        assert_eq!(v3 & LANDLOCK_ACCESS_FS_IOCTL_DEV, 0);
+
+        let v5 = handled_fs_for_abi(5);
+        assert_ne!(v5 & LANDLOCK_ACCESS_FS_IOCTL_DEV, 0);
+
+        assert_eq!(handled_net_for_abi(3, false), 0);
+        assert_eq!(handled_net_for_abi(4, true), 0);
+        assert_eq!(handled_net_for_abi(4, false), LANDLOCK_ACCESS_NET_TCP_ALL);
+        assert_eq!(handled_net_for_abi(5, false), LANDLOCK_ACCESS_NET_TCP_ALL);
 
         let dev_v1 = LANDLOCK_ACCESS_FS_DEV_RW & v1;
         assert_ne!(dev_v1 & LANDLOCK_ACCESS_FS_READ_FILE, 0);
         assert_ne!(dev_v1 & LANDLOCK_ACCESS_FS_WRITE_FILE, 0);
         assert_ne!(dev_v1 & LANDLOCK_ACCESS_FS_READ_DIR, 0);
         assert_eq!(dev_v1 & LANDLOCK_ACCESS_FS_TRUNCATE, 0);
+        assert_eq!(dev_v1 & LANDLOCK_ACCESS_FS_IOCTL_DEV, 0);
         assert_eq!(dev_v1 & LANDLOCK_ACCESS_FS_EXECUTE, 0);
         assert_eq!(dev_v1 & LANDLOCK_ACCESS_FS_MAKE_REG, 0);
         assert_eq!(dev_v1 & LANDLOCK_ACCESS_FS_REMOVE_FILE, 0);
 
         let dev_v3 = LANDLOCK_ACCESS_FS_DEV_RW & v3;
         assert_ne!(dev_v3 & LANDLOCK_ACCESS_FS_TRUNCATE, 0);
+        assert_eq!(dev_v3 & LANDLOCK_ACCESS_FS_IOCTL_DEV, 0);
         assert_eq!(dev_v3 & LANDLOCK_ACCESS_FS_EXECUTE, 0);
         assert_eq!(dev_v3 & LANDLOCK_ACCESS_FS_MAKE_REG, 0);
         assert_eq!(dev_v3 & LANDLOCK_ACCESS_FS_REMOVE_FILE, 0);
+
+        let dev_v5 = LANDLOCK_ACCESS_FS_DEV_RW & v5;
+        assert_ne!(dev_v5 & LANDLOCK_ACCESS_FS_IOCTL_DEV, 0);
+        assert_eq!(dev_v5 & LANDLOCK_ACCESS_FS_EXECUTE, 0);
     }
 }

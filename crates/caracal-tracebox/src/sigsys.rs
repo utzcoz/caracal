@@ -340,7 +340,7 @@ pub(crate) fn is_benign_sigsys_probe(nr: u64) -> bool {
 
     matches!(
         nr,
-        425 | 426 | 427 | 435 | 436 | 439 | 444 | 445 | 446 | 447 | 452 | 457 | 458 | 462
+        425 | 426 | 427 | 435 | 436 | 437 | 439 | 444 | 445 | 446 | 447 | 452 | 457 | 458 | 462
     ) || x86_legacy_hit
         || nr == pkey_mprotect_nr
         || nr == pkey_alloc_nr
@@ -409,6 +409,51 @@ pub fn handle_sigsys(
             regs_set_ret(&mut cr, ret);
             let _ = regs_set(ps.pid, &cr);
             return false;
+        }
+    }
+
+    const SYS_CLONE3_NUM: u64 = 435;
+    const SYS_CLOSE_RANGE_NUM: u64 = 436;
+    const SYS_OPENAT2_NUM: u64 = 437;
+    if matches!(nr, SYS_CLONE3_NUM | SYS_CLOSE_RANGE_NUM | SYS_OPENAT2_NUM) {
+        regs_set_ret(&mut cr, -(libc::ENOSYS as i64));
+        let _ = regs_set(ps.pid, &cr);
+        return false;
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        use crate::arch::{regs_rewind_syscall, regs_set_arg, regs_set_nr};
+
+        const SYS_FACCESSAT2_NUM: u64 = 439;
+        const SYS_FCHMODAT2_NUM: u64 = 452;
+        match nr {
+            SYS_FACCESSAT2_NUM | SYS_FCHMODAT2_NUM => {
+                if regs_get_arg(&cr, 3) != 0 {
+                    regs_set_ret(&mut cr, -(libc::ENOSYS as i64));
+                    let _ = regs_set(ps.pid, &cr);
+                    return false;
+                }
+                let dirfd = regs_get_arg(&cr, 0);
+                let path = ps.orig_arg_or(1, regs_get_arg(&cr, 1));
+                let mode = regs_get_arg(&cr, 2);
+                let target_nr = if nr == SYS_FACCESSAT2_NUM {
+                    libc::SYS_faccessat as u64
+                } else {
+                    libc::SYS_fchmodat as u64
+                };
+                ps.clear_pending_rewrite();
+                ps.sigsys_restore_regs = Some(cr);
+                regs_rewind_syscall(&mut cr);
+                regs_set_nr(&mut cr, target_nr);
+                regs_set_arg(&mut cr, 0, dirfd);
+                regs_set_arg(&mut cr, 1, path);
+                regs_set_arg(&mut cr, 2, mode);
+                regs_set_arg(&mut cr, 3, 0);
+                let _ = regs_set(ps.pid, &cr);
+                return false;
+            }
+            _ => {}
         }
     }
 
@@ -1167,7 +1212,7 @@ mod tests {
     #[test]
     fn benign_sigsys_probes_cover_modern_feature_checks() {
         for nr in [
-            425, 426, 427, 435, 436, 439, 444, 445, 446, 447, 452, 457, 458, 462,
+            425, 426, 427, 435, 436, 437, 439, 444, 445, 446, 447, 452, 457, 458, 462,
         ] {
             assert!(is_benign_sigsys_probe(nr), "expected benign nr={nr}");
         }

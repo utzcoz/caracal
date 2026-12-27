@@ -761,6 +761,7 @@ struct RunnerCfg {
     host_uid: u32,
     host_gid: u32,
     landlock_profile: landlock::LandlockProfile,
+    allow_net: bool,
     anon_exec: bool,
     verbose: bool,
 }
@@ -881,7 +882,7 @@ fn single_at_follow_symlink(
 ) -> bool {
     let nofollow = libc::AT_SYMLINK_NOFOLLOW as u64;
     match nr {
-        libc::SYS_unlinkat | libc::SYS_mkdirat => false,
+        libc::SYS_unlinkat | libc::SYS_mkdirat | libc::SYS_mknodat => false,
         libc::SYS_openat => !is_open_nofollow(arg2),
         SYS_OPENAT2 => !is_open_nofollow(open2_flags),
         libc::SYS_newfstatat | libc::SYS_utimensat | SYS_FACCESSAT2 | SYS_FCHMODAT2 => {
@@ -2339,6 +2340,7 @@ fn handle_seccomp_stop_inner(
             | libc::SYS_faccessat
             | SYS_FACCESSAT2
             | libc::SYS_mkdirat
+            | libc::SYS_mknodat
             | libc::SYS_unlinkat
             | libc::SYS_fchmodat
             | SYS_FCHMODAT2
@@ -2374,6 +2376,7 @@ fn handle_seccomp_stop_inner(
             libc::SYS_openat => is_write_open_flags(arg2),
             SYS_OPENAT2 => is_write_open_flags(open2_flags),
             libc::SYS_mkdirat
+            | libc::SYS_mknodat
             | libc::SYS_unlinkat
             | libc::SYS_fchmodat
             | SYS_FCHMODAT2
@@ -2708,6 +2711,10 @@ fn handle_seccomp_stop_inner(
     let (is_single_arg0, follow_arg0, deny_ro0) = match nr {
         libc::SYS_chdir | libc::SYS_statfs => (true, true, false),
         libc::SYS_truncate => (true, true, true),
+        libc::SYS_getxattr | libc::SYS_listxattr => (true, true, false),
+        libc::SYS_lgetxattr | libc::SYS_llistxattr => (true, false, false),
+        libc::SYS_setxattr | libc::SYS_removexattr => (true, true, true),
+        libc::SYS_lsetxattr | libc::SYS_lremovexattr => (true, false, true),
         #[cfg(target_arch = "x86_64")]
         libc::SYS_open => (
             true,
@@ -2715,7 +2722,7 @@ fn handle_seccomp_stop_inner(
             is_write_open_flags(regs_get_arg(&cr, 1)),
         ),
         #[cfg(target_arch = "x86_64")]
-        libc::SYS_mkdir | libc::SYS_rmdir => (true, false, true),
+        libc::SYS_mkdir | libc::SYS_mknod | libc::SYS_rmdir => (true, false, true),
         #[cfg(target_arch = "x86_64")]
         libc::SYS_creat | libc::SYS_chmod | libc::SYS_chown => (true, true, true),
         #[cfg(target_arch = "x86_64")]
@@ -3283,8 +3290,32 @@ fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
 
 fn usage(prog: &str) {
     eprintln!(
-        "Usage: {prog} -r <rootfs> -l <loader> [-0] [--uid <u32>] [--gid <u32>] [--groups <g1,g2,...>] [--landlock-profile <none|user|compositor|admin>] [-w <cwd>] [-b host:guest] [--late-binds-sock <path>] [--anon-exec] [-v] [--probe] -- <cmd> [args...]"
+        "Usage: {prog} -r <rootfs> -l <loader> [-0] [--uid <u32>] [--gid <u32>] [--groups <g1,g2,...>] [--landlock-profile <none|user|compositor|admin>] [--no-net] [-w <cwd>] [-b host:guest[:ro|rw]] [--ro-bind host:guest] [--late-binds-sock <path>] [--anon-exec] [-v] [--probe] -- <cmd> [args...]"
     );
+}
+
+fn parse_bind_spec(spec: &[u8], default_ro: bool) -> Option<(&[u8], &[u8], bool)> {
+    let colon = spec.iter().position(|&b| b == b':')?;
+    let host = &spec[..colon];
+    let rest = &spec[colon + 1..];
+    if host.is_empty() || rest.is_empty() {
+        return None;
+    }
+    if let Some(opt_colon) = rest.iter().position(|&b| b == b':') {
+        let guest = &rest[..opt_colon];
+        let mode = &rest[opt_colon + 1..];
+        if guest.is_empty() {
+            return None;
+        }
+        let ro = match mode {
+            b"ro" => true,
+            b"rw" => false,
+            _ => return None,
+        };
+        Some((host, guest, ro))
+    } else {
+        Some((host, rest, default_ro))
+    }
 }
 
 fn parse_groups(spec: &str) -> Result<Vec<u32>, ()> {
@@ -3309,12 +3340,13 @@ fn main() -> ExitCode {
     let mut rootfs: Option<Vec<u8>> = None;
     let mut loader: Option<Vec<u8>> = None;
     let mut cwd: Vec<u8> = b"/".to_vec();
-    let mut binds: Vec<Vec<u8>> = Vec::new();
+    let mut binds: Vec<(Vec<u8>, bool)> = Vec::new();
     let mut late_binds_sock: Option<PathBuf> = std::env::var_os("CARACAL_LATE_BINDS_SOCK")
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
     let mut cred = VirtCred::disabled();
     let mut landlock_profile = landlock::LandlockProfile::None;
+    let mut allow_net = true;
     let mut anon_exec = false;
     let mut verbose = false;
     let mut print_probe = false;
@@ -3338,8 +3370,15 @@ fn main() -> ExitCode {
         } else if a == b"-b" && i + 1 < args.len() {
             i += 1;
             if binds.len() < MAX_BINDS {
-                binds.push(args[i].as_bytes().to_vec());
+                binds.push((args[i].as_bytes().to_vec(), false));
             }
+        } else if a == b"--ro-bind" && i + 1 < args.len() {
+            i += 1;
+            if binds.len() < MAX_BINDS {
+                binds.push((args[i].as_bytes().to_vec(), true));
+            }
+        } else if a == b"--no-net" {
+            allow_net = false;
         } else if a == b"--late-binds-sock" && i + 1 < args.len() {
             i += 1;
             late_binds_sock = Some(PathBuf::from(&args[i]));
@@ -3432,11 +3471,16 @@ fn main() -> ExitCode {
     };
 
     paths.add_default_binds();
-    for spec in &binds {
-        if let Some(colon) = spec.iter().position(|&b| b == b':') {
-            let host = &spec[..colon];
-            let guest = &spec[colon + 1..];
-            let _ = paths.add_bind(host, guest);
+    let mut ro_binds_for_ll: Vec<Vec<u8>> = Vec::new();
+    let mut rw_binds_for_ll: Vec<Vec<u8>> = Vec::new();
+    for (spec, default_ro) in &binds {
+        if let Some((host, guest, ro)) = parse_bind_spec(spec, *default_ro) {
+            let _ = paths.add_bind_with_flags(host, guest, ro);
+            if ro {
+                ro_binds_for_ll.push(host.to_vec());
+            } else {
+                rw_binds_for_ll.push(host.to_vec());
+            }
         }
     }
 
@@ -3452,6 +3496,7 @@ fn main() -> ExitCode {
         host_uid: unsafe { libc::getuid() },
         host_gid: unsafe { libc::getgid() },
         landlock_profile,
+        allow_net,
         anon_exec,
         verbose,
     };
@@ -3528,14 +3573,6 @@ fn main() -> ExitCode {
         .parent()
         .map(|p| p.as_os_str().as_bytes().to_vec())
         .unwrap_or_else(|| b"/".to_vec());
-    let rw_binds_for_ll: Vec<Vec<u8>> = binds
-        .iter()
-        .filter_map(|spec| {
-            spec.iter()
-                .position(|&b| b == b':')
-                .map(|colon| spec[..colon].to_vec())
-        })
-        .collect();
     let mut cmd_cstrings: Vec<CString> = Vec::with_capacity(args.len() - cmd_start);
     for a in &args[cmd_start..] {
         match CString::new(a.as_bytes()) {
@@ -3585,7 +3622,9 @@ fn main() -> ExitCode {
                 cfg.landlock_profile,
                 &rootfs_for_ll,
                 &loader_dir_for_ll,
+                &ro_binds_for_ll,
                 &rw_binds_for_ll,
+                cfg.allow_net,
             ) {
                 let msg = format!("caracal-tracebox: landlock failed: errno={}\n", -e);
                 libc::write(2, msg.as_ptr().cast(), msg.len());
@@ -4094,6 +4133,15 @@ fn profile_syscall_name(nr: libc::c_long) -> String {
         libc::SYS_chdir => "chdir",
         libc::SYS_getcwd => "getcwd",
         libc::SYS_truncate => "truncate",
+        libc::SYS_mknodat => "mknodat",
+        libc::SYS_getxattr => "getxattr",
+        libc::SYS_lgetxattr => "lgetxattr",
+        libc::SYS_setxattr => "setxattr",
+        libc::SYS_lsetxattr => "lsetxattr",
+        libc::SYS_listxattr => "listxattr",
+        libc::SYS_llistxattr => "llistxattr",
+        libc::SYS_removexattr => "removexattr",
+        libc::SYS_lremovexattr => "lremovexattr",
         libc::SYS_bind => "bind",
         libc::SYS_connect => "connect",
         libc::SYS_mmap => "mmap",
@@ -4128,6 +4176,30 @@ fn profile_syscall_name(nr: libc::c_long) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_bind_spec_modes_and_validation() {
+        assert_eq!(
+            parse_bind_spec(b"/host/dir:/guest/dir", false),
+            Some((b"/host/dir".as_slice(), b"/guest/dir".as_slice(), false))
+        );
+        assert_eq!(
+            parse_bind_spec(b"/host/dir:/guest/dir", true),
+            Some((b"/host/dir".as_slice(), b"/guest/dir".as_slice(), true))
+        );
+        assert_eq!(
+            parse_bind_spec(b"/host/dir:/guest/dir:ro", false),
+            Some((b"/host/dir".as_slice(), b"/guest/dir".as_slice(), true))
+        );
+        assert_eq!(
+            parse_bind_spec(b"/host/dir:/guest/dir:rw", true),
+            Some((b"/host/dir".as_slice(), b"/guest/dir".as_slice(), false))
+        );
+        assert_eq!(parse_bind_spec(b"/host/dir:/guest/dir:bad", false), None);
+        assert_eq!(parse_bind_spec(b":/guest/dir", false), None);
+        assert_eq!(parse_bind_spec(b"/host/dir:", false), None);
+        assert_eq!(parse_bind_spec(b"no-colon", false), None);
+    }
 
     #[test]
     fn trap_profiler_sorts_and_formats() {
@@ -4777,6 +4849,7 @@ mod tests {
             host_uid: 0,
             host_gid: 0,
             landlock_profile: landlock::LandlockProfile::None,
+            allow_net: true,
             anon_exec: false,
             verbose: false,
         };
