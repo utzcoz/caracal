@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 const MAX_SHEBANG_DEPTH: usize = 4;
 const MAX_EXEC_ARGS: usize = 256;
+const MAX_EXEC_SCRATCH: usize = 65536;
 
 const ELFMAG: [u8; 4] = [0x7f, b'E', b'L', b'F'];
 const ELFCLASS64: u8 = 2;
@@ -1107,16 +1108,25 @@ fn handle_execve(cfg: &RunnerCfg, ps: &mut ProcState, cr: &mut CaracalRegs, is_e
     if argv_ptr != 0 {
         for i in 0..(MAX_EXEC_ARGS - 8) {
             let mut ap_bytes = [0u8; 8];
-            if mem_read(ps.pid, argv_ptr + (i as u64) * 8, &mut ap_bytes).is_err() {
-                break;
+            if let Err(e) = mem_read(ps.pid, argv_ptr + (i as u64) * 8, &mut ap_bytes) {
+                handle_emulate_ret(ps, cr, e as i64);
+                return;
             }
             let ap = u64::from_ne_bytes(ap_bytes);
             if ap == 0 {
                 break;
             }
-            match mem_read_cstr(ps.pid, ap, 1024) {
+            match mem_read_cstr(ps.pid, ap, MAX_EXEC_SCRATCH) {
                 Ok(s) => orig_argv.push(s),
-                Err(_) => break,
+                Err(e) => {
+                    let ret = if e == -libc::ENAMETOOLONG {
+                        -(libc::E2BIG as i64)
+                    } else {
+                        e as i64
+                    };
+                    handle_emulate_ret(ps, cr, ret);
+                    return;
+                }
             }
         }
     }
@@ -1230,7 +1240,7 @@ fn handle_execve(cfg: &RunnerCfg, ps: &mut ProcState, cr: &mut CaracalRegs, is_e
         strs_bytes += a.len() + 1;
     }
     let total = (ptrs_bytes + strs_bytes + 15) & !15usize;
-    if total > 65536 {
+    if total > MAX_EXEC_SCRATCH {
         handle_emulate_ret(ps, cr, -(libc::E2BIG as i64));
         return;
     }
@@ -4041,6 +4051,13 @@ mod tests {
         assert_eq!(parse_proc_fd_num(b"/proc/self/fd/abc"), None);
         assert_eq!(parse_proc_fd_num(b"/proc/abc/fd/3"), None);
         assert_eq!(parse_proc_fd_num(b"/dev/null"), None);
+    }
+
+    #[test]
+    fn exec_scratch_accepts_long_shell_args() {
+        const {
+            assert!(MAX_EXEC_SCRATCH >= 65536);
+        }
     }
 
     #[test]
