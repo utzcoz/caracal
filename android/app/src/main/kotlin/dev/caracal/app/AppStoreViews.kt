@@ -168,7 +168,7 @@ internal object AppStoreViews {
             }
         val summary =
             TextView(context).apply {
-                text = app.summary
+                text = localizedAppSummary(context, app)
                 textSize = BODY_SP
                 setTextColor(Color.parseColor(COLOR_TEXT_SECONDARY))
             }

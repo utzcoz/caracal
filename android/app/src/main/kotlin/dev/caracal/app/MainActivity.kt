@@ -328,14 +328,16 @@ class MainActivity : ComponentActivity() {
                     rootfsDir = rootfs,
                     apkVersionCode = versionCode,
                     apkVersionName = versionName,
-                    onStep = { step -> runOnUiThread { migrationStep = step } },
+                    onStep = { step ->
+                        runOnUiThread { migrationStep = localizedMigrationMessage(applicationContext, step) }
+                    },
                 )
             }
                 .onFailure { err -> Log.w(TAG, "Subsystem migration error: ${err.message}") }
                 .getOrNull()
             val caps = backend.probeCapabilities()
             val dns = runCatching {
-                HostDnsResolver.activeDnsSummary(applicationContext)
+                localizedDnsSummary(applicationContext, HostDnsResolver.activeDnsSummary(applicationContext))
             }
                 .getOrDefault(getString(R.string.status_unavailable))
             runOnUiThread {
@@ -347,7 +349,8 @@ class MainActivity : ComponentActivity() {
                 screenMode = ScreenMode.SHELL
                 if (status != null && status.migrated) {
                     snackbarSeq += 1L
-                    pendingSnackbar = snackbarSeq to status.summary
+                    pendingSnackbar =
+                        snackbarSeq to localizedMigrationMessage(applicationContext, status.summary)
                 }
                 refreshState()
             }
@@ -401,7 +404,7 @@ class MainActivity : ComponentActivity() {
             val schema = storeManager.readSchemaVersion()
             val compReady = RootfsProvisioner.isGuestRuntimePresent(rootfs)
             val dns = runCatching {
-                HostDnsResolver.activeDnsSummary(applicationContext)
+                localizedDnsSummary(applicationContext, HostDnsResolver.activeDnsSummary(applicationContext))
             }
                 .getOrDefault(getString(R.string.status_unavailable))
             val caps = backend.probeCapabilities()
@@ -866,7 +869,7 @@ private fun AutostartLogScreen(logLines: List<String>) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "Caracal Automation Log",
+                text = stringResource(R.string.autostart_log_title),
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onBackground,
             )

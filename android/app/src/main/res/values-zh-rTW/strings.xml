@@ -79,8 +79,8 @@
 
     <!-- Store & Categories -->
     <string name="store_title">應用程式商店</string>
-    <string name="store_subtitle">適用於 %2$s 的 %1$s可用</string>
-    <string name="store_subtitle_hidden">適用於 %2$s 的 %1$s可用 · %3$d 個無法使用</string>
+    <string name="store_subtitle">適用於 %2$s · 共 %1$s</string>
+    <string name="store_subtitle_hidden">適用於 %2$s · 共 %1$s · %3$d 個不相容</string>
     <string name="store_verified_catalog">已簽章驗證目錄</string>
     <string name="store_search_placeholder">搜尋應用程式</string>
     <string name="store_search_clear_cd">清除搜尋</string>
@@ -271,4 +271,29 @@
     <string name="store_op_deb_install_failed">.deb 安裝失敗（結束碼=%1$d）</string>
     <string name="store_op_not_supported">%1$s 不支援 %2$s 架構</string>
     <string name="store_op_launched">已啟動 %1$s</string>
+
+    <!-- Runtime & DNS Status -->
+    <string name="dns_fallback_prefix">備用：%1$s</string>
+    <string name="dns_search_suffix">%1$s（搜尋網域：%2$s）</string>
+    <string name="migrating_step_backup">正在備份舊版 Caracal 執行環境&#8230;</string>
+    <string name="migrating_step_overlay">正在套用 Caracal 客體執行環境覆蓋層&#8230;</string>
+    <string name="migrating_done_summary">已將執行環境遷移至 %1$s（%2$s）</string>
+    <string name="migrating_rollback_summary">遷移失敗並已回復：%1$s</string>
+    <string name="autostart_log_title">Caracal 自動化紀錄</string>
+
+    <!-- Open-Source License Component Summaries -->
+    <string name="license_desc_caracal">Android 工作區主機、Wayland 合成器、系統呼叫執行環境與 GPU 隔離層。</string>
+    <string name="license_desc_androidx_jetpack">AndroidX 核心執行環境、生命週期、Activity 與 Compose UI 基礎程式庫。</string>
+    <string name="license_desc_material3_compose">Material 3 Expressive 元件、圖示與自適應視窗版面工具。</string>
+    <string name="license_desc_google_litert">用於可選神經網路視窗超分的裝置端機器學習執行環境。</string>
+    <string name="license_desc_quicksrnet_small">內建於視窗超分功能的輕量級 4 倍單影像超解析度神經網路模型。</string>
+    <string name="license_desc_kotlin_stdlib">Kotlin 核心執行環境程式庫與語言支援工具。</string>
+    <string name="license_desc_rust_libc">Caracal 原生執行環境使用的底層平台 C 程式庫繫結。</string>
+    <string name="license_desc_wayland_rs">純 Rust Wayland 程式庫：wayland-server、wayland-client、wayland-backend、wayland-protocols、wayland-scanner 與 wayland-sys。</string>
+    <string name="license_desc_rust_core_crates">輔助原生程式庫：rustix、bitflags、smallvec、errno、downcast-rs 與 linux-raw-sys。</string>
+    <string name="license_desc_rust_parsing_crates">建置與執行期間使用的高速位元組搜尋與 XML 通訊協定解析程式庫。</string>
+    <string name="license_desc_debian_base">首次設定時下載的根檔案系統，提供標準 GNU/Linux 使用者空間與 APT 軟體生態。</string>
+    <string name="license_desc_mesa_3d">面向 Linux 桌面算繪的開放原始碼 Vulkan 與 OpenGL 驅動堆疊。</string>
+    <string name="license_desc_wayland_xwayland">顯示通訊協定定義與 X11 相容伺服器。</string>
+    <string name="license_desc_pulseaudio">Linux 音訊路由用戶端通訊協定與設定範本。</string>
 </resources>

@@ -1,6 +1,7 @@
 package dev.caracal.app
 
 import android.app.Activity
+import android.content.Context
 import android.graphics.Color
 import android.os.Bundle
 import android.text.Editable
@@ -157,7 +158,8 @@ class AppStoreActivity : Activity() {
             getString(R.string.store_legacy_summary, allCompatible.size, hiddenCount, rootfsState)
         listContainer.removeAllViews()
 
-        val filtered = filterApps(allCompatible, installedPackages, hostArch, selectedCategory, searchQuery)
+        val filtered =
+            filterApps(this, allCompatible, installedPackages, hostArch, selectedCategory, searchQuery)
         if (filtered.isEmpty()) {
             listContainer.addView(
                 TextView(this).apply {
@@ -268,6 +270,7 @@ class AppStoreActivity : Activity() {
         private const val LOG_PANEL_HEIGHT = 240
 
         private fun filterApps(
+            context: Context,
             apps: List<CatalogManager.CatalogApp>,
             installedPackages: Set<String>,
             hostArch: HostArchitecture,
@@ -286,6 +289,10 @@ class AppStoreActivity : Activity() {
                     needle.isEmpty() ||
                         app.name.lowercase().contains(needle) ||
                         app.summary.lowercase().contains(needle) ||
+                        localizedAppSummary(context, app).lowercase().contains(needle) ||
+                        app.categories.any {
+                            localizedCategoryLabel(context, it).lowercase().contains(needle)
+                        } ||
                         app.packages.any { it.lowercase().contains(needle) }
                 catOk && textOk
             }

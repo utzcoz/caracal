@@ -119,6 +119,53 @@ internal fun localizedLicenseCategoryLabel(category: LicenseCategory): String =
         },
     )
 
+internal fun localizedDnsSummary(context: Context, raw: String): String {
+    val searchMarker = " (search: "
+    val searchStart = raw.indexOf(searchMarker)
+    val hasSearch = searchStart >= 0 && raw.endsWith(")")
+    val basePart = if (hasSearch) raw.substring(0, searchStart) else raw
+    val searchDomains =
+        if (hasSearch) raw.substring(searchStart + searchMarker.length, raw.length - 1) else null
+    val fallbackPrefix = "Fallback: "
+    val formattedBase =
+        if (basePart.startsWith(fallbackPrefix)) {
+            context.getString(R.string.dns_fallback_prefix, basePart.removePrefix(fallbackPrefix))
+        } else {
+            basePart
+        }
+    return if (!searchDomains.isNullOrBlank()) {
+        context.getString(R.string.dns_search_suffix, formattedBase, searchDomains)
+    } else {
+        formattedBase
+    }
+}
+
+internal fun localizedMigrationMessage(context: Context, raw: String): String {
+    val migratedPrefix = "Migrated runtime to "
+    val rollbackPrefix = "Migration failed and rolled back: "
+    return when {
+        raw == "Backing up previous Caracal runtime..." -> context.getString(R.string.migrating_step_backup)
+        raw == "Applying Caracal guest runtime overlay..." ->
+            context.getString(R.string.migrating_step_overlay)
+        raw.startsWith(rollbackPrefix) ->
+            context.getString(R.string.migrating_rollback_summary, raw.removePrefix(rollbackPrefix))
+        raw.startsWith(migratedPrefix) && raw.endsWith(")") -> {
+            val rest = raw.removePrefix(migratedPrefix)
+            val paren = rest.lastIndexOf(" (")
+            if (paren > 0) {
+                context.getString(
+                    R.string.migrating_done_summary,
+                    rest.substring(0, paren),
+                    rest.substring(paren + 2, rest.length - 1),
+                )
+            } else {
+                raw
+            }
+        }
+        else -> raw
+    }
+}
+
 @Composable
 internal fun localizedPhantomSummary(status: PhantomProcessDetector.Status): String {
     val context = LocalContext.current

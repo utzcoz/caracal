@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -220,6 +221,103 @@ class ChineseLocalizationTest {
         }
         composeRule.onNodeWithText("應用程式商店").assertIsDisplayed()
         composeRule.onNodeWithText("軟件包").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "zh-rCN")
+    fun simplifiedChineseCatalogLicensesDnsAndMigrationLocalized() {
+        val catalog = CatalogManager.loadVerifiedCatalog(context)
+        assertEquals(102, catalog.apps.size)
+        for (app in catalog.apps) {
+            val localized = localizedAppSummary(context, app)
+            assertTrue("Missing zh-CN summary for ${app.id}", localized.isNotBlank())
+            assertTrue("Expected translated zh-CN summary for ${app.id}", localized != app.summary)
+        }
+        for (entry in LicenseRepository.allEntries()) {
+            val localized = localizedLicenseSummary(context, entry)
+            assertTrue("Missing zh-CN license summary for ${entry.id}", localized.isNotBlank())
+            assertTrue(
+                "Expected translated zh-CN license summary for ${entry.id}",
+                localized != entry.componentSummary,
+            )
+        }
+        assertEquals("Caracal", context.getString(R.string.app_name))
+        assertTrue(localizedDnsSummary(context, "Fallback: 8.8.8.8 (search: lan)").contains("备用：8.8.8.8"))
+        assertTrue(localizedDnsSummary(context, "Fallback: 8.8.8.8 (search: lan)").contains("搜索域：lan"))
+        assertEquals(
+            "正在备份旧版 Caracal 运行时…",
+            localizedMigrationMessage(context, "Backing up previous Caracal runtime..."),
+        )
+        assertEquals(
+            "已将运行时迁移至 0.6.0（600）",
+            localizedMigrationMessage(context, "Migrated runtime to 0.6.0 (600)"),
+        )
+        val gimp = catalog.apps.first { it.id == "gimp" }
+        assertTrue(localizedAppSummary(context, gimp).contains("图像"))
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "zh-rHK")
+    fun hongKongCatalogAndLicensesUseRegionalTerms() {
+        val catalog = CatalogManager.loadVerifiedCatalog(context)
+        assertEquals(102, catalog.apps.size)
+        for (app in catalog.apps) {
+            val localized = localizedAppSummary(context, app)
+            assertTrue("Expected translated zh-HK summary for ${app.id}", localized != app.summary)
+        }
+        val kdenlive = catalog.apps.first { it.id == "kdenlive" }
+        val krita = catalog.apps.first { it.id == "krita" }
+        val dolphin = catalog.apps.first { it.id == "dolphin" }
+        assertTrue(localizedAppSummary(context, kdenlive).contains("影片"))
+        assertTrue(localizedAppSummary(context, krita).contains("軟件"))
+        assertTrue(localizedAppSummary(context, dolphin).contains("網絡"))
+        for (entry in LicenseRepository.allEntries()) {
+            assertTrue(localizedLicenseSummary(context, entry) != entry.componentSummary)
+        }
+        assertTrue(localizedDnsSummary(context, "Fallback: 1.1.1.1 (search: hk)").contains("後備：1.1.1.1"))
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "zh-rTW")
+    fun taiwanCatalogAndLicensesUseRegionalTerms() {
+        val catalog = CatalogManager.loadVerifiedCatalog(context)
+        assertEquals(102, catalog.apps.size)
+        for (app in catalog.apps) {
+            val localized = localizedAppSummary(context, app)
+            assertTrue("Expected translated zh-TW summary for ${app.id}", localized != app.summary)
+        }
+        val kdenlive = catalog.apps.first { it.id == "kdenlive" }
+        val krita = catalog.apps.first { it.id == "krita" }
+        val dolphin = catalog.apps.first { it.id == "dolphin" }
+        assertTrue(localizedAppSummary(context, kdenlive).contains("影片"))
+        assertTrue(localizedAppSummary(context, krita).contains("軟體"))
+        assertTrue(localizedAppSummary(context, dolphin).contains("網路"))
+        for (entry in LicenseRepository.allEntries()) {
+            assertTrue(localizedLicenseSummary(context, entry) != entry.componentSummary)
+        }
+        assertTrue(localizedDnsSummary(context, "Fallback: 1.1.1.1 (search: tw)").contains("備用：1.1.1.1"))
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "zh-rCN-w1280dp-h800dp")
+    fun storeSearchMatchesLocalizedChineseSummary() {
+        composeRule.setContent {
+            CaracalExpressiveTheme {
+                StoreScreen(
+                    adaptiveState = CaracalAdaptiveState(AdaptiveWidthClass.EXPANDED, false, false),
+                    hostArch = HostArchitecture.ARM64,
+                    compatibleApps = sampleApps(),
+                    hiddenCount = 0,
+                    installedPackages = emptySet(),
+                    activeOperation = null,
+                    logLines = emptyList(),
+                    actions = AppActionCallbacks({}, {}, {}, {}),
+                )
+            }
+        }
+        composeRule.onNodeWithText("搜索应用").performTextInput("视频")
+        composeRule.onAllNodesWithText("VLC Media Player")[0].assertIsDisplayed()
+        composeRule.onNodeWithText("Foot Terminal").assertDoesNotExist()
     }
 
     private fun verifyDebAndWindowChrome(

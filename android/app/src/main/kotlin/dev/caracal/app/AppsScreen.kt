@@ -417,7 +417,7 @@ internal fun CatalogAppCard(
             }
 
             Text(
-                text = app.summary,
+                text = localizedAppSummary(app),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

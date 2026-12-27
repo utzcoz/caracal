@@ -1,5 +1,6 @@
 package dev.caracal.app
 
+import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,6 +64,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -105,9 +107,17 @@ internal fun StoreScreen(
     var dialogApp by remember { mutableStateOf<CatalogManager.CatalogApp?>(null) }
     var pendingUninstall by remember { mutableStateOf<CatalogManager.CatalogApp?>(null) }
 
+    val context = LocalContext.current
     val filteredApps =
-        remember(compatibleApps, installedPackages, hostArch, selectedCategory, searchQuery) {
-            filterCatalogApps(compatibleApps, installedPackages, hostArch, selectedCategory, searchQuery)
+        remember(compatibleApps, installedPackages, hostArch, selectedCategory, searchQuery, context) {
+            filterCatalogApps(
+                context,
+                compatibleApps,
+                installedPackages,
+                hostArch,
+                selectedCategory,
+                searchQuery,
+            )
         }
     val isBusy = activeOperation != null
     val useTwoPane = adaptiveState.widthClass == AdaptiveWidthClass.EXPANDED
@@ -594,7 +604,7 @@ private fun StoreAppDetailPane(
             }
 
             Text(
-                text = app.summary,
+                text = localizedAppSummary(app),
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -780,7 +790,7 @@ private fun StoreAppDetailDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = app.summary,
+                    text = localizedAppSummary(app),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -860,6 +870,7 @@ private fun StoreLogPanel(logLines: List<String>) {
 }
 
 private fun filterCatalogApps(
+    context: Context,
     apps: List<CatalogManager.CatalogApp>,
     installedPackages: Set<String>,
     hostArch: HostArchitecture,
@@ -878,6 +889,8 @@ private fun filterCatalogApps(
             needle.isEmpty() ||
                 app.name.lowercase().contains(needle) ||
                 app.summary.lowercase().contains(needle) ||
+                localizedAppSummary(context, app).lowercase().contains(needle) ||
+                app.categories.any { localizedCategoryLabel(context, it).lowercase().contains(needle) } ||
                 app.packages.any { it.lowercase().contains(needle) }
         categoryMatches && queryMatches
     }

@@ -61,6 +61,7 @@ internal fun LicensesScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val allEntries = remember { LicenseRepository.allEntries() }
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf(LicenseCategory.ALL) }
@@ -68,8 +69,19 @@ internal fun LicensesScreen(
     var compactDetailOpen by remember(initialEntryId) { mutableStateOf(initialEntryId != null) }
 
     val filtered =
-        remember(allEntries, selectedCategory, searchQuery) {
-            LicenseRepository.filterEntries(allEntries, selectedCategory, searchQuery)
+        remember(allEntries, selectedCategory, searchQuery, context) {
+            val needle = searchQuery.trim().lowercase()
+            allEntries.filter { entry ->
+                val categoryOk = selectedCategory == LicenseCategory.ALL || entry.category == selectedCategory
+                val queryOk =
+                    needle.isEmpty() ||
+                        entry.name.lowercase().contains(needle) ||
+                        entry.componentSummary.lowercase().contains(needle) ||
+                        localizedLicenseSummary(context, entry).lowercase().contains(needle) ||
+                        entry.spdxId.lowercase().contains(needle) ||
+                        entry.copyright.lowercase().contains(needle)
+                categoryOk && queryOk
+            }
         }
     val useTwoPane = adaptiveState.widthClass != AdaptiveWidthClass.COMPACT
     val activeEntry =
@@ -342,7 +354,7 @@ private fun LicenseEntryRow(
                     color = titleColor,
                 )
                 Text(
-                    text = entry.componentSummary,
+                    text = localizedLicenseSummary(entry),
                     style = MaterialTheme.typography.bodySmall,
                     color = bodyColor,
                     maxLines = 2,
@@ -435,7 +447,7 @@ private fun LicenseDetailPane(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
-                    text = entry.componentSummary,
+                    text = localizedLicenseSummary(entry),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -278,4 +278,29 @@
     <string name="store_op_deb_install_failed">.deb install failed (exit=%1$d)</string>
     <string name="store_op_not_supported">%1$s is not supported on %2$s</string>
     <string name="store_op_launched">Launched %1$s</string>
+
+    <!-- Runtime & DNS Status -->
+    <string name="dns_fallback_prefix">Fallback: %1$s</string>
+    <string name="dns_search_suffix">%1$s (search: %2$s)</string>
+    <string name="migrating_step_backup">Backing up previous Caracal runtime&#8230;</string>
+    <string name="migrating_step_overlay">Applying Caracal guest runtime overlay&#8230;</string>
+    <string name="migrating_done_summary">Migrated runtime to %1$s (%2$s)</string>
+    <string name="migrating_rollback_summary">Migration failed and rolled back: %1$s</string>
+    <string name="autostart_log_title">Caracal Automation Log</string>
+
+    <!-- Open-Source License Component Summaries -->
+    <string name="license_desc_caracal">Android workspace host, Wayland compositor, syscall runtime, and GPU isolation layer.</string>
+    <string name="license_desc_androidx_jetpack">Core AndroidX runtime, lifecycle, activity, and Compose UI foundation libraries.</string>
+    <string name="license_desc_material3_compose">Material 3 Expressive components, icons, and adaptive window layout utilities.</string>
+    <string name="license_desc_google_litert">On-device machine learning runtime used for optional neural window upscaling.</string>
+    <string name="license_desc_quicksrnet_small">Compact 4x single-image super-resolution neural model bundled for window upscaling.</string>
+    <string name="license_desc_kotlin_stdlib">Core Kotlin runtime library and language support utilities.</string>
+    <string name="license_desc_rust_libc">Raw platform C library bindings used across Caracal\'s native runtime.</string>
+    <string name="license_desc_wayland_rs">Pure-Rust Wayland libraries: wayland-server, wayland-client, wayland-backend, wayland-protocols, wayland-scanner, and wayland-sys.</string>
+    <string name="license_desc_rust_core_crates">Supporting native crates: rustix, bitflags, smallvec, errno, downcast-rs, and linux-raw-sys.</string>
+    <string name="license_desc_rust_parsing_crates">Fast byte searching and XML protocol parsing crates used during build and runtime.</string>
+    <string name="license_desc_debian_base">Downloaded root filesystem providing the standard GNU/Linux userland and APT package ecosystem.</string>
+    <string name="license_desc_mesa_3d">Open-source Vulkan and OpenGL driver stack for Linux desktop rendering.</string>
+    <string name="license_desc_wayland_xwayland">Display protocol definitions and X11 compatibility server.</string>
+    <string name="license_desc_pulseaudio">Linux audio routing client protocol and configuration templates.</string>
 </resources>
