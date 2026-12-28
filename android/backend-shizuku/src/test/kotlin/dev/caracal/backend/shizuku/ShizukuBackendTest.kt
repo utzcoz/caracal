@@ -1,7 +1,11 @@
 package dev.caracal.backend.shizuku
 
+import android.content.Context
+import android.content.ContextWrapper
+import dev.caracal.backend.api.ExecResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ShizukuBackendTest {
@@ -57,4 +61,59 @@ class ShizukuBackendTest {
     fun shizukuPackageConstantMatchesUpstreamId() {
         assertEquals("moe.shizuku.privileged.api", ShizukuBackend.SHIZUKU_PACKAGE)
     }
+
+    @Test
+    fun applyPhantomProcessReliefHandlesUnauthorizedSuccessAndEarlyFailure() {
+        val dummyContext = fakeContext()
+
+        val unauthorized =
+            ShizukuBackend(
+                dummyContext,
+                object : ShizukuShellExecutor {
+                    override fun isReady(): Boolean = false
+
+                    override fun exec(command: String): ExecResult = ExecResult(0, "")
+                },
+            )
+        val unauthResult = unauthorized.applyPhantomProcessRelief()
+        assertEquals(-1, unauthResult.exitCode)
+        assertTrue(unauthResult.output.contains("not authorized"))
+
+        val ran = mutableListOf<String>()
+        val okBackend =
+            ShizukuBackend(
+                dummyContext,
+                object : ShizukuShellExecutor {
+                    override fun isReady(): Boolean = true
+
+                    override fun exec(command: String): ExecResult {
+                        ran.add(command)
+                        return ExecResult(0, "ok")
+                    }
+                },
+            )
+        val okResult = okBackend.applyPhantomProcessRelief()
+        assertEquals(0, okResult.exitCode)
+        assertEquals(ShizukuBackend.buildDisablePhantomProcsCommands(), ran)
+
+        val partialRan = mutableListOf<String>()
+        val failingBackend =
+            ShizukuBackend(
+                dummyContext,
+                object : ShizukuShellExecutor {
+                    override fun isReady(): Boolean = true
+
+                    override fun exec(command: String): ExecResult {
+                        partialRan.add(command)
+                        return if (partialRan.size == 2) ExecResult(1, "denied") else ExecResult(0, "")
+                    }
+                },
+            )
+        val failResult = failingBackend.applyPhantomProcessRelief()
+        assertEquals(1, failResult.exitCode)
+        assertEquals(2, partialRan.size)
+        assertTrue(failResult.output.contains("denied"))
+    }
+
+    private fun fakeContext(): Context = ContextWrapper(null)
 }

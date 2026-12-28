@@ -271,6 +271,12 @@ internal fun SettingsScreen(
                                     onRemoveFolder = onRemoveSharedFolder,
                                     onOpenAllFilesSettings = permissionsCallbacks.onOpenAllFilesSettings,
                                 )
+                                WorkspaceBackupCard(
+                                    lastBackupSummary = state.lastBackupSummary,
+                                    isBusy = state.isBusy,
+                                    onExport = subsystemCallbacks.onExportWorkspace,
+                                    onRestore = subsystemCallbacks.onRestoreWorkspace,
+                                )
                                 FilesAndPackagesCard()
                             }
                             SettingsSection.ABOUT_LEGAL -> {
@@ -347,6 +353,14 @@ internal fun SettingsScreen(
                             onToggleReadOnly = onToggleSharedFolderReadOnly,
                             onRemoveFolder = onRemoveSharedFolder,
                             onOpenAllFilesSettings = permissionsCallbacks.onOpenAllFilesSettings,
+                        )
+                    }
+                    item(key = "backup") {
+                        WorkspaceBackupCard(
+                            lastBackupSummary = state.lastBackupSummary,
+                            isBusy = state.isBusy,
+                            onExport = subsystemCallbacks.onExportWorkspace,
+                            onRestore = subsystemCallbacks.onRestoreWorkspace,
                         )
                     }
                     item(key = "backends") {

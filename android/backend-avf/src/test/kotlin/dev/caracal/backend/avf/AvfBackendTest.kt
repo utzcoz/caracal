@@ -3,8 +3,14 @@ package dev.caracal.backend.avf
 import dev.caracal.backend.api.BackendTier
 import dev.caracal.backend.api.ExecResult
 import dev.caracal.backend.api.SpawnSpec
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.net.ServerSocket
 import java.nio.ByteBuffer
+import kotlin.concurrent.thread
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -114,5 +120,58 @@ class AvfBackendTest {
         val corruptResult = AvfBackend(transport = corruptTransport).runCommand(spec)
         assertEquals(-1, corruptResult.exitCode)
         assertTrue(corruptResult.output.contains("Invalid AVF response frame"))
+    }
+
+    @Test
+    fun tcpVsockTransportRoundTripsAndRejectsOversizedFrames() {
+        ServerSocket(0).use { server ->
+            val port = server.localPort
+            val worker =
+                thread(isDaemon = true) {
+                    server.accept().use { client ->
+                        val input = DataInputStream(client.getInputStream())
+                        val len = input.readInt()
+                        val reqBytes = ByteArray(len).also { input.readFully(it) }
+                        val req = VsockFrameCodec.decodeExecRequest(reqBytes)
+                        val respBytes =
+                            VsockFrameCodec.encodeExecResult(
+                                ExecResult(exitCode = 0, output = "ran:${req.command.joinToString(" ")}"),
+                            )
+                        val out = DataOutputStream(client.getOutputStream())
+                        out.writeInt(respBytes.size)
+                        out.write(respBytes)
+                        out.flush()
+                    }
+                }
+            val transport = TcpVsockTransport("127.0.0.1", port, timeoutMs = 2_000)
+            val spec = SpawnSpec(rootfsPath = "/rootfs", command = listOf("/bin/echo", "avf"))
+            val result = AvfBackend(transport = transport).runCommand(spec)
+            worker.join(2_000)
+            assertEquals(ExecResult(exitCode = 0, output = "ran:/bin/echo avf"), result)
+        }
+
+        ServerSocket(0).use { badServer ->
+            val port = badServer.localPort
+            val worker =
+                thread(isDaemon = true) {
+                    badServer.accept().use { client ->
+                        val input = DataInputStream(client.getInputStream())
+                        val len = input.readInt()
+                        input.readFully(ByteArray(len))
+                        DataOutputStream(client.getOutputStream()).apply {
+                            writeInt(TcpVsockTransport.MAX_WIRE_FRAME_BYTES + 1)
+                            flush()
+                        }
+                    }
+                }
+            val transport = TcpVsockTransport("127.0.0.1", port, timeoutMs = 2_000)
+            assertNull(transport.execute(byteArrayOf(1, 2, 3, 4)))
+            worker.join(2_000)
+        }
+
+        val closedPort = ServerSocket(0).use { it.localPort }
+        val unreachable = TcpVsockTransport("127.0.0.1", closedPort, timeoutMs = 500)
+        assertFalse(unreachable.probeReachable())
+        assertFalse(AvfBackend(transport = unreachable).probeVmReachability())
     }
 }

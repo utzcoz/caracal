@@ -5,6 +5,8 @@ import android.net.Uri
 import android.util.Log
 import androidx.activity.ComponentActivity
 import dev.caracal.backend.api.BackendCapabilities
+import dev.caracal.backend.api.ExecResult
+import dev.caracal.backend.shizuku.ShizukuBackend
 import dev.caracal.backend.tracebox.HostDnsResolver
 import dev.caracal.backend.tracebox.RootfsProvisioner
 import dev.caracal.backend.tracebox.SubsystemMigrator
@@ -107,6 +109,58 @@ internal object MainSubsystemActions {
         }
     }
 
+    fun exportWorkspaceAsync(
+        activity: ComponentActivity,
+        executor: ExecutorService,
+        uri: Uri,
+        arch: String,
+        schemaVersion: Int,
+        catalogAppIds: List<String>,
+        onDone: (Result<BackupSummary>) -> Unit,
+    ) {
+        executor.execute {
+            val rootfs = File(activity.filesDir, "rootfs")
+            val result = runCatching {
+                activity.contentResolver.openOutputStream(uri)?.use { out ->
+                    WorkspaceBackupManager.exportBackup(rootfs, out, arch, schemaVersion, catalogAppIds)
+                } ?: throw IOException("Unable to open backup destination")
+            }
+            activity.runOnUiThread { onDone(result) }
+        }
+    }
+
+    fun restoreWorkspaceAsync(
+        activity: ComponentActivity,
+        executor: ExecutorService,
+        uri: Uri,
+        onDone: (Result<RestoreSummary>) -> Unit,
+    ) {
+        executor.execute {
+            val rootfs = File(activity.filesDir, "rootfs")
+            val result = runCatching {
+                activity.contentResolver.openInputStream(uri)?.use { input ->
+                    WorkspaceBackupManager.restoreBackup(input, rootfs)
+                } ?: throw IOException("Unable to open backup archive")
+            }
+            activity.runOnUiThread { onDone(result) }
+        }
+    }
+
+    fun applyShizukuReliefAsync(
+        activity: ComponentActivity,
+        executor: ExecutorService,
+        onDone: (ExecResult) -> Unit,
+    ) {
+        val ctx = activity.applicationContext
+        executor.execute {
+            val result = ShizukuBackend(ctx).applyPhantomProcessRelief()
+            activity.runOnUiThread { onDone(result) }
+        }
+    }
+
+    const val EXPORT_BACKUP_FILE_NAME: String = "caracal-workspace-backup.tar.gz"
+    val GZIP_MIME_TYPES: Array<String> = arrayOf("application/gzip", "application/x-gzip", "*/*")
+
     fun runMigrationAsync(
         activity: ComponentActivity,
         backend: TraceboxBackend,
@@ -199,6 +253,112 @@ internal object MainSubsystemActions {
             } catch (e: JSONException) {
                 Log.w(TAG, "Catalog JSON invalid: ${e.message}")
             }
+        }
+    }
+}
+
+internal object SubsystemResultFormatters {
+    fun formatBackupExportResult(
+        activity: ComponentActivity,
+        result: Result<BackupSummary>,
+    ): Pair<Boolean, String> =
+        result.fold(
+            onSuccess = { sum ->
+                true to
+                    activity.getString(
+                        R.string.settings_backup_exported_summary,
+                        sum.fileCount,
+                        formatBytesMb(sum.totalBytes),
+                    )
+            },
+            onFailure = { err ->
+                false to activity.getString(R.string.settings_backup_failed, err.message.orEmpty())
+            },
+        )
+
+    fun formatBackupRestoreResult(
+        activity: ComponentActivity,
+        result: Result<RestoreSummary>,
+    ): Pair<Boolean, String> =
+        result.fold(
+            onSuccess = { sum ->
+                true to
+                    activity.getString(
+                        R.string.settings_backup_restored_summary,
+                        sum.restoredFiles,
+                        sum.manifest.catalogAppIds.size,
+                    )
+            },
+            onFailure = { err ->
+                false to activity.getString(R.string.settings_backup_failed, err.message.orEmpty())
+            },
+        )
+
+    fun formatMesaImportResult(
+        activity: ComponentActivity,
+        result: Result<MesaPackStatus>,
+    ): Pair<MesaPackStatus?, String> =
+        result.fold(
+            onSuccess = { status -> status to activity.getString(R.string.settings_mesa_installed_toast) },
+            onFailure = { err ->
+                null to activity.getString(R.string.settings_mesa_install_failed, err.message.orEmpty())
+            },
+        )
+}
+
+internal data class StoreOpSnapshot(
+    val result: StoreOpResult,
+    val installed: Set<String>,
+    val debianVersion: String,
+    val schemaVersion: Int,
+)
+
+internal object MainStoreOps {
+    fun runStoreOpAsync(
+        activity: ComponentActivity,
+        executor: ExecutorService,
+        storeManager: AppStoreManager,
+        hostArch: HostArchitecture,
+        op: ((String) -> Unit) -> StoreOpResult,
+        onLog: (String) -> Unit,
+        onDone: (StoreOpSnapshot) -> Unit,
+    ) {
+        executor.execute {
+            val result = op { line -> activity.runOnUiThread { onLog(line) } }
+            val snap =
+                StoreOpSnapshot(
+                    result = result,
+                    installed = storeManager.detectInstalledPackages(hostArch),
+                    debianVersion = storeManager.readDebianVersion(),
+                    schemaVersion = storeManager.readSchemaVersion(),
+                )
+            activity.runOnUiThread { onDone(snap) }
+        }
+    }
+
+    fun runCheckUpdatesAsync(
+        activity: ComponentActivity,
+        executor: ExecutorService,
+        storeManager: AppStoreManager,
+        onLog: (String) -> Unit,
+        onDone: (SystemUpdateInfo) -> Unit,
+    ) {
+        executor.execute {
+            val info = storeManager.checkSystemUpdates { line -> activity.runOnUiThread { onLog(line) } }
+            activity.runOnUiThread { onDone(info) }
+        }
+    }
+
+    fun runResetEnvAsync(
+        activity: ComponentActivity,
+        executor: ExecutorService,
+        onDone: () -> Unit,
+    ) {
+        executor.execute {
+            activity.stopService(Intent(activity, CaracalHostService::class.java))
+            File(activity.filesDir, "rootfs").deleteRecursively()
+            File(activity.filesDir, "rootfs.tar.gz").delete()
+            activity.runOnUiThread { onDone() }
         }
     }
 }

@@ -392,4 +392,16 @@
     <string name="settings_mesa_installed_toast">Mesa GPU 驱动包已安装。</string>
     <string name="settings_mesa_install_failed">Mesa 驱动包安装失败：%1$s</string>
     <string name="settings_mesa_removed_toast">Mesa GPU 驱动包已移除。</string>
+
+    <!-- Workspace Backup & Shizuku -->
+    <string name="settings_backup_header">工作区备份</string>
+    <string name="settings_backup_subtitle">导出或恢复 /home/caracal 与已选应用清单（排除缓存和回收站）。</string>
+    <string name="settings_backup_export">导出备份</string>
+    <string name="settings_backup_restore">恢复备份</string>
+    <string name="settings_backup_exporting">正在导出工作区备份&#8230;</string>
+    <string name="settings_backup_restoring">正在恢复工作区备份&#8230;</string>
+    <string name="settings_backup_exported_summary">已备份 %1$d 个文件（%2$s）。</string>
+    <string name="settings_backup_restored_summary">已恢复 %1$d 个文件（记录 %2$d 个应用）。</string>
+    <string name="settings_backup_failed">备份出错：%1$s</string>
+    <string name="settings_shizuku_phantom_relief">应用后台进程限制解除（Shizuku）</string>
 </resources>

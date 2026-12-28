@@ -14,9 +14,59 @@ import java.io.DataOutputStream
 import java.io.EOFException
 import java.io.File
 import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.Socket
 
 interface VsockTransport {
     fun execute(payload: ByteArray): ByteArray?
+}
+
+class TcpVsockTransport(
+    private val host: String = DEFAULT_HOST,
+    private val port: Int = DEFAULT_PORT,
+    private val timeoutMs: Int = DEFAULT_TIMEOUT_MS,
+) : VsockTransport {
+    fun probeReachable(): Boolean =
+        try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(host, port), timeoutMs)
+                true
+            }
+        } catch (_: IOException) {
+            false
+        }
+
+    override fun execute(payload: ByteArray): ByteArray? =
+        if (payload.isEmpty() || payload.size > MAX_WIRE_FRAME_BYTES) {
+            null
+        } else {
+            try {
+                Socket().use { socket ->
+                    socket.connect(InetSocketAddress(host, port), timeoutMs)
+                    socket.soTimeout = timeoutMs
+                    val out = DataOutputStream(socket.getOutputStream())
+                    out.writeInt(payload.size)
+                    out.write(payload)
+                    out.flush()
+                    val input = DataInputStream(socket.getInputStream())
+                    val responseLen = input.readInt()
+                    if (responseLen !in 1..MAX_WIRE_FRAME_BYTES) {
+                        null
+                    } else {
+                        ByteArray(responseLen).also { input.readFully(it) }
+                    }
+                }
+            } catch (_: IOException) {
+                null
+            }
+        }
+
+    companion object {
+        const val DEFAULT_HOST = "127.0.0.1"
+        const val DEFAULT_PORT = 44_100
+        const val DEFAULT_TIMEOUT_MS = 2_000
+        const val MAX_WIRE_FRAME_BYTES = 16 * 1024 * 1024
+    }
 }
 
 object VsockFrameCodec {
@@ -177,6 +227,13 @@ class AvfBackend(
             executeOverTransport(transport, spec)
         }
 
+    fun probeVmReachability(): Boolean =
+        when (transport) {
+            is TcpVsockTransport -> transport.probeReachable()
+            null -> false
+            else -> true
+        }
+
     private fun executeOverTransport(activeTransport: VsockTransport, spec: SpawnSpec): ExecResult {
         val payload = VsockFrameCodec.encodeExecRequest(spec)
         val response = activeTransport.execute(payload)
@@ -215,7 +272,12 @@ class AvfBackend(
         if (!sdkOk) missing += "SDK < $API_AVF_MIN"
         if (!featureOk) missing += "missing $FEATURE_VIRTUALIZATION_FRAMEWORK"
         if (!kvmOk) missing += "missing $KVM_DEVICE_PATH"
-        return if (missing.isEmpty()) "AVF available" else missing.joinToString(", ")
+        return if (missing.isEmpty()) {
+            val vmState = if (probeVmReachability()) "vsock transport connected" else "awaiting VM daemon"
+            "AVF available ($vmState)"
+        } else {
+            missing.joinToString(", ")
+        }
     }
 
     companion object {

@@ -222,6 +222,29 @@ internal fun RuntimeBackendCard(
                     )
                 }
             }
+            val notes = capabilities.filter { it.note.isNotBlank() && it.tier != BackendTier.TRACEBOX }
+            if (notes.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    notes.forEach { cap ->
+                        Text(
+                            text = "${cap.tier.name}: ${cap.note}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            val shizukuAvailable = capabilities.any { it.tier == BackendTier.SHIZUKU && it.available }
+            if (shizukuAvailable) {
+                OutlinedButton(
+                    onClick = subsystemCallbacks.onApplyShizukuPhantomRelief,
+                    shape = CircleShape,
+                ) {
+                    Text(text = stringResource(R.string.settings_shizuku_phantom_relief))
+                }
+            }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             MesaGpuPackRow(
                 status = mesaPackStatus,
@@ -276,6 +299,53 @@ private fun MesaGpuPackRow(
             if (status.installed) {
                 OutlinedButton(onClick = onRemove, shape = CircleShape) {
                     Text(text = stringResource(R.string.settings_mesa_remove))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun WorkspaceBackupCard(
+    lastBackupSummary: String,
+    isBusy: Boolean,
+    onExport: () -> Unit,
+    onRestore: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        tonalElevation = 1.dp,
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.settings_backup_header),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                text = stringResource(R.string.settings_backup_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (lastBackupSummary.isNotBlank()) {
+                Text(
+                    text = lastBackupSummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick = onExport, enabled = !isBusy, shape = CircleShape) {
+                    Text(text = stringResource(R.string.settings_backup_export))
+                }
+                OutlinedButton(onClick = onRestore, enabled = !isBusy, shape = CircleShape) {
+                    Text(text = stringResource(R.string.settings_backup_restore))
                 }
             }
         }

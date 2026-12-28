@@ -125,6 +125,7 @@ class MainActivity : ComponentActivity() {
     private var backendCapabilities by mutableStateOf<List<BackendCapabilities>>(emptyList())
     private var experimentalTurnipEnabled by mutableStateOf(false)
     private var mesaPackStatus by mutableStateOf(MesaPackStatus(false, "", false, false, 0L))
+    private var lastBackupSummary by mutableStateOf("")
     private var pendingSnackbar by mutableStateOf<Pair<Long, String>?>(null)
     private var snackbarSeq = 0L
     private val storeLogLines = mutableStateListOf<String>()
@@ -149,24 +150,62 @@ class MainActivity : ComponentActivity() {
             if (uri != null && activeOperation == null) {
                 activeOperation =
                     ActiveAppOperation(
-                        appId = null,
-                        message = getString(R.string.settings_mesa_installing),
-                        buttonLabel = getString(R.string.op_working),
+                        null,
+                        getString(R.string.settings_mesa_installing),
+                        getString(R.string.op_working),
                     )
                 MainSubsystemActions.importMesaPackAsync(this, executor, uri) { result ->
                     activeOperation = null
-                    result
-                        .onSuccess { status ->
-                            mesaPackStatus = status
-                            snackbarSeq += 1L
-                            pendingSnackbar = snackbarSeq to getString(R.string.settings_mesa_installed_toast)
-                        }
-                        .onFailure { err ->
-                            snackbarSeq += 1L
-                            pendingSnackbar =
-                                snackbarSeq to
-                                    getString(R.string.settings_mesa_install_failed, err.message.orEmpty())
-                        }
+                    val (status, msg) = SubsystemResultFormatters.formatMesaImportResult(this, result)
+                    if (status != null) mesaPackStatus = status
+                    enqueueSnackbar(msg)
+                }
+            }
+        }
+
+    private val exportBackupLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/gzip")) { uri ->
+            if (uri != null && activeOperation == null) {
+                activeOperation =
+                    ActiveAppOperation(
+                        null,
+                        getString(R.string.settings_backup_exporting),
+                        getString(R.string.op_working),
+                    )
+                val ids =
+                    compatibleApps
+                        .filter { AppStoreManager.isInstalled(it, installedPackages, hostArch) }
+                        .map { it.id }
+                MainSubsystemActions.exportWorkspaceAsync(
+                    this,
+                    executor,
+                    uri,
+                    hostArch.catalogArch,
+                    schemaVersion,
+                    ids,
+                ) { res ->
+                    activeOperation = null
+                    val (ok, text) = SubsystemResultFormatters.formatBackupExportResult(this, res)
+                    if (ok) lastBackupSummary = text
+                    enqueueSnackbar(text)
+                }
+            }
+        }
+
+    private val restoreBackupLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null && activeOperation == null) {
+                activeOperation =
+                    ActiveAppOperation(
+                        null,
+                        getString(R.string.settings_backup_restoring),
+                        getString(R.string.op_working),
+                    )
+                MainSubsystemActions.restoreWorkspaceAsync(this, executor, uri) { res ->
+                    activeOperation = null
+                    val (ok, text) = SubsystemResultFormatters.formatBackupRestoreResult(this, res)
+                    if (ok) lastBackupSummary = text
+                    enqueueSnackbar(text)
                 }
             }
         }
@@ -384,6 +423,7 @@ class MainActivity : ComponentActivity() {
                                         backendCapabilities = backendCapabilities,
                                         experimentalTurnipEnabled = experimentalTurnipEnabled,
                                         mesaPackStatus = mesaPackStatus,
+                                        lastBackupSummary = lastBackupSummary,
                                     ),
                                 onCheckUpdates = ::checkSystemUpdates,
                                 onUpgradePackages = ::upgradeSystemPackages,
@@ -474,18 +514,36 @@ class MainActivity : ComponentActivity() {
                                         onImportMesaPack = {
                                             runCatching {
                                                 mesaPackPickerLauncher.launch(
-                                                    arrayOf("application/gzip", "application/x-gzip", "*/*"),
+                                                    MainSubsystemActions.GZIP_MIME_TYPES,
                                                 )
                                             }
                                         },
                                         onRemoveMesaPack = {
-                                            MainSubsystemActions.removeMesaPackAsync(this, executor) { status
+                                            MainSubsystemActions.removeMesaPackAsync(this, executor) { s ->
+                                                mesaPackStatus = s
+                                                enqueueSnackbar(
+                                                    getString(R.string.settings_mesa_removed_toast),
+                                                )
+                                            }
+                                        },
+                                        onExportWorkspace = {
+                                            runCatching {
+                                                exportBackupLauncher.launch(
+                                                    MainSubsystemActions.EXPORT_BACKUP_FILE_NAME,
+                                                )
+                                            }
+                                        },
+                                        onRestoreWorkspace = {
+                                            runCatching {
+                                                restoreBackupLauncher.launch(
+                                                    MainSubsystemActions.GZIP_MIME_TYPES,
+                                                )
+                                            }
+                                        },
+                                        onApplyShizukuPhantomRelief = {
+                                            MainSubsystemActions.applyShizukuReliefAsync(this, executor) { r
                                                 ->
-                                                mesaPackStatus = status
-                                                snackbarSeq += 1L
-                                                pendingSnackbar =
-                                                    snackbarSeq to
-                                                        getString(R.string.settings_mesa_removed_toast)
+                                                enqueueSnackbar(r.output)
                                             }
                                         },
                                     ),
@@ -494,6 +552,11 @@ class MainActivity : ComponentActivity() {
                     }
                 }
         }
+    }
+
+    private val enqueueSnackbar: (String) -> Unit = { message ->
+        snackbarSeq += 1L
+        pendingSnackbar = snackbarSeq to message
     }
 
     private fun startMigrationThenShell(rootfs: File) {
@@ -526,27 +589,14 @@ class MainActivity : ComponentActivity() {
 
     private fun startSetupInitialization() {
         if (setupState.isRunning) return
-        setupState =
-            SetupUiState(
-                isRunning = true,
-                progress = PROGRESS_START,
-                statusMessage = getString(R.string.setup_progress_prepare),
-                errorMessage = null,
-            )
-        val activeMirror = mirrorSelection
-        executor.execute {
-            val result =
-                executeSetupPipeline(
-                    activity = this,
-                    hostArch = hostArch,
-                    mirrorSelection = activeMirror,
-                    onProgress = { progress, message ->
-                        runOnUiThread {
-                            setupState = setupState.copy(progress = progress, statusMessage = message)
-                        }
-                    },
-                )
-            runOnUiThread {
+        setupState = SetupUiState(true, PROGRESS_START, getString(R.string.setup_progress_prepare), null)
+        runSetupAsync(
+            this,
+            executor,
+            hostArch,
+            mirrorSelection,
+            onProgress = { p, m -> setupState = setupState.copy(progress = p, statusMessage = m) },
+            onDone = { result ->
                 result
                     .onSuccess {
                         setupState = SetupUiState(isRunning = false, progress = 1f)
@@ -562,8 +612,8 @@ class MainActivity : ComponentActivity() {
                                 errorMessage = getString(R.string.setup_err_failed, reason),
                             )
                     }
-            }
-        }
+            },
+        )
     }
 
     private fun refreshState() {
@@ -590,85 +640,68 @@ class MainActivity : ComponentActivity() {
     ) {
         if (activeOperation != null) return
         activeOperation = ActiveAppOperation(appId = appId, message = label, buttonLabel = buttonLabel)
-        executor.execute {
-            val result = op { line ->
-                runOnUiThread {
-                    storeLogLines.add(line)
-                    if (storeLogLines.size > MAX_LOG_LINES) storeLogLines.removeAt(0)
-                    val trimmed = line.trim()
-                    if (trimmed.isNotEmpty()) {
-                        activeOperation = activeOperation?.copy(detail = trimmed)
-                    }
-                }
-            }
-            val installed = storeManager.detectInstalledPackages(hostArch)
-            val deb = storeManager.readDebianVersion()
-            val schema = storeManager.readSchemaVersion()
-            runOnUiThread {
-                activeOperation = null
-                installedPackages = installed
-                debianVersion = deb
-                schemaVersion = schema
-                onComplete?.invoke(result)
-                snackbarSeq += 1L
-                pendingSnackbar = snackbarSeq to result.message
-            }
+        MainStoreOps.runStoreOpAsync(
+            this,
+            executor,
+            storeManager,
+            hostArch,
+            op,
+            onLog = { line ->
+                storeLogLines.add(line)
+                if (storeLogLines.size > MAX_LOG_LINES) storeLogLines.removeAt(0)
+                line
+                    .trim()
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { activeOperation = activeOperation?.copy(detail = it) }
+            },
+        ) { snap ->
+            activeOperation = null
+            installedPackages = snap.installed
+            debianVersion = snap.debianVersion
+            schemaVersion = snap.schemaVersion
+            onComplete?.invoke(snap.result)
+            enqueueSnackbar(snap.result.message)
         }
     }
 
     private fun checkSystemUpdates() {
         if (activeOperation != null || isCheckingUpdates) return
         isCheckingUpdates = true
-        executor.execute {
-            val info = storeManager.checkSystemUpdates { line ->
-                runOnUiThread {
-                    storeLogLines.add(line)
-                    if (storeLogLines.size > MAX_LOG_LINES) storeLogLines.removeAt(0)
-                }
-            }
-            runOnUiThread {
-                isCheckingUpdates = false
-                updateInfo = info
-                snackbarSeq += 1L
-                pendingSnackbar = snackbarSeq to info.summary
-            }
+        MainStoreOps.runCheckUpdatesAsync(
+            this,
+            executor,
+            storeManager,
+            onLog = { line ->
+                storeLogLines.add(line)
+                if (storeLogLines.size > MAX_LOG_LINES) storeLogLines.removeAt(0)
+            },
+        ) { info ->
+            isCheckingUpdates = false
+            updateInfo = info
+            enqueueSnackbar(info.summary)
         }
     }
 
     private fun upgradeSystemPackages() {
         if (activeOperation != null || isCheckingUpdates) return
+        val done = SystemUpdateInfo(0, emptyList(), getString(R.string.msg_all_up_to_date))
         runStoreOp(
-            label = getString(R.string.op_updating_sys),
+            getString(R.string.op_updating_sys),
             buttonLabel = getString(R.string.op_updating),
-            onComplete = { result ->
-                if (result.success) {
-                    updateInfo =
-                        SystemUpdateInfo(
-                            upgradableCount = 0,
-                            packageNames = emptyList(),
-                            summary = getString(R.string.msg_all_up_to_date),
-                        )
-                }
-            },
+            onComplete = { result -> if (result.success) updateInfo = done },
         ) { log ->
             storeManager.upgradeSystemPackages(log)
         }
     }
 
     private fun resetEnvironment() {
-        executor.execute {
-            stopService(Intent(this, CaracalHostService::class.java))
-            File(filesDir, "rootfs").deleteRecursively()
-            File(filesDir, "rootfs.tar.gz").delete()
-            runOnUiThread {
-                installedPackages = emptySet()
-                updateInfo = null
-                storeLogLines.clear()
-                setupState = SetupUiState()
-                screenMode = ScreenMode.SETUP
-                snackbarSeq += 1L
-                pendingSnackbar = snackbarSeq to getString(R.string.msg_env_reset)
-            }
+        MainStoreOps.runResetEnvAsync(this, executor) {
+            installedPackages = emptySet()
+            updateInfo = null
+            storeLogLines.clear()
+            setupState = SetupUiState()
+            screenMode = ScreenMode.SETUP
+            enqueueSnackbar(getString(R.string.msg_env_reset))
         }
     }
 
@@ -687,6 +720,23 @@ private const val PROGRESS_DOWNLOAD_SPAN = 0.65f
 private const val PROGRESS_EXTRACT = 0.82f
 private const val PROGRESS_OVERLAY = 0.92f
 private const val PROGRESS_MIGRATE = 0.97f
+
+private fun runSetupAsync(
+    activity: ComponentActivity,
+    executor: ExecutorService,
+    hostArch: HostArchitecture,
+    mirrorSelection: DebianMirrorSelection,
+    onProgress: (Float, String) -> Unit,
+    onDone: (Result<Unit>) -> Unit,
+) {
+    executor.execute {
+        val result =
+            executeSetupPipeline(activity, hostArch, mirrorSelection) { p, m ->
+                activity.runOnUiThread { onProgress(p, m) }
+            }
+        activity.runOnUiThread { onDone(result) }
+    }
+}
 
 private fun readAppVersionName(activity: ComponentActivity): String = runCatching {
     activity.packageManager.getPackageInfo(activity.packageName, 0).versionName

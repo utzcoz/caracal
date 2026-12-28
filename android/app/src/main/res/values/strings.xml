@@ -399,4 +399,16 @@
     <string name="settings_mesa_installed_toast">Mesa GPU pack installed.</string>
     <string name="settings_mesa_install_failed">Mesa pack install failed: %1$s</string>
     <string name="settings_mesa_removed_toast">Mesa GPU pack removed.</string>
+
+    <!-- Workspace Backup & Shizuku -->
+    <string name="settings_backup_header">Workspace Backup</string>
+    <string name="settings_backup_subtitle">Export or restore /home/caracal and app selections (excludes caches and Trash).</string>
+    <string name="settings_backup_export">Export Backup</string>
+    <string name="settings_backup_restore">Restore Backup</string>
+    <string name="settings_backup_exporting">Exporting workspace backup&#8230;</string>
+    <string name="settings_backup_restoring">Restoring workspace backup&#8230;</string>
+    <string name="settings_backup_exported_summary">Backed up %1$d files (%2$s).</string>
+    <string name="settings_backup_restored_summary">Restored %1$d files (%2$d app selections recorded).</string>
+    <string name="settings_backup_failed">Backup error: %1$s</string>
+    <string name="settings_shizuku_phantom_relief">Apply Phantom Limit Relief (Shizuku)</string>
 </resources>
