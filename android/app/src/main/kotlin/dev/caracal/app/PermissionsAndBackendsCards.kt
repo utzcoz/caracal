@@ -177,6 +177,8 @@ internal fun RuntimeBackendCard(
     onSelectBackend: (BackendTier) -> Unit,
     onToggleTurnip: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    mesaPackStatus: MesaPackStatus = MesaPackStatus(false, "", false, false, 0L),
+    subsystemCallbacks: SubsystemActionCallbacks = SubsystemActionCallbacks(),
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -221,12 +223,61 @@ internal fun RuntimeBackendCard(
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            MesaGpuPackRow(
+                status = mesaPackStatus,
+                onImport = subsystemCallbacks.onImportMesaPack,
+                onRemove = subsystemCallbacks.onRemoveMesaPack,
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             CapabilitySwitchRow(
                 title = stringResource(R.string.settings_backend_turnip_title),
                 subtitle = stringResource(R.string.settings_backend_turnip_subtitle),
                 checked = experimentalTurnipEnabled,
                 onCheckedChange = onToggleTurnip,
             )
+        }
+    }
+}
+
+@Composable
+private fun MesaGpuPackRow(
+    status: MesaPackStatus,
+    onImport: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val drivers = buildList {
+        if (status.hasVirtioIcd) add("Venus")
+        if (status.hasTurnipIcd) add("Turnip")
+    }
+        .joinToString(" + ")
+    val subtitle =
+        if (status.installed) {
+            val ver = status.version.ifBlank { stringResource(R.string.settings_mesa_custom_version) }
+            val mb = formatBytesMb(status.sizeBytes)
+            stringResource(R.string.settings_mesa_installed_summary, ver, drivers.ifBlank { "Vulkan" }, mb)
+        } else {
+            stringResource(R.string.settings_mesa_not_installed)
+        }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = stringResource(R.string.settings_mesa_title),
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(onClick = onImport, shape = CircleShape) {
+                Text(text = stringResource(R.string.settings_mesa_install))
+            }
+            if (status.installed) {
+                OutlinedButton(onClick = onRemove, shape = CircleShape) {
+                    Text(text = stringResource(R.string.settings_mesa_remove))
+                }
+            }
         }
     }
 }

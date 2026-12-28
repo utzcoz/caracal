@@ -68,16 +68,13 @@ import dev.caracal.backend.api.BackendCapabilities
 import dev.caracal.backend.api.BackendTier
 import dev.caracal.backend.tracebox.DebianMirrorConfig
 import dev.caracal.backend.tracebox.DebianMirrorSelection
-import dev.caracal.backend.tracebox.HostDnsResolver
 import dev.caracal.backend.tracebox.RootfsProvisioner
 import dev.caracal.backend.tracebox.SubsystemMigrator
 import dev.caracal.backend.tracebox.TraceboxBackend
 import dev.caracal.protocol.CaracalHostNative
 import java.io.File
-import java.io.IOException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import org.json.JSONException
 
 class MainActivity : ComponentActivity() {
     internal enum class Tab(@StringRes val labelRes: Int, val icon: ImageVector) {
@@ -127,6 +124,7 @@ class MainActivity : ComponentActivity() {
     private var preferredBackend by mutableStateOf(BackendTier.TRACEBOX)
     private var backendCapabilities by mutableStateOf<List<BackendCapabilities>>(emptyList())
     private var experimentalTurnipEnabled by mutableStateOf(false)
+    private var mesaPackStatus by mutableStateOf(MesaPackStatus(false, "", false, false, 0L))
     private var pendingSnackbar by mutableStateOf<Pair<Long, String>?>(null)
     private var snackbarSeq = 0L
     private val storeLogLines = mutableStateListOf<String>()
@@ -139,22 +137,36 @@ class MainActivity : ComponentActivity() {
 
     private val folderPickerLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            val data = result.data
-            val uri = data?.data
-            if (result.resultCode == RESULT_OK && uri != null) {
-                SafMountManager.persistTreePermission(applicationContext, uri, data.flags)
-                val hostPath = SafMountManager.resolveHostPathFromTreeUri(uri)
-                if (hostPath != null) {
-                    val mount =
-                        SharedFolderMount(
-                            uriString = uri.toString(),
-                            hostPath = hostPath,
-                            guestName = SafMountManager.sanitizeGuestFolderName(hostPath),
-                            readOnly = true,
-                        )
-                    val updated = sharedFolders.filterNot { it.uriString == mount.uriString } + mount
-                    sharedFolders = updated
-                    CapabilityPreferences.saveSharedFolders(applicationContext, updated)
+            if (result.resultCode == RESULT_OK) {
+                MainSubsystemActions.handlePickedSharedFolder(this, result.data, sharedFolders)?.let {
+                    sharedFolders = it
+                }
+            }
+        }
+
+    private val mesaPackPickerLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null && activeOperation == null) {
+                activeOperation =
+                    ActiveAppOperation(
+                        appId = null,
+                        message = getString(R.string.settings_mesa_installing),
+                        buttonLabel = getString(R.string.op_working),
+                    )
+                MainSubsystemActions.importMesaPackAsync(this, executor, uri) { result ->
+                    activeOperation = null
+                    result
+                        .onSuccess { status ->
+                            mesaPackStatus = status
+                            snackbarSeq += 1L
+                            pendingSnackbar = snackbarSeq to getString(R.string.settings_mesa_installed_toast)
+                        }
+                        .onFailure { err ->
+                            snackbarSeq += 1L
+                            pendingSnackbar =
+                                snackbarSeq to
+                                    getString(R.string.settings_mesa_install_failed, err.message.orEmpty())
+                        }
                 }
             }
         }
@@ -371,6 +383,7 @@ class MainActivity : ComponentActivity() {
                                         preferredBackend = preferredBackend,
                                         backendCapabilities = backendCapabilities,
                                         experimentalTurnipEnabled = experimentalTurnipEnabled,
+                                        mesaPackStatus = mesaPackStatus,
                                     ),
                                 onCheckUpdates = ::checkSystemUpdates,
                                 onUpgradePackages = ::upgradeSystemPackages,
@@ -428,21 +441,7 @@ class MainActivity : ComponentActivity() {
                                             )
                                         },
                                         onOpenAllFilesSettings = {
-                                            runCatching {
-                                                startActivity(
-                                                    RuntimePermissionHelper.createAllFilesSettingsIntent(
-                                                        this,
-                                                    ),
-                                                )
-                                            }
-                                                .onFailure {
-                                                    runCatching {
-                                                        startActivity(
-                                                            RuntimePermissionHelper
-                                                                .createAllFilesFallbackIntent(),
-                                                        )
-                                                    }
-                                                }
+                                            MainSubsystemActions.openAllFilesSettings(this)
                                         },
                                     ),
                                 onMountSharedFolder = {
@@ -470,6 +469,26 @@ class MainActivity : ComponentActivity() {
                                     experimentalTurnipEnabled = enabled
                                     BackendSelector.setTurnipEnabled(applicationContext, enabled)
                                 },
+                                subsystemCallbacks =
+                                    SubsystemActionCallbacks(
+                                        onImportMesaPack = {
+                                            runCatching {
+                                                mesaPackPickerLauncher.launch(
+                                                    arrayOf("application/gzip", "application/x-gzip", "*/*"),
+                                                )
+                                            }
+                                        },
+                                        onRemoveMesaPack = {
+                                            MainSubsystemActions.removeMesaPackAsync(this, executor) { status
+                                                ->
+                                                mesaPackStatus = status
+                                                snackbarSeq += 1L
+                                                pendingSnackbar =
+                                                    snackbarSeq to
+                                                        getString(R.string.settings_mesa_removed_toast)
+                                            }
+                                        },
+                                    ),
                                 modifier = contentModifier,
                             )
                     }
@@ -480,42 +499,28 @@ class MainActivity : ComponentActivity() {
     private fun startMigrationThenShell(rootfs: File) {
         screenMode = ScreenMode.MIGRATING
         migrationStep = getString(R.string.migrating_verifying)
-        executor.execute {
-            val pkgInfo = runCatching { packageManager.getPackageInfo(packageName, 0) }.getOrNull()
-            val versionCode = pkgInfo?.longVersionCode ?: 1L
-            val versionName = pkgInfo?.versionName.orEmpty().ifEmpty { DEFAULT_APP_VERSION }
-            val status = runCatching {
-                SubsystemMigrator.migrateIfNeeded(
-                    context = applicationContext,
-                    rootfsDir = rootfs,
-                    apkVersionCode = versionCode,
-                    apkVersionName = versionName,
-                    onStep = { step ->
-                        runOnUiThread { migrationStep = localizedMigrationMessage(applicationContext, step) }
-                    },
-                )
-            }
-                .onFailure { err -> Log.w(TAG, "Subsystem migration error: ${err.message}") }
-                .getOrNull()
-            val caps = backend.probeCapabilities()
-            val dns = runCatching {
-                localizedDnsSummary(applicationContext, HostDnsResolver.activeDnsSummary(applicationContext))
-            }
-                .getOrDefault(getString(R.string.status_unavailable))
-            runOnUiThread {
-                landlockAbi = caps.landlockAbi
-                dnsSummary = dns
-                schemaVersion = status?.schemaVersion ?: storeManager.readSchemaVersion()
-                debianVersion = storeManager.readDebianVersion()
-                compositorReady = RootfsProvisioner.isGuestRuntimePresent(rootfs)
-                screenMode = ScreenMode.SHELL
-                if (status != null && status.migrated) {
+        MainSubsystemActions.runMigrationAsync(
+            activity = this,
+            backend = backend,
+            storeManager = storeManager,
+            executor = executor,
+            rootfs = rootfs,
+            onStep = { migrationStep = it },
+        ) { snap ->
+            landlockAbi = snap.landlockAbi
+            dnsSummary = snap.dnsSummary
+            schemaVersion = snap.schemaVersion
+            debianVersion = snap.debianVersion
+            compositorReady = snap.compositorReady
+            screenMode = ScreenMode.SHELL
+            snap.status
+                ?.takeIf { it.migrated }
+                ?.let { status ->
                     snackbarSeq += 1L
                     pendingSnackbar =
                         snackbarSeq to localizedMigrationMessage(applicationContext, status.summary)
                 }
-                refreshState()
-            }
+            refreshState()
         }
     }
 
@@ -562,40 +567,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshState() {
-        executor.execute {
-            val rootfs = File(filesDir, "rootfs")
-            val deb = storeManager.readDebianVersion()
-            val schema = storeManager.readSchemaVersion()
-            val compReady = RootfsProvisioner.isGuestRuntimePresent(rootfs)
-            val dns = runCatching {
-                localizedDnsSummary(applicationContext, HostDnsResolver.activeDnsSummary(applicationContext))
-            }
-                .getOrDefault(getString(R.string.status_unavailable))
-            val caps = backend.probeCapabilities()
-            val allCaps = BackendSelector(applicationContext).probeAll()
-            try {
-                val catalog = CatalogManager.loadVerifiedCatalog(applicationContext)
-                val apps = catalog.compatibleApps(hostArch)
-                val hidden = catalog.incompatibleCount(hostArch)
-                val installed = storeManager.detectInstalledPackages(hostArch)
-                runOnUiThread {
-                    compatibleApps = apps
-                    hiddenCount = hidden
-                    installedPackages = installed
-                    debianVersion = deb
-                    schemaVersion = schema
-                    compositorReady = compReady
-                    dnsSummary = dns
-                    landlockAbi = caps.landlockAbi
-                    backendCapabilities = allCaps
-                }
-            } catch (e: IOException) {
-                Log.w(TAG, "Failed to load catalog: ${e.message}")
-            } catch (e: SecurityException) {
-                Log.w(TAG, "Catalog signature invalid: ${e.message}")
-            } catch (e: JSONException) {
-                Log.w(TAG, "Catalog JSON invalid: ${e.message}")
-            }
+        MainSubsystemActions.refreshStateAsync(this, backend, storeManager, hostArch, executor) { snap ->
+            compatibleApps = snap.compatibleApps
+            hiddenCount = snap.hiddenCount
+            installedPackages = snap.installedPackages
+            debianVersion = snap.debianVersion
+            schemaVersion = snap.schemaVersion
+            compositorReady = snap.compositorReady
+            dnsSummary = snap.dnsSummary
+            landlockAbi = snap.landlockAbi
+            backendCapabilities = snap.backendCapabilities
+            mesaPackStatus = snap.mesaPackStatus
         }
     }
 

@@ -110,9 +110,33 @@ echo "Installing Mesa (${ARCH}) to ${OUT_DIR}/sysroot..."
 DESTDIR="${OUT_DIR}/sysroot" ninja -C "${BUILD_DIR}" install
 
 GNU_TAR="$(resolve_gnu_tar)"
-ARCHIVE="${OUT_DIR}/caracal-mesa-${MESA_VERSION}-${ARCH}.tar.xz"
+ARCHIVE_XZ="${OUT_DIR}/caracal-mesa-${MESA_VERSION}-${ARCH}.tar.xz"
+ARCHIVE_GZ="${OUT_DIR}/caracal-mesa-${MESA_VERSION}-${ARCH}.tar.gz"
 "${GNU_TAR}" --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner \
-    -C "${OUT_DIR}/sysroot" -cJf "${ARCHIVE}" .
+    -C "${OUT_DIR}/sysroot" -cJf "${ARCHIVE_XZ}" .
+"${GNU_TAR}" --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner \
+    -C "${OUT_DIR}/sysroot" -czf "${ARCHIVE_GZ}" .
 
-sha256_file "${ARCHIVE}" | tee "${OUT_DIR}/SHA256SUMS"
-echo "Done: ${ARCHIVE}"
+SHA_XZ_LINE="$(sha256_file "${ARCHIVE_XZ}")"
+SHA_GZ_LINE="$(sha256_file "${ARCHIVE_GZ}")"
+printf '%s\n%s\n' "${SHA_XZ_LINE}" "${SHA_GZ_LINE}" | tee "${OUT_DIR}/SHA256SUMS"
+ARCHIVE_XZ_SHA="${SHA_XZ_LINE%% *}"
+ARCHIVE_GZ_SHA="${SHA_GZ_LINE%% *}"
+ARCHIVE_GZ_BYTES="$(wc -c < "${ARCHIVE_GZ}" | tr -d '[:space:]')"
+cat > "${OUT_DIR}/mesa-manifest.json" <<EOF
+{
+  "version": "${MESA_VERSION}",
+  "arch": "${ARCH}",
+  "archive": "caracal-mesa-${MESA_VERSION}-${ARCH}.tar.gz",
+  "sha256": "${ARCHIVE_GZ_SHA}",
+  "sizeBytes": ${ARCHIVE_GZ_BYTES},
+  "archiveXz": "caracal-mesa-${MESA_VERSION}-${ARCH}.tar.xz",
+  "sha256Xz": "${ARCHIVE_XZ_SHA}",
+  "installPrefix": "/usr/local/lib/caracal/mesa",
+  "vkIcdPaths": [
+    "share/vulkan/icd.d/virtio_icd.json",
+    "share/vulkan/icd.d/freedreno_icd.json"
+  ]
+}
+EOF
+echo "Done: ${ARCHIVE_XZ} and ${ARCHIVE_GZ}"

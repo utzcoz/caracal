@@ -287,6 +287,8 @@ internal data class SettingsUiState(
     val preferredBackend: BackendTier = BackendTier.TRACEBOX,
     val backendCapabilities: List<BackendCapabilities> = emptyList(),
     val experimentalTurnipEnabled: Boolean = false,
+    val mesaPackStatus: MesaPackStatus = MesaPackStatus(false, "", false, false, 0L),
+    val lastBackupSummary: String = "",
 )
 
 internal data class PermissionsCardCallbacks(
@@ -295,4 +297,12 @@ internal data class PermissionsCardCallbacks(
     val onToggleUsbBridge: (Boolean) -> Unit = {},
     val onToggleGuestNetwork: (Boolean) -> Unit = {},
     val onOpenAllFilesSettings: () -> Unit = {},
+)
+
+internal data class SubsystemActionCallbacks(
+    val onImportMesaPack: () -> Unit = {},
+    val onRemoveMesaPack: () -> Unit = {},
+    val onExportWorkspace: () -> Unit = {},
+    val onRestoreWorkspace: () -> Unit = {},
+    val onApplyShizukuPhantomRelief: () -> Unit = {},
 )

@@ -101,8 +101,13 @@ private fun buildChromiumLaunchExec(trimmed: String, hasHardwareVulkanIcd: Boole
     return if (extras.isEmpty()) trimmed else "$trimmed ${extras.joinToString(" ")}"
 }
 
-internal fun resolveQuirkLaunchEnv(quirkProfile: String, rootfsDir: File): Map<String, String> = buildMap {
-    val hasHardwareVulkanIcd = File(rootfsDir, "usr/share/vulkan/icd.d/virtio_icd.json").isFile
+internal fun resolveQuirkLaunchEnv(
+    quirkProfile: String,
+    rootfsDir: File,
+    turnipEnabled: Boolean = false,
+): Map<String, String> = buildMap {
+    val hasHardwareVulkanIcd = MesaPackManager.hasHardwareVulkanIcd(rootfsDir, turnipEnabled)
+    putAll(MesaPackManager.resolveMesaGpuEnv(rootfsDir, turnipEnabled))
     when (quirkProfile) {
         "qt-wayland" -> {
             put("QT_QPA_PLATFORM", "wayland;xcb")

@@ -380,4 +380,16 @@
     <string name="open_with_no_apps">尚未安装兼容的 Linux 应用。</string>
     <string name="open_with_launching">正在使用 %1$s 打开&#8230;</string>
     <string name="open_with_stage_failed">无法为 Linux 应用准备文件。</string>
+
+    <!-- Mesa GPU Pack -->
+    <string name="settings_mesa_title">Mesa GPU 驱动包</string>
+    <string name="settings_mesa_not_installed">未安装（除非系统已有 ICD，否则使用软件渲染）。</string>
+    <string name="settings_mesa_installed_summary">版本 %1$s · %2$s · %3$s</string>
+    <string name="settings_mesa_custom_version">自定义</string>
+    <string name="settings_mesa_install">安装 Mesa 驱动包</string>
+    <string name="settings_mesa_remove">移除</string>
+    <string name="settings_mesa_installing">正在安装 Mesa GPU 驱动包&#8230;</string>
+    <string name="settings_mesa_installed_toast">Mesa GPU 驱动包已安装。</string>
+    <string name="settings_mesa_install_failed">Mesa 驱动包安装失败：%1$s</string>
+    <string name="settings_mesa_removed_toast">Mesa GPU 驱动包已移除。</string>
 </resources>

@@ -1,0 +1,162 @@
+package dev.caracal.app
+
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.file.Files
+import java.security.MessageDigest
+import java.util.zip.GZIPOutputStream
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class MesaPackManagerTest {
+    @Test
+    fun inspectEmptyAndInstallValidPackWithLongPathAndExecBit() {
+        val rootfs = Files.createTempDirectory("caracal-mesa-test-").toFile()
+        try {
+            assertFalse(MesaPackManager.inspect(rootfs).installed)
+            assertFalse(MesaPackManager.hasHardwareVulkanIcd(rootfs))
+            val deepPath =
+                "share/vulkan/icd.d/nested_directory_with_long_name_for_ustar_prefix_testing/" +
+                    "extra_segment_one/extra_segment_two/placeholder_info.json"
+            assertTrue(deepPath.toByteArray(Charsets.UTF_8).size > 100)
+            val archiveBytes =
+                buildTarGz(
+                    listOf(
+                        TarFixture("share/vulkan/icd.d/virtio_icd.json", "{}", PosixTarIo.MODE_FILE),
+                        TarFixture("share/vulkan/icd.d/freedreno_icd.json", "{}", PosixTarIo.MODE_FILE),
+                        TarFixture("lib/libvulkan_virtio.so", "ELF", PosixTarIo.MODE_EXEC),
+                        TarFixture(deepPath, "deep-ok", PosixTarIo.MODE_FILE),
+                    ),
+                )
+            val installed =
+                MesaPackManager.installFromTarGz(
+                        ByteArrayInputStream(archiveBytes),
+                        rootfs,
+                        sha256Hex(archiveBytes),
+                        "25.0.0",
+                    )
+                    .getOrThrow()
+            assertTrue(installed.installed && installed.hasVirtioIcd && installed.hasTurnipIcd)
+            assertEquals("25.0.0", installed.version)
+            assertTrue(installed.sizeBytes > 0L)
+            assertTrue(File(rootfs, "${MesaPackManager.MESA_INSTALL_REL}/$deepPath").isFile)
+            assertTrue(
+                File(rootfs, "${MesaPackManager.MESA_INSTALL_REL}/lib/libvulkan_virtio.so").canExecute(),
+            )
+            verifyMesaEnvAndRemove(rootfs)
+        } finally {
+            rootfs.deleteRecursively()
+        }
+    }
+
+    private fun verifyMesaEnvAndRemove(rootfs: File) {
+        assertTrue(MesaPackManager.hasHardwareVulkanIcd(rootfs, turnipEnabled = false))
+        val venusEnv = MesaPackManager.resolveMesaGpuEnv(rootfs, turnipEnabled = false)
+        assertEquals(
+            "/usr/local/lib/caracal/mesa/share/vulkan/icd.d/virtio_icd.json",
+            venusEnv["VK_ICD_FILENAMES"],
+        )
+        assertEquals("zink", venusEnv["MESA_LOADER_DRIVER_OVERRIDE"])
+        assertEquals("/usr/local/lib/caracal/mesa/lib", venusEnv["CARACAL_MESA_LIB_DIR"])
+        val turnipEnv = MesaPackManager.resolveMesaGpuEnv(rootfs, turnipEnabled = true)
+        assertEquals(
+            "/usr/local/lib/caracal/mesa/share/vulkan/icd.d/freedreno_icd.json",
+            turnipEnv["VK_ICD_FILENAMES"],
+        )
+        val quirkEnv = resolveQuirkLaunchEnv("qt-wayland", rootfs, turnipEnabled = false)
+        assertEquals(venusEnv["VK_ICD_FILENAMES"], quirkEnv["VK_ICD_FILENAMES"])
+        assertFalse(quirkEnv.containsKey("LIBGL_ALWAYS_SOFTWARE"))
+        val launchCmd =
+            buildGuestLaunchCommand(
+                "kwrite",
+                shimPresent = true,
+                mesaLibDir = venusEnv["CARACAL_MESA_LIB_DIR"],
+            )
+        assertTrue(launchCmd.contains("LD_LIBRARY_PATH=/usr/local/lib/caracal/mesa/lib:/usr/local/lib"))
+        assertTrue(MesaPackManager.remove(rootfs))
+        assertFalse(MesaPackManager.inspect(rootfs).installed)
+    }
+
+    @Test
+    fun installRejectsShaMismatchTraversalAndAbsoluteSymlink() {
+        val rootfs = Files.createTempDirectory("caracal-mesa-sec-").toFile()
+        try {
+            val validArchive =
+                buildTarGz(
+                    listOf(TarFixture("share/vulkan/icd.d/virtio_icd.json", "{}", PosixTarIo.MODE_FILE)),
+                )
+            val badShaResult =
+                MesaPackManager.installFromTarGz(
+                    inputStream = ByteArrayInputStream(validArchive),
+                    rootfsDir = rootfs,
+                    expectedSha256 = "0".repeat(64),
+                )
+            assertTrue(badShaResult.isFailure)
+            assertFalse(MesaPackManager.inspect(rootfs).installed)
+
+            val traversalArchive =
+                buildTarGz(listOf(TarFixture("../escape.txt", "bad", PosixTarIo.MODE_FILE)))
+            assertTrue(
+                MesaPackManager.installFromTarGz(ByteArrayInputStream(traversalArchive), rootfs).isFailure,
+            )
+
+            val badLinkArchive =
+                buildTarGz(
+                    listOf(
+                        TarFixture(
+                            name = "lib/bad.so",
+                            content = "",
+                            mode = PosixTarIo.MODE_LINK,
+                            typeFlag = PosixTarIo.TYPE_LINK,
+                            linkName = "/etc/passwd",
+                        ),
+                    ),
+                )
+            assertTrue(
+                MesaPackManager.installFromTarGz(ByteArrayInputStream(badLinkArchive), rootfs).isFailure,
+            )
+            assertFalse(MesaPackManager.inspect(rootfs).installed)
+        } finally {
+            rootfs.deleteRecursively()
+        }
+    }
+
+    private data class TarFixture(
+        val name: String,
+        val content: String,
+        val mode: Int,
+        val typeFlag: Char = PosixTarIo.TYPE_FILE,
+        val linkName: String = "",
+    )
+
+    private fun buildTarGz(entries: List<TarFixture>): ByteArray {
+        val out = ByteArrayOutputStream()
+        GZIPOutputStream(out).use { gz ->
+            for (entry in entries) {
+                val bytes = entry.content.toByteArray(Charsets.UTF_8)
+                val size = if (entry.typeFlag == PosixTarIo.TYPE_FILE) bytes.size.toLong() else 0L
+                PosixTarIo.writeEntry(
+                    gz,
+                    TarHeader(entry.name, size, entry.mode, entry.typeFlag, entry.linkName),
+                )
+                if (size > 0L) {
+                    gz.write(bytes)
+                    PosixTarIo.writePadding(gz, size)
+                }
+            }
+            PosixTarIo.writeEof(gz)
+        }
+        return out.toByteArray()
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+}

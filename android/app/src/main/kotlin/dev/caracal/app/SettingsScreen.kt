@@ -117,6 +117,7 @@ internal fun SettingsScreen(
     onRemoveSharedFolder: (String) -> Unit = {},
     onSelectBackend: (BackendTier) -> Unit = {},
     onToggleTurnip: (Boolean) -> Unit = {},
+    subsystemCallbacks: SubsystemActionCallbacks = SubsystemActionCallbacks(),
 ) {
     val context = LocalContext.current
     val phantom = rememberPhantomProcessStatus()
@@ -241,6 +242,8 @@ internal fun SettingsScreen(
                                     experimentalTurnipEnabled = state.experimentalTurnipEnabled,
                                     onSelectBackend = onSelectBackend,
                                     onToggleTurnip = onToggleTurnip,
+                                    mesaPackStatus = state.mesaPackStatus,
+                                    subsystemCallbacks = subsystemCallbacks,
                                 )
                                 if (phantom.monitoringEnabled) {
                                     BackgroundProcessCard(
@@ -353,6 +356,8 @@ internal fun SettingsScreen(
                             experimentalTurnipEnabled = state.experimentalTurnipEnabled,
                             onSelectBackend = onSelectBackend,
                             onToggleTurnip = onToggleTurnip,
+                            mesaPackStatus = state.mesaPackStatus,
+                            subsystemCallbacks = subsystemCallbacks,
                         )
                     }
                     item(key = "advanced") {

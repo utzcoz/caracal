@@ -1,0 +1,183 @@
+package dev.caracal.app
+
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.Path
+import java.security.DigestInputStream
+import java.security.MessageDigest
+import java.util.zip.GZIPInputStream
+
+internal data class MesaPackStatus(
+    val installed: Boolean,
+    val version: String,
+    val hasVirtioIcd: Boolean,
+    val hasTurnipIcd: Boolean,
+    val sizeBytes: Long,
+)
+
+/**
+ * Manages optional prebuilt Mesa Zink/Venus + Turnip GPU packs installed under `/usr/local/lib/caracal/mesa`
+ * without modifying Debian-managed `/usr/lib`.
+ */
+internal object MesaPackManager {
+    const val MESA_INSTALL_REL = "usr/local/lib/caracal/mesa"
+    const val MESA_MANIFEST_REL = "$MESA_INSTALL_REL/mesa-pack.json"
+    private const val MESA_GUEST_PREFIX = "/usr/local/lib/caracal/mesa"
+    private const val VIRTIO_ICD_REL = "share/vulkan/icd.d/virtio_icd.json"
+    private const val TURNIP_ICD_REL = "share/vulkan/icd.d/freedreno_icd.json"
+    private const val SYS_VIRTIO_ICD_REL = "usr/share/vulkan/icd.d/virtio_icd.json"
+
+    fun inspect(rootfsDir: File): MesaPackStatus {
+        val mesaDir = File(rootfsDir, MESA_INSTALL_REL)
+        val hasVirtio = File(mesaDir, VIRTIO_ICD_REL).isFile || File(rootfsDir, SYS_VIRTIO_ICD_REL).isFile
+        val hasTurnip = File(mesaDir, TURNIP_ICD_REL).isFile
+        val installed = hasVirtio || hasTurnip
+        val manifestFile = File(rootfsDir, MESA_MANIFEST_REL)
+        val version =
+            if (manifestFile.isFile) {
+                parseVersionField(runCatching { manifestFile.readText(Charsets.UTF_8) }.getOrDefault(""))
+            } else {
+                ""
+            }
+        val sizeBytes = if (mesaDir.isDirectory) directorySizeBytes(mesaDir) else 0L
+        return MesaPackStatus(
+            installed = installed,
+            version = version,
+            hasVirtioIcd = hasVirtio,
+            hasTurnipIcd = hasTurnip,
+            sizeBytes = sizeBytes,
+        )
+    }
+
+    fun hasHardwareVulkanIcd(rootfsDir: File, turnipEnabled: Boolean = false): Boolean {
+        val mesaDir = File(rootfsDir, MESA_INSTALL_REL)
+        val sysVirtio = File(rootfsDir, SYS_VIRTIO_ICD_REL).isFile
+        val packVirtio = File(mesaDir, VIRTIO_ICD_REL).isFile
+        val packTurnip = turnipEnabled && File(mesaDir, TURNIP_ICD_REL).isFile
+        return sysVirtio || packVirtio || packTurnip
+    }
+
+    fun resolveMesaGpuEnv(rootfsDir: File, turnipEnabled: Boolean): Map<String, String> = buildMap {
+        val mesaDir = File(rootfsDir, MESA_INSTALL_REL)
+        val turnipIcd = File(mesaDir, TURNIP_ICD_REL)
+        val virtioIcd = File(mesaDir, VIRTIO_ICD_REL)
+        val chosenIcd =
+            when {
+                turnipEnabled && turnipIcd.isFile -> "$MESA_GUEST_PREFIX/$TURNIP_ICD_REL"
+                virtioIcd.isFile -> "$MESA_GUEST_PREFIX/$VIRTIO_ICD_REL"
+                else -> null
+            }
+        if (chosenIcd != null) {
+            put("VK_ICD_FILENAMES", chosenIcd)
+            put("LIBGL_DRIVERS_PATH", "$MESA_GUEST_PREFIX/lib/dri")
+            put("EGL_VENDOR_LIBRARY_FILENDIRS", "$MESA_GUEST_PREFIX/share/glvnd/egl_vendor.d")
+            put("MESA_LOADER_DRIVER_OVERRIDE", "zink")
+            put("CARACAL_MESA_LIB_DIR", "$MESA_GUEST_PREFIX/lib")
+        }
+    }
+
+    fun installFromTarGz(
+        inputStream: InputStream,
+        rootfsDir: File,
+        expectedSha256: String? = null,
+        version: String = "custom",
+    ): Result<MesaPackStatus> = runCatching {
+        val targetDir = File(rootfsDir, MESA_INSTALL_REL)
+        val stagingDir = File(rootfsDir, "$MESA_INSTALL_REL.staging")
+        stagingDir.deleteRecursively()
+        if (!stagingDir.mkdirs()) {
+            throw IOException("Cannot create Mesa staging directory")
+        }
+        var committed = false
+        try {
+            val md = MessageDigest.getInstance("SHA-256")
+            val digestStream = DigestInputStream(BufferedInputStream(inputStream), md)
+            extractTarGzSafely(digestStream, stagingDir)
+            val actualSha = md.digest().joinToString("") { "%02x".format(it) }
+            if (!expectedSha256.isNullOrBlank() && !actualSha.equals(expectedSha256.trim(), true)) {
+                throw SecurityException("Mesa pack SHA-256 mismatch: $actualSha")
+            }
+            val safeVer = version.replace("\\", "\\\\").replace("\"", "\\\"")
+            val manifest =
+                """{"version":"$safeVer","sha256":"$actualSha","installPrefix":"$MESA_GUEST_PREFIX"}"""
+            File(stagingDir, "mesa-pack.json").writeText(manifest, Charsets.UTF_8)
+            targetDir.deleteRecursively()
+            if (!stagingDir.renameTo(targetDir)) {
+                throw IOException("Failed to commit Mesa pack into ${targetDir.absolutePath}")
+            }
+            committed = true
+        } finally {
+            if (!committed) stagingDir.deleteRecursively()
+        }
+        inspect(rootfsDir)
+    }
+
+    fun remove(rootfsDir: File): Boolean {
+        val targetDir = File(rootfsDir, MESA_INSTALL_REL)
+        return !targetDir.exists() || targetDir.deleteRecursively()
+    }
+
+    private fun extractTarGzSafely(rawStream: InputStream, destRoot: File) {
+        val canonicalRoot = destRoot.canonicalFile.toPath()
+        GZIPInputStream(rawStream).use { gz ->
+            var hdr = PosixTarIo.readNextHeader(gz)
+            while (hdr != null) {
+                val name = hdr.name.removePrefix("./")
+                if (name.isEmpty()) {
+                    PosixTarIo.skipPadded(gz, hdr.size)
+                } else {
+                    val outFile = validateConfinedPath(destRoot, canonicalRoot, name)
+                    extractEntry(gz, hdr, outFile)
+                }
+                hdr = PosixTarIo.readNextHeader(gz)
+            }
+        }
+    }
+
+    private fun extractEntry(gz: InputStream, hdr: TarHeader, outFile: File) {
+        when (hdr.typeFlag) {
+            PosixTarIo.TYPE_DIR -> outFile.mkdirs()
+            PosixTarIo.TYPE_LINK -> {
+                if (hdr.linkName.startsWith("/") || ".." in hdr.linkName.split('/')) {
+                    throw SecurityException("Unsafe symlink target in Mesa pack: ${hdr.linkName}")
+                }
+                outFile.parentFile?.mkdirs()
+                if (outFile.exists() || Files.isSymbolicLink(outFile.toPath())) {
+                    outFile.delete()
+                }
+                Files.createSymbolicLink(outFile.toPath(), File(hdr.linkName).toPath())
+            }
+            PosixTarIo.TYPE_FILE,
+            '\u0000' -> {
+                outFile.parentFile?.mkdirs()
+                PosixTarIo.copyExactToFile(gz, hdr.size, outFile)
+                PosixTarIo.skipPadding(gz, hdr.size)
+                if ((hdr.mode and PosixTarIo.EXEC_OWNER_BIT) != 0) {
+                    outFile.setExecutable(true, false)
+                }
+            }
+            else -> PosixTarIo.skipPadded(gz, hdr.size)
+        }
+    }
+
+    private fun validateConfinedPath(destRoot: File, canonicalRoot: Path, entry: String): File {
+        if (entry.startsWith("/") || '\u0000' in entry || entry.split('/').any { it == ".." }) {
+            throw SecurityException("Unsafe tar path in Mesa pack: $entry")
+        }
+        val candidate = File(destRoot, entry)
+        val normalized = candidate.canonicalFile.toPath()
+        if (!normalized.startsWith(canonicalRoot)) {
+            throw SecurityException("Tar entry escapes Mesa staging root: $entry")
+        }
+        return candidate
+    }
+
+    private fun directorySizeBytes(root: File): Long =
+        root.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+
+    private fun parseVersionField(json: String): String =
+        Regex(""""version"\s*:\s*"([^"]*)"""").find(json)?.groupValues?.getOrNull(1).orEmpty()
+}

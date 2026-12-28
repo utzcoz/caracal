@@ -387,4 +387,16 @@
     <string name="open_with_no_apps">No compatible Linux apps are installed yet.</string>
     <string name="open_with_launching">Opening with %1$s&#8230;</string>
     <string name="open_with_stage_failed">Failed to stage file for Linux app.</string>
+
+    <!-- Mesa GPU Pack -->
+    <string name="settings_mesa_title">Mesa GPU Driver Pack</string>
+    <string name="settings_mesa_not_installed">Not installed (using software rendering unless system ICD exists).</string>
+    <string name="settings_mesa_installed_summary">Version %1$s · %2$s · %3$s</string>
+    <string name="settings_mesa_custom_version">custom</string>
+    <string name="settings_mesa_install">Install Mesa Pack</string>
+    <string name="settings_mesa_remove">Remove</string>
+    <string name="settings_mesa_installing">Installing Mesa GPU pack&#8230;</string>
+    <string name="settings_mesa_installed_toast">Mesa GPU pack installed.</string>
+    <string name="settings_mesa_install_failed">Mesa pack install failed: %1$s</string>
+    <string name="settings_mesa_removed_toast">Mesa GPU pack removed.</string>
 </resources>

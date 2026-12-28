@@ -480,6 +480,9 @@ private object StoreRuntime {
             }
         }
         val pidPath = "${AppStoreManager.GUEST_SESSION_DIR}/${CompositorLifecycle.PID_FILE}"
+        val turnipEnabled = BackendSelector.isTurnipEnabled(env.appContext)
+        val hasVulkanIcd = MesaPackManager.hasHardwareVulkanIcd(env.rootfsDir, turnipEnabled)
+        val mesaEnv = MesaPackManager.resolveMesaGpuEnv(env.rootfsDir, turnipEnabled)
         val compositorEnv = buildMap {
             put("CARACAL_HOST_DIR", AppStoreManager.GUEST_SESSION_DIR)
             put("XDG_RUNTIME_DIR", AppStoreManager.GUEST_XDG_DIR)
@@ -487,8 +490,12 @@ private object StoreRuntime {
             put("WAYLAND_DISPLAY", "wayland-0")
             put("PULSE_SERVER", GUEST_PULSE_SERVER)
             put("CARACAL_PRESENT_SWAPCHAIN", "1")
+            putAll(mesaEnv)
             if (xwaylandPresent) {
                 put("CARACAL_XWAYLAND", "1")
+                if (hasVulkanIcd) {
+                    put("CARACAL_XWAYLAND_GLAMOR", "1")
+                }
             }
         }
         val spec =
@@ -525,7 +532,9 @@ private object StoreRuntime {
         writeGuestThemeFile(env.appContext, xdgDir)
         val capsDir = File(env.appContext.filesDir, "run/caps").apply { mkdirs() }
         val resolved = app.resolveFor(hostArch)
-        val hasVulkanIcd = File(env.rootfsDir, "usr/share/vulkan/icd.d/virtio_icd.json").isFile
+        val turnipEnabled = BackendSelector.isTurnipEnabled(env.appContext)
+        val hasVulkanIcd = MesaPackManager.hasHardwareVulkanIcd(env.rootfsDir, turnipEnabled)
+        val mesaEnv = MesaPackManager.resolveMesaGpuEnv(env.rootfsDir, turnipEnabled)
         val effectiveExec =
             resolveEffectiveLaunchExec(resolved.exec, app.quirkProfile, hasVulkanIcd, extraArgs)
         val shimPresent = File(env.rootfsDir, GUEST_SHIM_SO.removePrefix("/")).isFile
@@ -538,11 +547,16 @@ private object StoreRuntime {
         val folderBinds = resolveSharedFolderBinds(CapabilityPreferences.getSharedFolders(env.appContext))
         val spec =
             ShellLaunchSpec(
-                command = buildGuestLaunchCommand(effectiveExec, shimPresent),
+                command =
+                    buildGuestLaunchCommand(
+                        exec = effectiveExec,
+                        shimPresent = shimPresent,
+                        mesaLibDir = mesaEnv["CARACAL_MESA_LIB_DIR"],
+                    ),
                 binds = listOf(xdgDir.absolutePath to AppStoreManager.GUEST_XDG_DIR) + capBinds + folderBinds,
                 extraEnv =
                     buildDesktopBaseEnv(app.quirkProfile) +
-                        resolveQuirkLaunchEnv(app.quirkProfile, env.rootfsDir) +
+                        resolveQuirkLaunchEnv(app.quirkProfile, env.rootfsDir, turnipEnabled) +
                         resolveGuestLocaleEnv(env.appContext),
                 persona = TraceboxPersona.USER,
             )
@@ -646,14 +660,16 @@ internal fun buildGuestLaunchCommand(
     exec: String,
     shimPresent: Boolean,
     workDir: String = SubsystemMigrator.DEFAULT_HOME,
+    mesaLibDir: String? = null,
 ): String {
     val qDir = AppStoreManager.shellQuote(workDir)
     val qExec = AppStoreManager.shellQuote(exec)
+    val libPath = if (mesaLibDir.isNullOrBlank()) "/usr/local/lib" else "$mesaLibDir:/usr/local/lib"
     val ldVars =
         if (shimPresent) {
-            "LD_LIBRARY_PATH=/usr/local/lib LD_PRELOAD=/usr/local/lib/libcaracal_shim.so"
+            "LD_LIBRARY_PATH=$libPath LD_PRELOAD=/usr/local/lib/libcaracal_shim.so"
         } else {
-            "LD_LIBRARY_PATH=/usr/local/lib"
+            "LD_LIBRARY_PATH=$libPath"
         }
     return "cd $qDir 2>/dev/null || cd /; export PWD=\$(pwd) $ldVars; " +
         "[ -f /etc/profile.d/caracal-locale.sh ] && . /etc/profile.d/caracal-locale.sh; " +
