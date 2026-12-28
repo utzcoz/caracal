@@ -1,6 +1,7 @@
 package dev.caracal.app
 
 import java.io.File
+import java.util.Base64
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -65,6 +66,37 @@ class CatalogManagerTest {
         assertEquals(a.hashCode(), b.hashCode())
         assertNotEquals(a, c)
     }
+
+    @Test
+    fun pureKotlinEd25519FallbackMatchesCatalogAndRfc8032Vector1() {
+        val catalogDir = resolveCatalogDir()
+        val rawJson = File(catalogDir, "catalog.json").readBytes()
+        val sigBytes = Base64.getMimeDecoder().decode(File(catalogDir, "catalog.sig").readText().trim())
+        val pubBytes = Base64.getMimeDecoder().decode(File(catalogDir, "pubkey.ed25519").readText().trim())
+        assertTrue(Ed25519Verifier.verifySpki(rawJson, sigBytes, pubBytes))
+
+        val tampered = rawJson.copyOf().also { it[0] = (it[0].toInt() xor 0x01).toByte() }
+        assertFalse(Ed25519Verifier.verifySpki(tampered, sigBytes, pubBytes))
+        val badSig = sigBytes.copyOf().also { it[0] = (it[0].toInt() xor 0x01).toByte() }
+        assertFalse(Ed25519Verifier.verifySpki(rawJson, badSig, pubBytes))
+        val badHeader = pubBytes.copyOf().also { it[0] = 0x31 }
+        assertFalse(Ed25519Verifier.verifySpki(rawJson, sigBytes, badHeader))
+
+        // RFC 8032 section 7.1, Test Vector 1 (empty message)
+        val rfcPub = hex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+        val rfcSig =
+            hex(
+                "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155" +
+                    "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+            )
+        assertTrue(Ed25519Verifier.verify(ByteArray(0), rfcSig, rfcPub))
+        assertFalse(Ed25519Verifier.verify(byteArrayOf(1), rfcSig, rfcPub))
+    }
+
+    private fun hex(s: String): ByteArray =
+        ByteArray(s.length / 2) { i ->
+            s.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
 
     private fun resolveCatalogDir(): File {
         val candidates = listOf(File("../catalog"), File("../../catalog"), File("catalog"))

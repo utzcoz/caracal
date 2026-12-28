@@ -5,6 +5,7 @@ import android.util.Log
 import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyFactory
+import java.security.NoSuchAlgorithmException
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
@@ -106,22 +107,29 @@ object CatalogManager {
         arch: HostArchitecture = HostArchitecture.detect(),
     ): List<CatalogApp> = apps.filter { it.supports(arch) }
 
-    fun verifyRaw(data: ByteArray, sigBase64: String, pubkeyBase64: String): Boolean =
-        try {
-            val sigBytes = Base64.getMimeDecoder().decode(sigBase64.trim())
-            val keyBytes = Base64.getMimeDecoder().decode(pubkeyBase64.trim())
+    fun verifyRaw(data: ByteArray, sigBase64: String, pubkeyBase64: String): Boolean {
+        val (sigBytes, keyBytes) =
+            try {
+                Base64.getMimeDecoder().decode(sigBase64.trim()) to
+                    Base64.getMimeDecoder().decode(pubkeyBase64.trim())
+            } catch (e: IllegalArgumentException) {
+                Log.d(TAG, "Ed25519 base64 decode failed: ${e.message}")
+                return false
+            }
+        return try {
             val pubKey = KeyFactory.getInstance(SIGNATURE_ALGO).generatePublic(X509EncodedKeySpec(keyBytes))
             val verifier = Signature.getInstance(SIGNATURE_ALGO)
             verifier.initVerify(pubKey)
             verifier.update(data)
             verifier.verify(sigBytes)
+        } catch (e: NoSuchAlgorithmException) {
+            Log.d(TAG, "JCA Ed25519 unavailable (${e.message}), using pure-Kotlin verifier")
+            Ed25519Verifier.verifySpki(data, sigBytes, keyBytes)
         } catch (e: GeneralSecurityException) {
             Log.d(TAG, "Ed25519 verify failed: ${e.message}")
             false
-        } catch (e: IllegalArgumentException) {
-            Log.d(TAG, "Ed25519 base64 decode failed: ${e.message}")
-            false
         }
+    }
 
     internal fun readAssetBytes(context: Context, assetPath: String): ByteArray =
         context.assets.open(assetPath).use { it.readBytes() }

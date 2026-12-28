@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicI32, Ordering};
+
 const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1 << 0;
 const LANDLOCK_RULE_PATH_BENEATH: u32 = 1;
 
@@ -104,9 +106,25 @@ impl LandlockProfile {
     }
 }
 
-pub fn landlock_abi() -> i32 {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+static CACHED_LANDLOCK_ABI: AtomicI32 = AtomicI32::new(-1);
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn probe_landlock_abi_safe() -> i32 {
+    #[cfg(target_os = "android")]
     {
+        extern "C" {
+            fn android_get_device_api_level() -> libc::c_int;
+        }
+        // Android 14 (API 34) app seccomp filters kill syscall 444 with SIGSYS.
+        if unsafe { android_get_device_api_level() } < 35 {
+            return 0;
+        }
+    }
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        return 0;
+    }
+    if pid == 0 {
         let abi = unsafe {
             libc::syscall(
                 SYS_LANDLOCK_CREATE_RULESET,
@@ -115,16 +133,41 @@ pub fn landlock_abi() -> i32 {
                 LANDLOCK_CREATE_RULESET_VERSION,
             )
         };
-        if abi < 0 {
-            0
+        let code = if abi > 0 {
+            abi.min(125) as libc::c_int
         } else {
-            abi as i32
+            0
+        };
+        unsafe { libc::_exit(code) };
+    }
+    let mut status: libc::c_int = 0;
+    loop {
+        let rc = unsafe { libc::waitpid(pid, &mut status, 0) };
+        if rc < 0 {
+            if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return 0;
         }
+        return if rc == pid && libc::WIFEXITED(status) {
+            libc::WEXITSTATUS(status)
+        } else {
+            0
+        };
     }
+}
+
+pub fn landlock_abi() -> i32 {
+    let cached = CACHED_LANDLOCK_ABI.load(Ordering::Relaxed);
+    if cached >= 0 {
+        return cached;
+    }
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    let abi = probe_landlock_abi_safe();
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    {
-        0
-    }
+    let abi = 0;
+    CACHED_LANDLOCK_ABI.store(abi, Ordering::Relaxed);
+    abi
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]

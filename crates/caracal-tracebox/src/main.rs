@@ -3618,6 +3618,10 @@ fn main() -> ExitCode {
         profile_traps,
     };
 
+    if cfg.landlock_profile != landlock::LandlockProfile::None {
+        let _ = landlock::landlock_abi();
+    }
+
     if cfg.verbose {
         let rootfs_str = String::from_utf8_lossy(&cfg.lock_paths().rootfs).into_owned();
         eprintln!(
