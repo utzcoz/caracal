@@ -440,3 +440,42 @@ internal fun startMesaDownloadFlow(
         onMessage(msg)
     }
 }
+
+internal fun buildMainAppActions(
+    activity: ComponentActivity,
+    storeManager: AppStoreManager,
+    hostArch: HostArchitecture,
+    runOp: (String, String, String, ((String) -> Unit) -> StoreOpResult) -> Unit,
+    onPin: (CatalogManager.CatalogApp) -> Unit,
+): AppActionCallbacks =
+    AppActionCallbacks(
+        onInstall = { app ->
+            runOp(
+                activity.getString(R.string.op_installing_app, app.name),
+                app.id,
+                activity.getString(R.string.op_installing),
+            ) { log ->
+                storeManager.installApp(app, hostArch, log)
+            }
+        },
+        onUninstall = { app ->
+            runOp(
+                activity.getString(R.string.op_uninstalling_app, app.name),
+                app.id,
+                activity.getString(R.string.op_removing),
+            ) { log ->
+                storeManager.uninstallApp(app, hostArch, log)
+            }
+        },
+        onLaunch = { app ->
+            val displayId = activity.safeDisplayId()
+            runOp(
+                activity.getString(R.string.op_launching_app, app.name),
+                app.id,
+                activity.getString(R.string.op_opening),
+            ) { log ->
+                storeManager.launchApp(app, hostArch, log, launchDisplayId = displayId)
+            }
+        },
+        onPin = onPin,
+    )

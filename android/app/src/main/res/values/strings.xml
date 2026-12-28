@@ -413,5 +413,14 @@
     <string name="settings_backup_exported_summary">Backed up %1$d files (%2$s).</string>
     <string name="settings_backup_restored_summary">Restored %1$d files (%2$d app selections recorded).</string>
     <string name="settings_backup_failed">Backup error: %1$s</string>
+    <string name="settings_backup_reinstall_title">Reinstall backed-up apps?</string>
+    <string name="settings_backup_reinstall_body">Found %1$d app(s) from the backup that are not installed yet: %2$s.</string>
+    <string name="settings_backup_reinstall_confirm">Reinstall</string>
+    <string name="settings_backup_reinstall_later">Later</string>
+    <string name="settings_backup_reinstalling">Reinstalling apps from backup&#8230;</string>
+    <string name="settings_backup_reinstall_done">Reinstalled %1$d app(s) (%2$d failed).</string>
+    <string name="diag_export_cd">Export diagnostics bundle</string>
+    <string name="diag_export_done">Exported diagnostics bundle (%1$d files).</string>
+    <string name="diag_export_failed">Diagnostics export failed: %1$s</string>
     <string name="settings_shizuku_phantom_relief">Apply Phantom Limit Relief (Shizuku)</string>
 </resources>

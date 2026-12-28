@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -25,6 +26,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -358,6 +360,31 @@ internal fun WorkspaceBackupCard(
             }
         }
     }
+}
+
+@Composable
+internal fun RestoreAppsPromptDialog(
+    apps: List<CatalogManager.CatalogApp>,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val names = apps.joinToString(", ") { it.name }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(28.dp),
+        title = { Text(text = stringResource(R.string.settings_backup_reinstall_title)) },
+        text = { Text(text = stringResource(R.string.settings_backup_reinstall_body, apps.size, names)) },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = stringResource(R.string.settings_backup_reinstall_later))
+            }
+        },
+        confirmButton = {
+            FilledTonalButton(onClick = onConfirm, shape = CircleShape) {
+                Text(text = stringResource(R.string.settings_backup_reinstall_confirm))
+            }
+        },
+    )
 }
 
 @Composable

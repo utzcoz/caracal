@@ -126,6 +126,7 @@ class MainActivity : ComponentActivity() {
     private var experimentalTurnipEnabled by mutableStateOf(false)
     private var mesaPackStatus by mutableStateOf(MesaPackStatus(false, "", false, false, 0L))
     private var lastBackupSummary by mutableStateOf("")
+    private var pendingRestoreApps by mutableStateOf<List<CatalogManager.CatalogApp>>(emptyList())
     private var pendingSnackbar by mutableStateOf<Pair<Long, String>?>(null)
     private var snackbarSeq = 0L
     private val storeLogLines = mutableStateListOf<String>()
@@ -204,7 +205,17 @@ class MainActivity : ComponentActivity() {
                 MainSubsystemActions.restoreWorkspaceAsync(this, executor, uri) { res ->
                     activeOperation = null
                     val (ok, text) = SubsystemResultFormatters.formatBackupRestoreResult(this, res)
-                    if (ok) lastBackupSummary = text
+                    if (ok) {
+                        lastBackupSummary = text
+                        val ids = res.getOrNull()?.manifest?.catalogAppIds.orEmpty()
+                        pendingRestoreApps =
+                            WorkspaceRestorePlanner.findMissingApps(
+                                ids,
+                                compatibleApps,
+                                installedPackages,
+                                hostArch,
+                            )
+                    }
                     enqueueSnackbar(text)
                 }
             }
@@ -299,44 +310,12 @@ class MainActivity : ComponentActivity() {
         }
 
         val appActions =
-            AppActionCallbacks(
-                onInstall = { app ->
-                    runStoreOp(
-                        label = getString(R.string.op_installing_app, app.name),
-                        appId = app.id,
-                        buttonLabel = getString(R.string.op_installing),
-                    ) { log ->
-                        storeManager.installApp(app, hostArch, log)
-                    }
-                },
-                onUninstall = { app ->
-                    runStoreOp(
-                        label = getString(R.string.op_uninstalling_app, app.name),
-                        appId = app.id,
-                        buttonLabel = getString(R.string.op_removing),
-                    ) { log ->
-                        storeManager.uninstallApp(app, hostArch, log)
-                    }
-                },
-                onLaunch = { app ->
-                    val starterDisplayId = safeDisplayId()
-                    runStoreOp(
-                        label = getString(R.string.op_launching_app, app.name),
-                        appId = app.id,
-                        buttonLabel = getString(R.string.op_opening),
-                    ) { log ->
-                        storeManager.launchApp(
-                            app = app,
-                            hostArch = hostArch,
-                            onOutput = log,
-                            launchDisplayId = starterDisplayId,
-                        )
-                    }
-                },
-                onPin = { app ->
-                    snackbarSeq += 1L
-                    pendingSnackbar = snackbarSeq to pinAppShortcut(this, app)
-                },
+            buildMainAppActions(
+                activity = this,
+                storeManager = storeManager,
+                hostArch = hostArch,
+                runOp = { label, appId, btn, op -> runStoreOp(label, appId, btn, op = op) },
+                onPin = { app -> enqueueSnackbar(pinAppShortcut(this, app)) },
             )
 
         val installedAppCount = compatibleApps.count {
@@ -544,6 +523,20 @@ class MainActivity : ComponentActivity() {
                             )
                     }
                 }
+        }
+        if (pendingRestoreApps.isNotEmpty()) {
+            val targets = pendingRestoreApps
+            RestoreAppsPromptDialog(
+                apps = targets,
+                onDismiss = { pendingRestoreApps = emptyList() },
+                onConfirm = {
+                    pendingRestoreApps = emptyList()
+                    runStoreOp(getString(R.string.settings_backup_reinstalling)) { log ->
+                        val out = WorkspaceRestorePlanner.reinstallApps(storeManager, targets, hostArch, log)
+                        WorkspaceRestorePlanner.formatReinstallResult(this, out)
+                    }
+                },
+            )
         }
     }
 

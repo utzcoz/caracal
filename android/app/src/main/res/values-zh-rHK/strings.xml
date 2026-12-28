@@ -406,5 +406,14 @@
     <string name="settings_backup_exported_summary">已備份 %1$d 個檔案（%2$s）。</string>
     <string name="settings_backup_restored_summary">已還原 %1$d 個檔案（記錄 %2$d 個應用程式）。</string>
     <string name="settings_backup_failed">備份錯誤：%1$s</string>
+    <string name="settings_backup_reinstall_title">重新安裝備份中的應用程式？</string>
+    <string name="settings_backup_reinstall_body">備份中有 %1$d 個應用程式尚未安裝：%2$s。</string>
+    <string name="settings_backup_reinstall_confirm">重新安裝</string>
+    <string name="settings_backup_reinstall_later">稍後</string>
+    <string name="settings_backup_reinstalling">正在從備份重新安裝應用程式&#8230;</string>
+    <string name="settings_backup_reinstall_done">已重新安裝 %1$d 個應用程式（%2$d 個失敗）。</string>
+    <string name="diag_export_cd">匯出診斷包</string>
+    <string name="diag_export_done">已匯出診斷包（%1$d 個檔案）。</string>
+    <string name="diag_export_failed">診斷包匯出失敗：%1$s</string>
     <string name="settings_shizuku_phantom_relief">套用背景處理程序限制解除（Shizuku）</string>
 </resources>

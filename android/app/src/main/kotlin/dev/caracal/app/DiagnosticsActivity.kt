@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
@@ -167,6 +169,20 @@ class DiagnosticsActivity : ComponentActivity() {
     private var themeMode by mutableStateOf(AppThemeMode.SYSTEM)
     private var dynamicColor by mutableStateOf(false)
 
+    private val exportBundleLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/gzip")) { uri ->
+            if (uri != null) {
+                DiagnosticsBundleExporter.exportAsync(
+                    this,
+                    backend,
+                    executor,
+                    uri,
+                    logLines.toList(),
+                    ::appendLog,
+                )
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -190,6 +206,11 @@ class DiagnosticsActivity : ComponentActivity() {
                     logLines = logLines,
                     onBack = ::finish,
                     onClearLog = { logLines.clear() },
+                    onExportBundle = {
+                        runCatching {
+                            exportBundleLauncher.launch(DiagnosticsBundleExporter.BUNDLE_FILE_NAME)
+                        }
+                    },
                     onRunShowcase = { runShowcase() },
                     onRunSelfTest = { runSelfTest() },
                     onRunCompositor = { runCompositorDemo() },
@@ -266,6 +287,7 @@ private fun DiagnosticsScreen(
     logLines: List<String>,
     onBack: () -> Unit,
     onClearLog: () -> Unit,
+    onExportBundle: () -> Unit,
     onRunShowcase: () -> Unit,
     onRunSelfTest: () -> Unit,
     onRunCompositor: () -> Unit,
@@ -456,6 +478,12 @@ private fun DiagnosticsScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                FilledTonalIconButton(onClick = onExportBundle) {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = stringResource(R.string.diag_export_cd),
+                    )
+                }
                 FilledTonalIconButton(onClick = onClearLog) {
                     Icon(
                         imageVector = Icons.Rounded.Delete,

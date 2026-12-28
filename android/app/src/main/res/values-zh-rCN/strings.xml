@@ -406,5 +406,14 @@
     <string name="settings_backup_exported_summary">已备份 %1$d 个文件（%2$s）。</string>
     <string name="settings_backup_restored_summary">已恢复 %1$d 个文件（记录 %2$d 个应用）。</string>
     <string name="settings_backup_failed">备份出错：%1$s</string>
+    <string name="settings_backup_reinstall_title">重新安装备份中的应用？</string>
+    <string name="settings_backup_reinstall_body">备份中有 %1$d 个应用尚未安装：%2$s。</string>
+    <string name="settings_backup_reinstall_confirm">重新安装</string>
+    <string name="settings_backup_reinstall_later">稍后</string>
+    <string name="settings_backup_reinstalling">正在从备份重新安装应用&#8230;</string>
+    <string name="settings_backup_reinstall_done">已重新安装 %1$d 个应用（%2$d 个失败）。</string>
+    <string name="diag_export_cd">导出诊断包</string>
+    <string name="diag_export_done">已导出诊断包（%1$d 个文件）。</string>
+    <string name="diag_export_failed">诊断包导出失败：%1$s</string>
     <string name="settings_shizuku_phantom_relief">应用后台进程限制解除（Shizuku）</string>
 </resources>
