@@ -719,4 +719,66 @@ mod tests {
             assert!(out.iter().all(|&b| b == i));
         }
     }
+
+    #[test]
+    fn audio_in_sock_streams_synthetic_sine_pcm() {
+        use std::ffi::CString;
+        use std::mem::{size_of, zeroed};
+
+        let dir = format!(
+            "/tmp/caracal-audio-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(audio_start(&dir), 0);
+
+        let sock_path = format!("{dir}/audio_in.sock");
+        let cpath = CString::new(sock_path).unwrap();
+        let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+        assert!(fd >= 0);
+        let mut addr: libc::sockaddr_un = unsafe { zeroed() };
+        addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        unsafe {
+            ptr::copy_nonoverlapping(
+                cpath.as_ptr(),
+                addr.sun_path.as_mut_ptr(),
+                cpath.as_bytes_with_nul().len(),
+            );
+            assert_eq!(
+                libc::connect(
+                    fd,
+                    (&addr as *const libc::sockaddr_un).cast(),
+                    size_of::<libc::sockaddr_un>() as libc::socklen_t
+                ),
+                0
+            );
+        }
+
+        let mut buf = [0u8; 1920];
+        let mut got = 0usize;
+        while got < buf.len() {
+            let n = unsafe { libc::recv(fd, buf[got..].as_mut_ptr().cast(), buf.len() - got, 0) };
+            if n < 0 && last_errno() == libc::EINTR {
+                continue;
+            }
+            assert!(n > 0);
+            got += n as usize;
+        }
+        unsafe { libc::close(fd) };
+        audio_stop();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        for i in 0..480 {
+            let expected = K_SINE_1KHZ_48[i % 48];
+            let off = i * 4;
+            let left = i16::from_le_bytes([buf[off], buf[off + 1]]);
+            let right = i16::from_le_bytes([buf[off + 2], buf[off + 3]]);
+            assert_eq!(left, expected);
+            assert_eq!(right, expected);
+        }
+    }
 }

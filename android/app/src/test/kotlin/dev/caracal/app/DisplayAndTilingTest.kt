@@ -67,4 +67,27 @@ class DisplayAndTilingTest {
         assertEquals(0, WindowBoundsStore.count(context))
         assertNull(WindowBoundsStore.load(context, "foot"))
     }
+
+    @Test
+    fun windowTilingHelperComputesSnapBoundsAndAltTabOrder() {
+        val left = WindowTilingHelper.computeTileBounds(1920, 1080, WindowTilePosition.LEFT_HALF, 16)
+        val right = WindowTilingHelper.computeTileBounds(1920, 1080, WindowTilePosition.RIGHT_HALF, 16)
+        val max = WindowTilingHelper.computeTileBounds(1920, 1080, WindowTilePosition.MAXIMIZE, 16)
+        val center = WindowTilingHelper.computeTileBounds(1920, 1080, WindowTilePosition.CENTER, 16)
+
+        assertEquals(16, left.left)
+        assertEquals(1904, right.right)
+        assertEquals(left.width(), right.width())
+        assertEquals(16, max.top)
+        assertEquals(1064, max.bottom)
+        assertEquals(1920, center.left + center.right)
+
+        val tokens = listOf(10L, 20L, 30L)
+        assertEquals(20L, WindowTilingHelper.resolveNextWindowToken(tokens, 10L))
+        assertEquals(10L, WindowTilingHelper.resolveNextWindowToken(tokens, 30L))
+        assertEquals(30L, WindowTilingHelper.resolveNextWindowToken(tokens, 10L, reverse = true))
+        assertEquals(20L, WindowTilingHelper.resolveNextWindowToken(tokens, 30L, reverse = true))
+        assertNull(WindowTilingHelper.resolveNextWindowToken(listOf(10L), 10L))
+        assertNull(WindowTilingHelper.resolveNextWindowToken(emptyList(), 10L))
+    }
 }

@@ -191,7 +191,11 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-        if (inputDispatcher.onSurfaceKeyEvent(event)) true else super.dispatchKeyEvent(event)
+        when {
+            WindowTilingHelper.handleDesktopShortcut(this, windowToken, event) -> true
+            inputDispatcher.onSurfaceKeyEvent(event) -> true
+            else -> super.dispatchKeyEvent(event)
+        }
 
     override fun onTouchEvent(event: MotionEvent): Boolean =
         if (inputDispatcher.onSurfaceTouchEvent(event)) true else super.onTouchEvent(event)

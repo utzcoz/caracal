@@ -207,13 +207,20 @@ fn test_audio_forwarding(
     session_dir: &str,
     pulse_dir: &str,
     audio_out_listen: RawFd,
+    audio_in_listen: RawFd,
 ) {
-    let fifo_path = format!("{pulse_dir}/audio_out.fifo");
-    let cfifo = CString::new(fifo_path.as_str()).unwrap();
+    let out_fifo_path = format!("{pulse_dir}/audio_out.fifo");
+    let in_fifo_path = format!("{pulse_dir}/audio_in.fifo");
+    let cout_fifo = CString::new(out_fifo_path.as_str()).unwrap();
+    let cin_fifo = CString::new(in_fifo_path.as_str()).unwrap();
     unsafe {
-        libc::unlink(cfifo.as_ptr());
-        if libc::mkfifo(cfifo.as_ptr(), 0o600) != 0 {
+        libc::unlink(cout_fifo.as_ptr());
+        libc::unlink(cin_fifo.as_ptr());
+        if libc::mkfifo(cout_fifo.as_ptr(), 0o600) != 0 {
             fail("mkfifo audio_out.fifo failed");
+        }
+        if libc::mkfifo(cin_fifo.as_ptr(), 0o600) != 0 {
+            fail("mkfifo audio_in.fifo failed");
         }
     }
 
@@ -229,29 +236,41 @@ fn test_audio_forwarding(
 
     let start = Instant::now();
     let deadline = 5000u64;
-    let audio_conn = wait_accept_peercred(audio_out_listen, start, deadline);
+    let audio_out_conn = wait_accept_peercred(audio_out_listen, start, deadline);
+    let audio_in_conn = wait_accept_peercred(audio_in_listen, start, deadline);
 
-    let mut tx = [0u8; AUDIO_CHUNK_BYTES];
-    for (i, b) in tx.iter_mut().enumerate() {
+    // 1. Playback: audio_out.fifo -> caracal-audio-fwd -> audio_out.sock
+    let mut tx_out = [0u8; AUDIO_CHUNK_BYTES];
+    for (i, b) in tx_out.iter_mut().enumerate() {
         *b = ((i.wrapping_mul(37).wrapping_add(13)) & 0xFF) as u8;
     }
 
-    let wfd = unsafe { libc::open(cfifo.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
+    let wfd = unsafe { libc::open(cout_fifo.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
     if wfd < 0 {
-        unsafe { libc::close(audio_conn) };
+        unsafe {
+            libc::close(audio_out_conn);
+            libc::close(audio_in_conn);
+        }
         kill_and_reap(fwd_pid, libc::SIGTERM);
         fail("open audio_out.fifo failed");
     }
     let mut written = 0usize;
-    while written < tx.len() {
-        let w = unsafe { libc::write(wfd, tx[written..].as_ptr().cast(), tx.len() - written) };
+    while written < tx_out.len() {
+        let w = unsafe {
+            libc::write(
+                wfd,
+                tx_out[written..].as_ptr().cast(),
+                tx_out.len() - written,
+            )
+        };
         if w <= 0 {
             if w < 0 && last_errno() == libc::EINTR {
                 continue;
             }
             unsafe {
                 libc::close(wfd);
-                libc::close(audio_conn);
+                libc::close(audio_out_conn);
+                libc::close(audio_in_conn);
             }
             kill_and_reap(fwd_pid, libc::SIGTERM);
             fail("write audio_out.fifo failed");
@@ -260,11 +279,11 @@ fn test_audio_forwarding(
     }
     unsafe { libc::close(wfd) };
 
-    let mut rx = [0u8; AUDIO_CHUNK_BYTES];
-    let mut got = 0usize;
-    while got < rx.len() && elapsed_ms(start) < deadline {
+    let mut rx_out = [0u8; AUDIO_CHUNK_BYTES];
+    let mut got_out = 0usize;
+    while got_out < rx_out.len() && elapsed_ms(start) < deadline {
         let mut pfd = libc::pollfd {
-            fd: audio_conn,
+            fd: audio_out_conn,
             events: libc::POLLIN,
             revents: 0,
         };
@@ -278,26 +297,115 @@ fn test_audio_forwarding(
         if rc == 0 {
             continue;
         }
-        let r = unsafe { libc::recv(audio_conn, rx[got..].as_mut_ptr().cast(), rx.len() - got, 0) };
+        let r = unsafe {
+            libc::recv(
+                audio_out_conn,
+                rx_out[got_out..].as_mut_ptr().cast(),
+                rx_out.len() - got_out,
+                0,
+            )
+        };
         if r <= 0 {
             if r < 0 && last_errno() == libc::EINTR {
                 continue;
             }
             break;
         }
-        got += r as usize;
+        got_out += r as usize;
     }
 
-    unsafe { libc::close(audio_conn) };
+    // 2. Capture (microphone): audio_in.sock -> caracal-audio-fwd -> audio_in.fifo
+    let rfd = unsafe {
+        libc::open(
+            cin_fifo.as_ptr(),
+            libc::O_RDWR | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        )
+    };
+    if rfd < 0 {
+        unsafe {
+            libc::close(audio_out_conn);
+            libc::close(audio_in_conn);
+        }
+        kill_and_reap(fwd_pid, libc::SIGTERM);
+        fail("open audio_in.fifo failed");
+    }
+    let mut tx_in = [0u8; AUDIO_CHUNK_BYTES];
+    for (i, b) in tx_in.iter_mut().enumerate() {
+        *b = ((i.wrapping_mul(53).wrapping_add(7)) & 0xFF) as u8;
+    }
+    let mut sent_in = 0usize;
+    while sent_in < tx_in.len() {
+        let w = unsafe {
+            libc::send(
+                audio_in_conn,
+                tx_in[sent_in..].as_ptr().cast(),
+                tx_in.len() - sent_in,
+                libc::MSG_NOSIGNAL,
+            )
+        };
+        if w <= 0 {
+            if w < 0 && last_errno() == libc::EINTR {
+                continue;
+            }
+            unsafe {
+                libc::close(rfd);
+                libc::close(audio_out_conn);
+                libc::close(audio_in_conn);
+            }
+            kill_and_reap(fwd_pid, libc::SIGTERM);
+            fail("send audio_in.sock failed");
+        }
+        sent_in += w as usize;
+    }
+
+    let mut rx_in = [0u8; AUDIO_CHUNK_BYTES];
+    let mut got_in = 0usize;
+    while got_in < rx_in.len() && elapsed_ms(start) < deadline {
+        let mut pfd = libc::pollfd {
+            fd: rfd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let rc = unsafe { libc::poll(&mut pfd, 1, 200) };
+        if rc < 0 {
+            if last_errno() == libc::EINTR {
+                continue;
+            }
+            break;
+        }
+        if rc == 0 {
+            continue;
+        }
+        let r = unsafe {
+            libc::read(
+                rfd,
+                rx_in[got_in..].as_mut_ptr().cast(),
+                rx_in.len() - got_in,
+            )
+        };
+        if r <= 0 {
+            if r < 0 && (last_errno() == libc::EINTR || last_errno() == libc::EAGAIN) {
+                continue;
+            }
+            break;
+        }
+        got_in += r as usize;
+    }
+
+    unsafe {
+        libc::close(rfd);
+        libc::close(audio_out_conn);
+        libc::close(audio_in_conn);
+    }
     kill_and_reap(fwd_pid, libc::SIGTERM);
 
-    if got != tx.len() {
-        fail(&format!("audio_fwd short read: {got} / {}", tx.len()));
+    if got_out != tx_out.len() || tx_out != rx_out {
+        fail(&format!("audio_out mismatch: {got_out} / {}", tx_out.len()));
     }
-    if tx != rx {
-        fail("audio_fwd PCM mismatch");
+    if got_in != tx_in.len() || tx_in != rx_in {
+        fail(&format!("audio_in mismatch: {got_in} / {}", tx_in.len()));
     }
-    println!("AUDIO_FWD_CHECK_PASS bytes={got}");
+    println!("AUDIO_FWD_CHECK_PASS out_bytes={got_out} in_bytes={got_in}");
     let _ = io::stdout().flush();
 }
 
@@ -659,6 +767,7 @@ fn main() {
     let input_listen = bind_unix_listener(&format!("{session_dir}/input.sock"));
     let present_listen = bind_unix_listener(&format!("{session_dir}/present.sock"));
     let audio_listen = bind_unix_listener(&format!("{session_dir}/audio_out.sock"));
+    let audio_in_listen = bind_unix_listener(&format!("{session_dir}/audio_in.sock"));
 
     let comp_bin = bin_dir.join("caracal-compositor");
     let client_bin = bin_dir.join("test_wl_client");
@@ -1379,13 +1488,20 @@ fn main() {
         libc::close(input_conn);
     }
 
-    test_audio_forwarding(&bin_dir, &session_dir, &pulse_dir, audio_listen);
+    test_audio_forwarding(
+        &bin_dir,
+        &session_dir,
+        &pulse_dir,
+        audio_listen,
+        audio_in_listen,
+    );
 
     unsafe {
         libc::close(ctrl_listen);
         libc::close(input_listen);
         libc::close(present_listen);
         libc::close(audio_listen);
+        libc::close(audio_in_listen);
     }
     cleanup_tmpdir(&tmp_base);
 

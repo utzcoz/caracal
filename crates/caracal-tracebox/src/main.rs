@@ -771,6 +771,7 @@ struct RunnerCfg {
     allow_net: bool,
     anon_exec: bool,
     verbose: bool,
+    profile_traps: bool,
 }
 
 impl RunnerCfg {
@@ -3400,7 +3401,7 @@ fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
 
 fn usage(prog: &str) {
     eprintln!(
-        "Usage: {prog} -r <rootfs> -l <loader> [-0] [--uid <u32>] [--gid <u32>] [--groups <g1,g2,...>] [--landlock-profile <none|user|compositor|admin>] [--no-net] [-w <cwd>] [-b host:guest[:ro|rw]] [--ro-bind host:guest] [--late-binds-sock <path>] [--anon-exec] [-v] [--probe] -- <cmd> [args...]"
+        "Usage: {prog} -r <rootfs> -l <loader> [-0] [--uid <u32>] [--gid <u32>] [--groups <g1,g2,...>] [--landlock-profile <none|user|compositor|admin>] [--no-net] [-w <cwd>] [-b host:guest[:ro|rw]] [--ro-bind host:guest] [--late-binds-sock <path>] [--anon-exec] [--profile-traps] [-v] [--probe] -- <cmd> [args...]"
     );
 }
 
@@ -3459,6 +3460,7 @@ fn main() -> ExitCode {
     let mut allow_net = true;
     let mut anon_exec = false;
     let mut verbose = false;
+    let mut profile_traps = false;
     let mut print_probe = false;
     let mut cmd_idx: Option<usize> = None;
 
@@ -3533,6 +3535,8 @@ fn main() -> ExitCode {
             landlock_profile = profile;
         } else if a == b"--anon-exec" {
             anon_exec = true;
+        } else if a == b"--profile-traps" {
+            profile_traps = true;
         } else if a == b"-v" {
             verbose = true;
         } else if a == b"--probe" {
@@ -3611,6 +3615,7 @@ fn main() -> ExitCode {
         allow_net,
         anon_exec,
         verbose,
+        profile_traps,
     };
 
     if cfg.verbose {
@@ -3836,7 +3841,9 @@ fn main() -> ExitCode {
         return ExitCode::from(1);
     }
 
-    let mut profiler = if std::env::var_os("CARACAL_TRACEBOX_PROFILE").is_some_and(|v| v == "1") {
+    let mut profiler = if cfg.profile_traps
+        || std::env::var_os("CARACAL_TRACEBOX_PROFILE").is_some_and(|v| v == "1")
+    {
         Some(TrapProfiler::default())
     } else {
         None
@@ -4215,8 +4222,13 @@ impl TrapProfiler {
             } else {
                 0.0
             };
+            let pct = if total_ns > 0 {
+                (ns as f64 * 100.0) / total_ns as f64
+            } else {
+                0.0
+            };
             out.push_str(&format!(
-                "  {name:<16} nr={nr:<4} count={cnt:<8} total_ms={:<9.3} avg_us={avg_us:.2}\n",
+                "  {name:<16} nr={nr:<4} count={cnt:<8} total_ms={:<9.3} avg_us={avg_us:<8.2} pct={pct:.1}%\n",
                 ns as f64 / 1_000_000.0
             ));
         }
@@ -4322,6 +4334,7 @@ mod tests {
         p.record_entry(10, libc::SYS_getuid, 200_000);
         let report = p.format_report(5);
         assert!(report.contains("total_traps=2"));
+        assert!(report.contains("pct="));
         let open_idx = report.find("openat").unwrap();
         let uid_idx = report.find("getuid").unwrap();
         assert!(open_idx < uid_idx);
@@ -5078,6 +5091,7 @@ mod tests {
             allow_net: true,
             anon_exec: false,
             verbose: false,
+            profile_traps: false,
         };
         let pid = unsafe { libc::getpid() };
         let inotify = b"/proc/sys/fs/inotify/max_user_watches";
