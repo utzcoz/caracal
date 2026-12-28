@@ -9,6 +9,12 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
+internal data class GpuBenchConfig(
+    val frames: Int = 0,
+    val width: Int = GpuIsolationDemoRunner.DEFAULT_BENCH_WIDTH,
+    val height: Int = GpuIsolationDemoRunner.DEFAULT_BENCH_HEIGHT,
+)
+
 internal class GpuIsolationDemoRunner(
     private val context: Context,
     private val backend: TraceboxBackend,
@@ -20,12 +26,12 @@ internal class GpuIsolationDemoRunner(
         val summary: String,
     )
 
-    fun run(): Boolean {
+    fun run(bench: GpuBenchConfig = GpuBenchConfig()): Boolean {
         val gpuBridge = CaracalGpuBridge(context, log)
         val slotManager = SlotManager(context)
         var passed = false
         try {
-            val failure = executeChecks(gpuBridge, slotManager)
+            val failure = executeChecks(gpuBridge, slotManager, bench)
             if (failure != null) {
                 log("CARACAL_GPU_FAIL $failure")
             } else {
@@ -47,7 +53,11 @@ internal class GpuIsolationDemoRunner(
         return passed
     }
 
-    private fun executeChecks(gpuBridge: CaracalGpuBridge, slotManager: SlotManager): String? {
+    private fun executeChecks(
+        gpuBridge: CaracalGpuBridge,
+        slotManager: SlotManager,
+        bench: GpuBenchConfig,
+    ): String? {
         val rootfs = File(context.filesDir, "rootfs")
         val sessionDir = CaracalHostService.sessionDir(context).apply { mkdirs() }
         val xdgDir = CaracalHostService.xdgDir(context).apply { mkdirs() }
@@ -63,7 +73,7 @@ internal class GpuIsolationDemoRunner(
         if (error != null) return error
 
         val gpuResult = verifyGpuLifecycle(gpuBridge, mainPid)
-        val probeOk = runGpuProbe(rootfs, capsDir, sessionDir, xdgDir)
+        val probeOk = runGpuProbe(rootfs, capsDir, sessionDir, xdgDir, bench)
         val (slot0Pid, slot1Pid) = verifySlots(slotManager, mainPid)
         pushBridgeProbes()
         val phantomStatus = PhantomProcessDetector.check(context)
@@ -133,12 +143,31 @@ internal class GpuIsolationDemoRunner(
         return if (valid) slot0Pid to slot1Pid else SlotManager.INVALID_PID to SlotManager.INVALID_PID
     }
 
-    private fun runGpuProbe(rootfs: File, capsDir: File, sessionDir: File, xdgDir: File): Boolean {
+    private fun runGpuProbe(
+        rootfs: File,
+        capsDir: File,
+        sessionDir: File,
+        xdgDir: File,
+        bench: GpuBenchConfig,
+    ): Boolean {
         val probeBin = resolveGuestBinary(rootfs, "caracal-gpu-probe")
         if (probeBin == null) {
             log("GpuSlots: missing caracal-gpu-probe in rootfs")
             return false
         }
+        val extraArgs =
+            if (bench.frames > 0) {
+                listOf(
+                    "--bench-frames",
+                    bench.frames.toString(),
+                    "--width",
+                    bench.width.toString(),
+                    "--height",
+                    bench.height.toString(),
+                )
+            } else {
+                emptyList()
+            }
         val args =
             listOf(
                 backend.traceboxFile.absolutePath,
@@ -156,7 +185,7 @@ internal class GpuIsolationDemoRunner(
                 "${xdgDir.absolutePath}:/run/xdg",
                 "--",
                 probeBin,
-            )
+            ) + extraArgs
         val pb =
             ProcessBuilder(args)
                 .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
@@ -173,7 +202,8 @@ internal class GpuIsolationDemoRunner(
             )
         val proc = pb.start()
         val output = proc.inputStream.bufferedReader().readText()
-        val exited = proc.waitFor(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        val timeoutSec = if (bench.frames > 0) BENCH_TIMEOUT_SECONDS else PROBE_TIMEOUT_SECONDS
+        val exited = proc.waitFor(timeoutSec, TimeUnit.SECONDS)
         if (!exited) proc.destroyForcibly()
         output.lineSequence().filter { it.isNotBlank() }.forEach { log("gpu_probe: $it") }
         return exited && proc.exitValue() == 0 && output.contains(PROBE_PASS_MARKER)
@@ -240,11 +270,14 @@ internal class GpuIsolationDemoRunner(
     }
 
     companion object {
+        const val DEFAULT_BENCH_WIDTH = 1280
+        const val DEFAULT_BENCH_HEIGHT = 720
         private const val BROKER_TIMEOUT_MS = 5_000L
         private const val BIND_TIMEOUT_MS = 5_000L
         private const val DEATH_TIMEOUT_MS = 5_000L
         private const val POLL_INTERVAL_MS = 50L
         private const val PROBE_TIMEOUT_SECONDS = 15L
+        private const val BENCH_TIMEOUT_SECONDS = 60L
         private const val PROBE_PASS_MARKER = "CARACAL_GPU_PROBE_PASS"
         private const val TEST_DISPLAY_W = 2880
         private const val TEST_DISPLAY_H = 1800

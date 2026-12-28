@@ -102,8 +102,15 @@ internal fun dispatchAutostartIntent(
             executor.execute { SelfTestRunner(ctx, backend, appendLog, runInPty).run() }
         intent.getBooleanExtra("autostart_compositor_test", false) ->
             executor.execute { CompositorDemoRunner(ctx, backend, appendLog).run() }
-        intent.getBooleanExtra("autostart_gpu_test", false) ->
-            executor.execute { GpuIsolationDemoRunner(ctx, backend, appendLog).run() }
+        intent.getBooleanExtra("autostart_gpu_test", false) -> {
+            val bench =
+                GpuBenchConfig(
+                    frames = intent.getIntExtra("bench_frames", 0),
+                    width = intent.getIntExtra("bench_width", GpuIsolationDemoRunner.DEFAULT_BENCH_WIDTH),
+                    height = intent.getIntExtra("bench_height", GpuIsolationDemoRunner.DEFAULT_BENCH_HEIGHT),
+                )
+            executor.execute { GpuIsolationDemoRunner(ctx, backend, appendLog).run(bench) }
+        }
         intent.getBooleanExtra("autostart_bridges_test", false) ->
             executor.execute { BridgesDemoRunner(ctx, backend, appendLog).run() }
         intent.getBooleanExtra("autostart_backends_test", false) ->

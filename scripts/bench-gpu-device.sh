@@ -55,25 +55,62 @@ if [[ -z "${APK_PATH}" ]]; then
 fi
 NATIVE_LIB_DIR="$(dirname "${APK_PATH}")/lib/${LIB_ARCH}"
 
-if ! adb -s "${SERIAL}" shell "run-as ${APP_PKG} test -S files/run/caps/gpu.sock" >/dev/null 2>&1; then
-  echo "Starting ${APP_PKG}/dev.caracal.app.MainActivity to bring up gpu.sock..."
-  adb -s "${SERIAL}" shell "am start -W -n ${APP_PKG}/dev.caracal.app.MainActivity" >/dev/null
-  sleep 3
+run_direct() {
+  adb -s "${SERIAL}" shell "run-as ${APP_PKG} sh -c '
+    APP_FILES=\"\$(pwd)/files\"
+    ROOTFS=\"\${APP_FILES}/rootfs\"
+    CAPS=\"\${APP_FILES}/run/caps\"
+    \"${NATIVE_LIB_DIR}/libcaracal_tracebox.so\" \
+      -r \"\${ROOTFS}\" \
+      -l \"${NATIVE_LIB_DIR}/libcaracal_loader.so\" \
+      -0 --anon-exec \
+      -b \"\${CAPS}:/run/caracal-host/caps\" \
+      -- /usr/local/bin/caracal-gpu-probe --bench-frames ${FRAMES} --width ${WIDTH} --height ${HEIGHT}
+  '" 2>&1 | tr -d '\r'
+}
+
+if adb -s "${SERIAL}" shell "run-as ${APP_PKG} test -S files/run/caps/gpu.sock" >/dev/null 2>&1; then
+  OUTPUT="$(run_direct || true)"
+  if grep -q '^CARACAL_GPU_BENCH ' <<<"${OUTPUT}"; then
+    echo "${OUTPUT}"
+    exit 0
+  fi
 fi
 
-OUTPUT="$(adb -s "${SERIAL}" shell "run-as ${APP_PKG} sh -c '
-  APP_FILES=\"\$(pwd)/files\"
-  ROOTFS=\"\${APP_FILES}/rootfs\"
-  CAPS=\"\${APP_FILES}/run/caps\"
-  \"${NATIVE_LIB_DIR}/libcaracal_tracebox.so\" \
-    --rootfs \"\${ROOTFS}\" \
-    --bind \"\${CAPS}:/run/caracal-host/caps\" \
-    --loader \"${NATIVE_LIB_DIR}/libcaracal_loader.so\" \
-    -- /usr/local/bin/caracal-gpu-probe --bench-frames ${FRAMES} --width ${WIDTH} --height ${HEIGHT}
-'" | tr -d '\r')"
+echo "Starting ${APP_PKG} autostart_gpu_test to bind :gpu service and run benchmark..."
+adb -s "${SERIAL}" logcat -c
+adb -s "${SERIAL}" shell "am force-stop ${APP_PKG}" >/dev/null 2>&1 || true
+adb -s "${SERIAL}" shell "am start -W -n ${APP_PKG}/dev.caracal.app.MainActivity \
+  --ez autostart_gpu_test true \
+  --ei bench_frames ${FRAMES} \
+  --ei bench_width ${WIDTH} \
+  --ei bench_height ${HEIGHT}" >/dev/null
 
-echo "${OUTPUT}"
-if ! grep -q '^CARACAL_GPU_BENCH ' <<<"${OUTPUT}"; then
-  echo "error: CARACAL_GPU_BENCH output line not found" >&2
+DEADLINE=$((SECONDS + 60))
+FOUND_BENCH=0
+FOUND_FAIL=0
+while [[ "${SECONDS}" -lt "${DEADLINE}" ]]; do
+  LOGS="$(adb -s "${SERIAL}" logcat -d -s Caracal:I 2>/dev/null | tr -d '\r' || true)"
+  if grep -q 'CARACAL_GPU_BENCH ' <<<"${LOGS}"; then
+    FOUND_BENCH=1
+    break
+  fi
+  if grep -q 'CARACAL_GPU_FAIL' <<<"${LOGS}"; then
+    FOUND_FAIL=1
+    break
+  fi
+  sleep 1
+done
+
+LOGS="$(adb -s "${SERIAL}" logcat -d -s Caracal:I 2>/dev/null | tr -d '\r' || true)"
+grep -E 'gpu_probe:|CARACAL_GPU_PASS|CARACAL_GPU_FAIL' <<<"${LOGS}" || true
+
+if [[ "${FOUND_BENCH}" -eq 1 ]]; then
+  exit 0
+fi
+if [[ "${FOUND_FAIL}" -eq 1 ]]; then
+  echo "error: autostart_gpu_test reported CARACAL_GPU_FAIL" >&2
   exit 1
 fi
+echo "error: timed out waiting for CARACAL_GPU_BENCH output" >&2
+exit 1
