@@ -94,8 +94,7 @@ object CaracalHostNative {
 
     @JvmStatic external fun nativeSendImeDeleteSurrounding(beforeBytes: Int, afterBytes: Int): Int
 
-    @JvmStatic
-    external fun nativeSendDndDrop(token: Long, x: Int, y: Int, mime: String, data: ByteArray): Int
+    @JvmStatic external fun nativeSendDndDrop(token: Long, x: Int, y: Int, mime: String, data: ByteArray): Int
 
     @JvmStatic external fun nativeGetPresentMode(token: Long): Int
 
