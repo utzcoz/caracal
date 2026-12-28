@@ -708,9 +708,6 @@ impl ExecMmapCache {
         if src == libc::MAP_FAILED {
             return None;
         }
-        unsafe {
-            let _ = libc::madvise(src, copy_len, libc::MADV_WILLNEED);
-        }
         self.misses = self.misses.saturating_add(1);
         self.evict_for(copy_len);
         let seq = self.bump_seq();
