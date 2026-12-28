@@ -62,6 +62,28 @@ class CaracalHostService : Service() {
             override fun onClipboardChanged(mime: String, data: ByteArray) {
                 desktopBridgeSync.applyGuestClipboard(mime, data)
             }
+
+            override fun onCursorShapeChanged(token: Long, shape: Int) {
+                mainHandler.post {
+                    CaracalWindowActivity.trackedActivities[token]?.get()?.let {
+                        applyWindowCursorShape(it, shape)
+                    }
+                }
+            }
+
+            override fun onWindowIconChanged(
+                token: Long,
+                width: Int,
+                height: Int,
+                rgba: ByteArray?,
+                iconName: String?,
+            ) {
+                mainHandler.post {
+                    CaracalWindowActivity.trackedActivities[token]?.get()?.let {
+                        applyWindowTaskIcon(it, width, height, rgba, iconName)
+                    }
+                }
+            }
         }
 
     override fun onBind(intent: Intent?): IBinder? = null

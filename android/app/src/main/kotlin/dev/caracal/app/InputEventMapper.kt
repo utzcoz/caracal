@@ -5,7 +5,9 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import dev.caracal.protocol.CaracalHostNative
 import dev.caracal.protocol.CaracalProto
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 internal data class PointerButtonChange(
     val evdevButton: Int,
@@ -216,6 +218,11 @@ internal object InputEventMapper {
         return EncodedScroll(vx, vy, dx, dy)
     }
 
+    fun encodeStylusPressure(pressure: Float): Int = StylusEventSupport.encodePressure(pressure)
+
+    fun encodeStylusTilt(tiltRad: Float, orientationRad: Float): Int =
+        StylusEventSupport.encodeTilt(tiltRad, orientationRad)
+
     fun scaleToSurface(
         x: Float,
         y: Float,
@@ -377,9 +384,16 @@ internal class CaracalInputDispatcher(
     }
 
     override fun onSurfaceTouchEvent(event: MotionEvent): Boolean =
-        if (InputEventMapper.isMouseEvent(event)) handleMouseEvent(event) else handleTouchEvent(event)
+        when {
+            StylusEventSupport.isStylusEvent(event) -> stylusDispatcher.handle(event)
+            InputEventMapper.isMouseEvent(event) -> handleMouseEvent(event)
+            else -> handleTouchEvent(event)
+        }
 
     override fun onSurfaceGenericMotionEvent(event: MotionEvent): Boolean {
+        if (StylusEventSupport.isStylusEvent(event)) {
+            return stylusDispatcher.handle(event)
+        }
         val (sx, sy) =
             mapPointerCoords(
                 event,
@@ -423,6 +437,18 @@ internal class CaracalInputDispatcher(
             else -> false
         }
     }
+
+    private val stylusDispatcher =
+        StylusEventDispatcher(
+            activateWindow = ::activateWindow,
+            coordsProvider = { event ->
+                mapPointerCoords(
+                    event,
+                    PointerViewport.of(viewSizeProvider(), surfaceWidth, surfaceHeight, contentScale),
+                    windowToken,
+                )
+            },
+        )
 
     private fun handleMouseEvent(event: MotionEvent): Boolean {
         val (sx, sy) =
@@ -582,3 +608,133 @@ private fun mapPointerCoords(
 
 private const val CONTENT_SIZE_SHIFT = 32
 private const val CONTENT_SIZE_MASK = 0xFFFF_FFFFL
+private const val BTN_STYLUS = 0x14b
+private const val BTN_STYLUS2 = 0x14c
+
+internal object StylusEventSupport {
+    private const val MAX_PRESSURE = 65_535f
+    private const val TILT_SCALE = 100.0
+    private const val TILT_SHIFT = 16
+    private const val TILT_MASK = 0xFFFF
+
+    fun isStylusEvent(event: MotionEvent): Boolean {
+        if (event.pointerCount <= 0) return false
+        val tool = event.getToolType(0)
+        return tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER
+    }
+
+    fun encodePressure(pressure: Float): Int = (pressure.coerceIn(0f, 1f) * MAX_PRESSURE).roundToInt()
+
+    fun encodeTilt(tiltRad: Float, orientationRad: Float): Int {
+        val tiltDeg = Math.toDegrees(tiltRad.toDouble())
+        val tx =
+            (-sin(orientationRad.toDouble()) * tiltDeg * TILT_SCALE)
+                .roundToInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+        val ty =
+            (cos(orientationRad.toDouble()) * tiltDeg * TILT_SCALE)
+                .roundToInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+        return (tx shl TILT_SHIFT) or (ty and TILT_MASK)
+    }
+}
+
+private class StylusEventDispatcher(
+    private val activateWindow: () -> Unit,
+    private val coordsProvider: (MotionEvent) -> Pair<Int, Int>,
+) {
+    private var buttonsMask = 0
+
+    fun handle(event: MotionEvent): Boolean {
+        val (sx, sy) = coordsProvider(event)
+        val toolType =
+            if (event.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER) {
+                CaracalProto.TABLET_TOOL_ERASER
+            } else {
+                CaracalProto.TABLET_TOOL_PEN
+            }
+        val pressure = StylusEventSupport.encodePressure(event.pressure)
+        val tilt =
+            StylusEventSupport.encodeTilt(
+                event.getAxisValue(MotionEvent.AXIS_TILT),
+                event.getAxisValue(MotionEvent.AXIS_ORIENTATION),
+            )
+        return when (event.actionMasked) {
+            MotionEvent.ACTION_HOVER_ENTER -> sendProximity(true, toolType, sx, sy)
+            MotionEvent.ACTION_HOVER_EXIT -> sendProximity(false, toolType, 0, 0)
+            MotionEvent.ACTION_DOWN ->
+                sendContact(
+                    CaracalProto.INPUT_TABLET_DOWN,
+                    toolType,
+                    sx,
+                    sy,
+                    pressure,
+                    tilt,
+                    event.buttonState,
+                )
+            MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_CANCEL -> sendContact(CaracalProto.INPUT_TABLET_UP, toolType, sx, sy, 0, 0, 0)
+            MotionEvent.ACTION_MOVE,
+            MotionEvent.ACTION_HOVER_MOVE ->
+                sendContact(
+                    CaracalProto.INPUT_TABLET_MOTION,
+                    toolType,
+                    sx,
+                    sy,
+                    pressure,
+                    tilt,
+                    event.buttonState,
+                )
+            else -> false
+        }
+    }
+
+    private fun sendProximity(entering: Boolean, toolType: Int, x: Int, y: Int): Boolean {
+        if (entering) activateWindow()
+        val kind =
+            if (entering) CaracalProto.INPUT_TABLET_PROXIMITY_IN else CaracalProto.INPUT_TABLET_PROXIMITY_OUT
+        CaracalHostNative.nativeSendInput(kind, toolType, x, y, 0, 0, 0)
+        return true
+    }
+
+    @Suppress("LongParameterList")
+    private fun sendContact(
+        kind: Int,
+        toolType: Int,
+        x: Int,
+        y: Int,
+        pressure: Int,
+        tilt: Int,
+        buttonState: Int,
+    ): Boolean {
+        if (kind == CaracalProto.INPUT_TABLET_DOWN) activateWindow()
+        CaracalHostNative.nativeSendInput(kind, toolType, x, y, 0, pressure, tilt)
+        syncButtons(buttonState)
+        return true
+    }
+
+    private fun syncButtons(buttonState: Int) {
+        val mappings =
+            listOf(
+                MotionEvent.BUTTON_STYLUS_PRIMARY to BTN_STYLUS,
+                MotionEvent.BUTTON_STYLUS_SECONDARY to BTN_STYLUS2,
+            )
+        for ((androidBtn, evdevBtn) in mappings) {
+            val was = (buttonsMask and androidBtn) != 0
+            val now = (buttonState and androidBtn) != 0
+            if (was != now) {
+                CaracalHostNative.nativeSendInput(
+                    CaracalProto.INPUT_TABLET_BUTTON,
+                    evdevBtn,
+                    0,
+                    0,
+                    if (now) 1 else 0,
+                    0,
+                    0,
+                )
+            }
+        }
+        buttonsMask =
+            buttonState and (MotionEvent.BUTTON_STYLUS_PRIMARY or MotionEvent.BUTTON_STYLUS_SECONDARY)
+    }
+}

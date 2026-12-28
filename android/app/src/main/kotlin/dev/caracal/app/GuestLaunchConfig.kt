@@ -33,40 +33,58 @@ internal fun resolveEffectiveLaunchExec(
     exec: String,
     quirkProfile: String = "",
     hasHardwareVulkanIcd: Boolean = true,
+    extraArgs: List<String> = emptyList(),
 ): String {
     val trimmed = exec.trim()
-    val basename = trimmed.substringBefore(' ').substringAfterLast('/')
-    EXACT_LAUNCH_REWRITES[trimmed]?.let {
-        return it
+    val quotedArgs = extraArgs.joinToString(" ") { AppStoreManager.shellQuote(it) }
+    val exactRewrite = EXACT_LAUNCH_REWRITES[trimmed]
+    return if (exactRewrite != null) {
+        if (quotedArgs.isEmpty()) exactRewrite else "$exactRewrite $quotedArgs"
+    } else {
+        val execWithArgs = if (quotedArgs.isEmpty()) trimmed else "$trimmed $quotedArgs"
+        buildEffectiveExecForApp(trimmed, execWithArgs, quirkProfile, hasHardwareVulkanIcd)
     }
+}
+
+private fun buildEffectiveExecForApp(
+    trimmed: String,
+    execWithArgs: String,
+    quirkProfile: String,
+    hasHardwareVulkanIcd: Boolean,
+): String {
+    val basename = trimmed.substringBefore(' ').substringAfterLast('/')
     return when {
         basename in CHROMIUM_FAMILY_EXECUTABLES || quirkProfile in CHROMIUM_QUIRK_PROFILES ->
-            buildChromiumLaunchExec(trimmed, hasHardwareVulkanIcd)
+            buildChromiumLaunchExec(execWithArgs, hasHardwareVulkanIcd)
         trimmed.startsWith("foot -e ") && (trimmed.contains(" --version") || trimmed.contains(" --help")) ->
-            "foot --hold -e " + trimmed.removePrefix("foot -e ")
-        basename in WINE_EXECUTABLES ->
-            "export WINEDLLOVERRIDES=\"\${WINEDLLOVERRIDES:-mscoree,mshtml=}\"; " +
-                "WP=\"\${WINEPREFIX:-\$HOME/.wine}\"; " +
-                "if [ ! -f \"\$WP/system.reg\" ] || " +
-                "[ ! -f \"\$WP/drive_c/windows/system32/kernel32.dll\" ]; then " +
-                "rm -rf \"\$WP\"; DISPLAY= wineboot --init && " +
-                "(wineserver -w 2>/dev/null || /usr/lib/wine/wineserver64 -w 2>/dev/null || true); " +
-                "fi; exec $trimmed"
-        basename == "yakuake" ->
-            "CFG=\"\${XDG_CONFIG_HOME:-\$HOME/.config}/yakuakerc\"; " +
-                "if [ ! -f \"\$CFG\" ]; then " +
-                "mkdir -p \"\$(dirname \"\$CFG\")\" && " +
-                "printf '[Behavior]\\nOpenAfterStart=true\\n\\n[Dialogs]\\nFirstRun=false\\n' " +
-                "> \"\$CFG\"; " +
-                "fi; exec $trimmed"
+            "foot --hold -e " + execWithArgs.removePrefix("foot -e ")
+        basename in WINE_EXECUTABLES -> buildWineLaunchExec(execWithArgs)
+        basename == "yakuake" -> buildYakuakeLaunchExec(execWithArgs)
         basename == "goldendict" ->
             "export GOLDENDICT_FORCE_WAYLAND=1 " +
                 "QTWEBENGINE_CHROMIUM_FLAGS=\"$QTWEBENGINE_CHROMIUM_FLAGS_DEFAULT " +
-                "--disable-gpu --disable-gpu-compositing\"; exec $trimmed"
-        basename == "libreoffice" && "--nologo" !in trimmed -> "$trimmed --nologo"
-        else -> trimmed
+                "--disable-gpu --disable-gpu-compositing\"; exec $execWithArgs"
+        basename == "libreoffice" && "--nologo" !in trimmed -> "$execWithArgs --nologo"
+        else -> execWithArgs
     }
 }
+
+private fun buildWineLaunchExec(execWithArgs: String): String =
+    "export WINEDLLOVERRIDES=\"\${WINEDLLOVERRIDES:-mscoree,mshtml=}\"; " +
+        "WP=\"\${WINEPREFIX:-\$HOME/.wine}\"; " +
+        "if [ ! -f \"\$WP/system.reg\" ] || " +
+        "[ ! -f \"\$WP/drive_c/windows/system32/kernel32.dll\" ]; then " +
+        "rm -rf \"\$WP\"; DISPLAY= wineboot --init && " +
+        "(wineserver -w 2>/dev/null || /usr/lib/wine/wineserver64 -w 2>/dev/null || true); " +
+        "fi; exec $execWithArgs"
+
+private fun buildYakuakeLaunchExec(execWithArgs: String): String =
+    "CFG=\"\${XDG_CONFIG_HOME:-\$HOME/.config}/yakuakerc\"; " +
+        "if [ ! -f \"\$CFG\" ]; then " +
+        "mkdir -p \"\$(dirname \"\$CFG\")\" && " +
+        "printf '[Behavior]\\nOpenAfterStart=true\\n\\n[Dialogs]\\nFirstRun=false\\n' " +
+        "> \"\$CFG\"; " +
+        "fi; exec $execWithArgs"
 
 private fun buildChromiumLaunchExec(trimmed: String, hasHardwareVulkanIcd: Boolean): String {
     val extras = buildList {

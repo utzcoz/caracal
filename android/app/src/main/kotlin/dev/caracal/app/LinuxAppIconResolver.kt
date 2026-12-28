@@ -19,6 +19,9 @@ internal object LinuxAppIconResolver {
 
     private val EXCLUDED_DESKTOP_SUFFIXES = listOf("-settings.desktop", "-server.desktop", "client.desktop")
 
+    internal fun findRasterIcon(rootfsDir: File, iconName: String): File? =
+        IconFileLocator.findRasterIcon(rootfsDir, iconName)
+
     fun loadAdaptiveIcon(rootfsDir: File, app: CatalogManager.CatalogApp): Icon? {
         val source = resolveIconFile(rootfsDir, app)?.let { BitmapFactory.decodeFile(it.absolutePath) }
         return source?.let { bmp ->

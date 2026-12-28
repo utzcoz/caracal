@@ -380,4 +380,11 @@
     <string name="settings_backend_turnip_title">Experimental Turnip driver</string>
     <string name="settings_backend_turnip_subtitle">Opt-in Adreno KGSL access (off by default).</string>
     <string name="settings_backend_unavailable">Unavailable</string>
+
+    <!-- Open With Linux -->
+    <string name="open_with_title">Open with Caracal</string>
+    <string name="open_with_no_file">No file provided to open.</string>
+    <string name="open_with_no_apps">No compatible Linux apps are installed yet.</string>
+    <string name="open_with_launching">Opening with %1$s&#8230;</string>
+    <string name="open_with_stage_failed">Failed to stage file for Linux app.</string>
 </resources>

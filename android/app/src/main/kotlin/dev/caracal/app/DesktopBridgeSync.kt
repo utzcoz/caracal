@@ -1,13 +1,23 @@
 package dev.caracal.app
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.hardware.display.DisplayManager
+import android.net.Uri
 import android.os.Handler
+import android.provider.DocumentsContract
 import android.util.Log
 import android.view.Display
 import dev.caracal.protocol.CaracalHostNative
+import dev.caracal.protocol.CaracalProto
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
 
 internal object DisplayScalePolicy {
     const val SCALE_1X_FIXED16 = 65_536
@@ -29,7 +39,7 @@ internal class DesktopBridgeSync(
     private val displayManager = context.getSystemService(DisplayManager::class.java)
     private val clipboardManager = context.getSystemService(ClipboardManager::class.java)
 
-    @Volatile private var lastSyncedGuestText: String? = null
+    @Volatile private var lastSyncedGuestDigest: String? = null
     private var started = false
 
     private val displayListener =
@@ -75,14 +85,12 @@ internal class DesktopBridgeSync(
     }
 
     fun applyGuestClipboard(mime: String, data: ByteArray) {
-        if (!mime.startsWith(MIME_TEXT_PLAIN_PREFIX, ignoreCase = true)) {
-            return
-        }
-        val text = String(data, Charsets.UTF_8)
+        if (data.isEmpty() || data.size > CaracalProto.CTRL_MAX_CLIP_BYTES) return
+        val digest = computeClipDigest(mime, data)
         mainHandler.post {
-            lastSyncedGuestText = text
+            lastSyncedGuestDigest = digest
             try {
-                val clip = ClipData.newPlainText(CLIP_LABEL, text)
+                val clip = buildHostClipData(mime, data) ?: return@post
                 clipboardManager?.setPrimaryClip(clip)
             } catch (e: SecurityException) {
                 Log.w(TAG, "Failed to update host clipboard: ${e.message}")
@@ -91,6 +99,33 @@ internal class DesktopBridgeSync(
             }
         }
     }
+
+    private fun buildHostClipData(mime: String, data: ByteArray): ClipData? =
+        when {
+            mime.startsWith(MIME_TEXT_PLAIN_PREFIX, ignoreCase = true) ->
+                ClipData.newPlainText(CLIP_LABEL, String(data, Charsets.UTF_8))
+            mime.startsWith(MIME_TEXT_HTML, ignoreCase = true) -> {
+                val html = String(data, Charsets.UTF_8)
+                val plain = html.replace(Regex("<[^>]+>"), "")
+                ClipData.newHtmlText(CLIP_LABEL, plain, html)
+            }
+            mime.equals(MIME_IMAGE_PNG, ignoreCase = true) -> {
+                val cacheFile = File(context.filesDir, "rootfs/home/caracal/.cache/$CLIP_PNG_NAME")
+                runCatching {
+                    cacheFile.parentFile?.mkdirs()
+                    cacheFile.writeBytes(data)
+                    cacheFile.setReadable(true, false)
+                    val uri =
+                        DocumentsContract.buildDocumentUri(
+                            "${context.packageName}.documents",
+                            "${CaracalDocumentsProvider.ROOT_HOME}/.cache/$CLIP_PNG_NAME",
+                        )
+                    ClipData.newUri(context.contentResolver, CLIP_LABEL, uri)
+                }
+                    .getOrNull()
+            }
+            else -> null
+        }
 
     internal fun pushDisplayMetrics(displayId: Int) {
         val display = displayManager?.getDisplay(displayId) ?: return
@@ -116,17 +151,16 @@ internal class DesktopBridgeSync(
     }
 
     private fun forwardHostClipboardToGuest() {
-        val text = readPrimaryClipText()
-        if (text != null) {
-            if (text == lastSyncedGuestText) {
-                lastSyncedGuestText = null
-            } else {
-                sendClipboardSafely(text)
-            }
+        val (mime, data) = readPrimaryClipPayload() ?: return
+        val digest = computeClipDigest(mime, data)
+        if (digest == lastSyncedGuestDigest) {
+            lastSyncedGuestDigest = null
+        } else {
+            sendClipboardSafely(mime, data)
         }
     }
 
-    private fun readPrimaryClipText(): String? {
+    private fun readPrimaryClipPayload(): Pair<String, ByteArray>? {
         val clip =
             try {
                 clipboardManager?.primaryClip
@@ -134,16 +168,51 @@ internal class DesktopBridgeSync(
                 Log.w(TAG, "Reading host clipboard denied: ${e.message}")
                 null
             }
-        return if (clip != null && clip.itemCount > 0) {
-            clip.getItemAt(0).coerceToText(context)?.toString()
-        } else {
-            null
+        if (clip == null || clip.itemCount == 0) return null
+        val item = clip.getItemAt(0)
+        val desc = clip.description
+        val uri = item.uri
+        return when {
+            uri != null && (desc.hasMimeType(MIME_IMAGE_PNG) || desc.hasMimeType("image/*")) ->
+                readImageAsPng(uri)?.let { MIME_IMAGE_PNG to it }
+            desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML) && !item.htmlText.isNullOrEmpty() ->
+                MIME_TEXT_HTML to item.htmlText.toByteArray(Charsets.UTF_8)
+            else ->
+                item.coerceToText(context)?.toString()?.let {
+                    MIME_TEXT_PLAIN_UTF8 to it.toByteArray(Charsets.UTF_8)
+                }
         }
     }
 
-    private fun sendClipboardSafely(text: String) {
+    private fun readImageAsPng(uri: Uri): ByteArray? =
         try {
-            CaracalHostNative.nativeSendClipboard(MIME_TEXT_PLAIN_UTF8, text.toByteArray(Charsets.UTF_8))
+            val raw =
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    stream.readNBytes(CaracalProto.CTRL_MAX_CLIP_BYTES + 1)
+                } ?: return null
+            if (raw.size in 1..CaracalProto.CTRL_MAX_CLIP_BYTES && isPngMagic(raw)) {
+                raw
+            } else {
+                val bmp =
+                    BitmapFactory.decodeByteArray(
+                        raw,
+                        0,
+                        raw.size.coerceAtMost(CaracalProto.CTRL_MAX_CLIP_BYTES),
+                    ) ?: return null
+                val out = ByteArrayOutputStream()
+                bmp.compress(Bitmap.CompressFormat.PNG, PNG_COMPRESS_QUALITY, out)
+                bmp.recycle()
+                out.toByteArray().takeIf { it.size <= CaracalProto.CTRL_MAX_CLIP_BYTES }
+            }
+        } catch (_: IOException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+
+    private fun sendClipboardSafely(mime: String, data: ByteArray) {
+        try {
+            CaracalHostNative.nativeSendClipboard(mime, data)
         } catch (e: UnsatisfiedLinkError) {
             Log.w(TAG, "nativeSendClipboard unavailable: ${e.message}")
         } catch (e: IllegalStateException) {
@@ -154,8 +223,25 @@ internal class DesktopBridgeSync(
     companion object {
         private const val TAG = "Caracal"
         private const val CLIP_LABEL = "Caracal"
+        private const val CLIP_PNG_NAME = "caracal-clipboard.png"
         private const val MIME_TEXT_PLAIN_PREFIX = "text/plain"
         private const val MIME_TEXT_PLAIN_UTF8 = "text/plain;charset=utf-8"
+        private const val MIME_TEXT_HTML = "text/html"
+        private const val MIME_IMAGE_PNG = "image/png"
         private const val MHZ_PER_HZ = 1_000f
+        private const val PNG_COMPRESS_QUALITY = 100
+        private const val PNG_MAGIC_MIN_BYTES = 8
+        private val PNG_MAGIC = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+
+        internal fun computeClipDigest(mime: String, data: ByteArray): String {
+            val md = MessageDigest.getInstance("SHA-256")
+            md.update(mime.lowercase().toByteArray(Charsets.UTF_8))
+            md.update(0)
+            md.update(data)
+            return md.digest().joinToString("") { "%02x".format(it) }
+        }
+
+        internal fun isPngMagic(bytes: ByteArray): Boolean =
+            bytes.size >= PNG_MAGIC_MIN_BYTES && PNG_MAGIC.indices.all { bytes[it] == PNG_MAGIC[it] }
     }
 }

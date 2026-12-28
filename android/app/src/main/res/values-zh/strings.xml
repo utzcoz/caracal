@@ -373,4 +373,11 @@
     <string name="settings_backend_turnip_title">实验性 Turnip 驱动</string>
     <string name="settings_backend_turnip_subtitle">可选启用 Adreno KGSL 访问（默认关闭）。</string>
     <string name="settings_backend_unavailable">不可用</string>
+
+    <!-- Open With Linux -->
+    <string name="open_with_title">用 Caracal 打开</string>
+    <string name="open_with_no_file">未提供可打开的文件。</string>
+    <string name="open_with_no_apps">尚未安装兼容的 Linux 应用。</string>
+    <string name="open_with_launching">正在使用 %1$s 打开&#8230;</string>
+    <string name="open_with_stage_failed">无法为 Linux 应用准备文件。</string>
 </resources>

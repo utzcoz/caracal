@@ -96,6 +96,7 @@ class AppStoreManager(
         hostArch: HostArchitecture = HostArchitecture.detect(),
         onOutput: (String) -> Unit = {},
         launchDisplayId: Int? = null,
+        extraArgs: List<String> = emptyList(),
     ): StoreOpResult {
         val guard = StoreRuntime.preflightFailure(env, isRootfsReady(), app, hostArch)
         val sessionDir = CaracalHostService.sessionDir(appContext).apply { mkdirs() }
@@ -113,7 +114,7 @@ class AppStoreManager(
                 )
             else -> {
                 syncHostDisplayMetrics(resolveLaunchDisplayId(launchDisplayId))
-                StoreRuntime.launchDesktopApp(env, xdgDir, app, hostArch, onOutput)
+                StoreRuntime.launchDesktopApp(env, xdgDir, app, hostArch, onOutput, extraArgs)
             }
         }
     }
@@ -518,13 +519,15 @@ private object StoreRuntime {
         app: CatalogManager.CatalogApp,
         hostArch: HostArchitecture,
         onOutput: (String) -> Unit,
+        extraArgs: List<String> = emptyList(),
     ): StoreOpResult {
         ensureGuestRuntimeDirs(env.rootfsDir)
         writeGuestThemeFile(env.appContext, xdgDir)
         val capsDir = File(env.appContext.filesDir, "run/caps").apply { mkdirs() }
         val resolved = app.resolveFor(hostArch)
         val hasVulkanIcd = File(env.rootfsDir, "usr/share/vulkan/icd.d/virtio_icd.json").isFile
-        val effectiveExec = resolveEffectiveLaunchExec(resolved.exec, app.quirkProfile, hasVulkanIcd)
+        val effectiveExec =
+            resolveEffectiveLaunchExec(resolved.exec, app.quirkProfile, hasVulkanIcd, extraArgs)
         val shimPresent = File(env.rootfsDir, GUEST_SHIM_SO.removePrefix("/")).isFile
         val capBinds =
             resolveCapabilityBinds(

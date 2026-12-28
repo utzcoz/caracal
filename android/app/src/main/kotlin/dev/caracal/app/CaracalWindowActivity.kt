@@ -3,15 +3,19 @@ package dev.caracal.app
 import android.app.Activity
 import android.app.ActivityManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.TextUtils
 import android.util.Log
+import android.view.DragEvent
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.PointerIcon
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
@@ -22,13 +26,16 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import dev.caracal.protocol.CaracalHostNative
+import dev.caracal.protocol.CaracalProto
+import java.io.File
 import java.lang.ref.WeakReference
+import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 
 class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
     private var windowToken: Long = 0L
-    private var windowTitle: String = ""
-    private lateinit var surfaceView: CaracalSurfaceView
+    internal var windowTitle: String = ""
+    internal lateinit var surfaceView: CaracalSurfaceView
     private lateinit var inputDispatcher: CaracalInputDispatcher
     private lateinit var phoneChrome: WindowChromeViews
     private lateinit var phoneTopBar: LinearLayout
@@ -52,13 +59,7 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
         )
 
         inputDispatcher = CaracalInputDispatcher(windowToken) { surfaceView.width to surfaceView.height }
-        surfaceView =
-            CaracalSurfaceView(this).apply {
-                isFocusable = true
-                isFocusableInTouchMode = true
-                inputListener = inputDispatcher
-                holder.addCallback(this@CaracalWindowActivity)
-            }
+        surfaceView = buildWindowSurfaceView(this, windowToken, inputDispatcher)
         activeSurfaceView = WeakReference(surfaceView)
         if (windowToken != 0L) {
             trackedSurfaceViews[windowToken] = WeakReference(surfaceView)
@@ -475,4 +476,101 @@ private fun buildWindowRootContainer(
         addView(topBar)
         addView(surfaceView, surfaceLp)
     }
+}
+
+private const val RGBA_BYTES_PER_PIXEL = 4
+
+internal fun applyWindowCursorShape(activity: CaracalWindowActivity, waylandShape: Int) {
+    val ptrType = CursorShapeMapper.toAndroidPointerType(waylandShape)
+    runCatching { activity.surfaceView.pointerIcon = PointerIcon.getSystemIcon(activity, ptrType) }
+}
+
+internal fun applyWindowTaskIcon(
+    activity: CaracalWindowActivity,
+    width: Int,
+    height: Int,
+    rgba: ByteArray?,
+    iconName: String?,
+) {
+    val bmp =
+        decodeWindowIconBitmap(File(activity.filesDir, "rootfs"), width, height, rgba, iconName) ?: return
+    @Suppress("DEPRECATION")
+    activity.setTaskDescription(ActivityManager.TaskDescription(activity.windowTitle, bmp))
+}
+
+private fun buildWindowSurfaceView(
+    activity: CaracalWindowActivity,
+    token: Long,
+    inputDispatcher: CaracalInputDispatcher,
+): CaracalSurfaceView =
+    CaracalSurfaceView(activity).apply {
+        isFocusable = true
+        isFocusableInTouchMode = true
+        inputListener = inputDispatcher
+        dropHandler = { event -> handleSurfaceDrag(activity, token, event) }
+        holder.addCallback(activity)
+    }
+
+private fun handleSurfaceDrag(activity: Activity, windowToken: Long, event: DragEvent): Boolean =
+    when (event.action) {
+        DragEvent.ACTION_DRAG_STARTED,
+        DragEvent.ACTION_DRAG_ENTERED,
+        DragEvent.ACTION_DRAG_LOCATION,
+        DragEvent.ACTION_DRAG_EXITED,
+        DragEvent.ACTION_DRAG_ENDED -> true
+        DragEvent.ACTION_DROP -> dispatchDropEvent(activity, windowToken, event)
+        else -> false
+    }
+
+private fun dispatchDropEvent(activity: Activity, windowToken: Long, event: DragEvent): Boolean {
+    val clip = if (windowToken != 0L) event.clipData else null
+    val dropPayload = clip?.let {
+        DropStagingHelper.extractDropPayload(activity, File(activity.filesDir, "rootfs"), it)
+    }
+    return if (dropPayload == null) {
+        false
+    } else {
+        val dropX = event.x.toInt().coerceAtLeast(0)
+        val dropY = event.y.toInt().coerceAtLeast(0)
+        try {
+            CaracalHostNative.nativeSendDndDrop(
+                windowToken,
+                dropX,
+                dropY,
+                dropPayload.first,
+                dropPayload.second,
+            ) == 0
+        } catch (e: LinkageError) {
+            Log.w("Caracal", "nativeSendDndDrop unavailable: ${e.message}")
+            false
+        }
+    }
+}
+
+private fun decodeWindowIconBitmap(
+    rootfsDir: File,
+    width: Int,
+    height: Int,
+    rgba: ByteArray?,
+    iconName: String?,
+): Bitmap? {
+    val maxDim = CaracalProto.CTRL_MAX_ICON_DIM
+    val dimsValid = width in 1..maxDim && height in 1..maxDim
+    val byteCount = width * height * RGBA_BYTES_PER_PIXEL
+    val fromRgba =
+        if (rgba != null && dimsValid && rgba.size >= byteCount) {
+            runCatching {
+                val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                bmp.copyPixelsFromBuffer(ByteBuffer.wrap(rgba, 0, byteCount))
+                bmp
+            }
+                .getOrNull()
+        } else {
+            null
+        }
+    return fromRgba
+        ?: iconName
+            ?.takeIf { it.isNotBlank() }
+            ?.let { LinuxAppIconResolver.findRasterIcon(rootfsDir, it) }
+            ?.let { file -> runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull() }
 }

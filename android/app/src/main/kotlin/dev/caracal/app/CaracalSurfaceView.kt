@@ -3,6 +3,7 @@ package dev.caracal.app
 import android.content.Context
 import android.text.InputType
 import android.util.Log
+import android.view.DragEvent
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceView
@@ -23,6 +24,7 @@ internal class CaracalSurfaceView(
     }
 
     var inputListener: InputListener? = null
+    internal var dropHandler: ((DragEvent) -> Boolean)? = null
     internal var imeCommitHandler: ((String) -> Unit)? = null
     internal var imePreeditHandler: ((String, Int, Int) -> Unit)? = null
     internal var imeDeleteSurroundingHandler: ((Int, Int) -> Unit)? = null
@@ -30,6 +32,7 @@ internal class CaracalSurfaceView(
 
     init {
         setOnContextClickListener { true }
+        setOnDragListener { _, event -> dropHandler?.invoke(event) ?: false }
     }
 
     override fun onCheckIsTextEditor(): Boolean = true
