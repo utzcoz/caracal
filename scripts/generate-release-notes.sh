@@ -88,7 +88,7 @@ while IFS=$'\x1f' read -r sha subject; do
     app:*|bridge-template:*)
       APP_CHANGES+=("${entry}")
       ;;
-    compositor:*|tracebox:*|gpu:*|host:*|loader:*|proto:*|shim:*|backend-*:*)
+    compositor:*|tracebox:*|gpu:*|host:*|loader:*|proto:*|shim:*|backend-*:*|runtime:*)
       RUNTIME_CHANGES+=("${entry}")
       ;;
     catalog:*|guest-overlay:*|prebuilts:*)
