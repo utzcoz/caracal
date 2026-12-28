@@ -8,6 +8,7 @@ members = [
     "crates/caracal-host",
     "crates/caracal-compositor",
     "crates/caracal-gpu",
+    "crates/caracal-avf-agent",
 ]
 
 [workspace.package]

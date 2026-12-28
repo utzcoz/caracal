@@ -48,6 +48,8 @@ jobs:
         run: cargo test -p caracal-gpu
       - name: Test caracal-compositor
         run: cargo test -p caracal-compositor
+      - name: Test caracal-avf-agent
+        run: cargo test -p caracal-avf-agent
       - name: Build host binaries
         run: ./scripts/build-native.sh --host
       - name: Run protocol fuzz smoke test

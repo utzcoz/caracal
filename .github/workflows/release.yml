@@ -27,7 +27,7 @@ jobs:
       - name: Lint caracal-host with Clippy
         run: cargo clippy -p caracal-host --all-targets -- -D warnings
       - name: Run Rust unit tests
-        run: cargo test -p caracal-proto -p caracal-tracebox -p caracal-shim -p caracal-host -p caracal-gpu -p caracal-compositor
+        run: cargo test -p caracal-proto -p caracal-tracebox -p caracal-shim -p caracal-host -p caracal-gpu -p caracal-compositor -p caracal-avf-agent
       - name: Build host binaries
         run: ./scripts/build-native.sh --host
       - name: Run protocol fuzz smoke test

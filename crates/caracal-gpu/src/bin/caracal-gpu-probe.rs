@@ -4,6 +4,7 @@ use std::env;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::io::RawFd;
 use std::path::Path;
+use std::time::Instant;
 
 use caracal_proto::{
     as_bytes, from_bytes_copy, recv_with_fds, GpuReq, GpuResp, GPU_FLAG_EXPORT_TOKEN,
@@ -339,7 +340,184 @@ fn run_probe(sock: RawFd) -> Result<(), String> {
     Ok(())
 }
 
+struct CliArgs {
+    bench_frames: u32,
+    width: u32,
+    height: u32,
+}
+
+fn parse_args(args: impl IntoIterator<Item = String>) -> Result<CliArgs, String> {
+    let mut bench_frames = 0u32;
+    let mut width = 1280u32;
+    let mut height = 720u32;
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--bench-frames" => {
+                let v = iter
+                    .next()
+                    .ok_or_else(|| String::from("--bench-frames requires <count>"))?;
+                bench_frames = v
+                    .parse()
+                    .map_err(|_| format!("invalid --bench-frames value: {v}"))?;
+            }
+            "--width" => {
+                let v = iter
+                    .next()
+                    .ok_or_else(|| String::from("--width requires <px>"))?;
+                width = v
+                    .parse()
+                    .ok()
+                    .filter(|&x| (1..=4096).contains(&x))
+                    .ok_or_else(|| format!("invalid --width value: {v}"))?;
+            }
+            "--height" => {
+                let v = iter
+                    .next()
+                    .ok_or_else(|| String::from("--height requires <px>"))?;
+                height = v
+                    .parse()
+                    .ok()
+                    .filter(|&x| (1..=4096).contains(&x))
+                    .ok_or_else(|| format!("invalid --height value: {v}"))?;
+            }
+            other => return Err(format!("unknown option: {other}")),
+        }
+    }
+    Ok(CliArgs {
+        bench_frames,
+        width,
+        height,
+    })
+}
+
+fn percentile_ms(sorted_ms: &[f64], pct: usize) -> f64 {
+    if sorted_ms.is_empty() {
+        return 0.0;
+    }
+    let idx = ((sorted_ms.len() - 1) * pct) / 100;
+    sorted_ms[idx]
+}
+
+fn run_bench(sock: RawFd, frames: u32, width: u32, height: u32) -> Result<(), String> {
+    let frame_bytes = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| String::from("benchmark dimensions overflow"))?;
+    let (resp, _, _) = rpc(sock, &make_req(GPU_OP_CONTEXT_INIT), &[])?;
+    if resp.status != GPU_STATUS_OK || resp.value0 == 0 {
+        return Err(format!("bench CONTEXT_INIT failed: status={}", resp.status));
+    }
+    let ctx_id = resp.value0;
+
+    let mut create = make_req(GPU_OP_RESOURCE_CREATE_3D);
+    create.ctx_id = ctx_id;
+    create.arg0 = u64::from(width);
+    create.arg1 = u64::from(height);
+    create.arg2 = frame_bytes as u64;
+    let (resp, _, _) = rpc(sock, &create, &[])?;
+    if resp.status != GPU_STATUS_OK || resp.value0 == 0 {
+        return Err(format!(
+            "bench RESOURCE_CREATE_3D failed: status={}",
+            resp.status
+        ));
+    }
+    let res_id = resp.value0;
+
+    let mut ahb_probe = make_req(GPU_OP_EXPORT_AHB);
+    ahb_probe.ctx_id = ctx_id;
+    ahb_probe.res_id = res_id;
+    ahb_probe.flags = GPU_FLAG_EXPORT_TOKEN;
+    let (ahb_resp, _, _) = rpc(sock, &ahb_probe, &[])?;
+    let ahb_supported = ahb_resp.status == GPU_STATUS_OK && ahb_resp.value0 != 0;
+    if ahb_supported {
+        let mut rel = make_req(GPU_OP_EXPORT_AHB);
+        rel.flags = GPU_FLAG_RELEASE_TOKEN;
+        rel.arg0 = ahb_resp.value0;
+        let _ = rpc(sock, &rel, &[])?;
+    }
+
+    let payload = vec![0x5Au8; frame_bytes];
+    let cmd = b"CARACAL_GPU_BENCH_DRAW";
+    let mut samples_ms = Vec::with_capacity(frames as usize);
+    let total_start = Instant::now();
+    for _ in 0..frames {
+        let t0 = Instant::now();
+        let mut xfer = make_req(GPU_OP_TRANSFER_TO_HOST);
+        xfer.ctx_id = ctx_id;
+        xfer.res_id = res_id;
+        let (r, _, _) = rpc(sock, &xfer, &payload)?;
+        if r.status != GPU_STATUS_OK {
+            return Err(format!(
+                "bench TRANSFER_TO_HOST failed: status={}",
+                r.status
+            ));
+        }
+
+        let mut exec = make_req(GPU_OP_EXECBUFFER);
+        exec.ctx_id = ctx_id;
+        exec.res_id = res_id;
+        let (r, _, _) = rpc(sock, &exec, cmd)?;
+        if r.status != GPU_STATUS_OK || r.value0 == 0 {
+            return Err(format!("bench EXECBUFFER failed: status={}", r.status));
+        }
+        let fence_id = r.value0;
+
+        if ahb_supported {
+            let mut exp = make_req(GPU_OP_EXPORT_AHB);
+            exp.ctx_id = ctx_id;
+            exp.res_id = res_id;
+            exp.flags = GPU_FLAG_EXPORT_TOKEN;
+            let (er, _, _) = rpc(sock, &exp, &[])?;
+            if er.status == GPU_STATUS_OK && er.value0 != 0 {
+                let mut rel = make_req(GPU_OP_EXPORT_AHB);
+                rel.flags = GPU_FLAG_RELEASE_TOKEN;
+                rel.arg0 = er.value0;
+                let _ = rpc(sock, &rel, &[])?;
+            }
+        }
+
+        let mut wait = make_req(GPU_OP_WAIT);
+        wait.ctx_id = ctx_id;
+        wait.fence_id = fence_id;
+        let (r, _, _) = rpc(sock, &wait, &[])?;
+        if r.status != GPU_STATUS_OK {
+            return Err(format!("bench WAIT failed: status={}", r.status));
+        }
+        samples_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+    }
+    let total_s = total_start.elapsed().as_secs_f64().max(1e-6);
+
+    let mut unref = make_req(GPU_OP_RESOURCE_UNREF);
+    unref.ctx_id = ctx_id;
+    unref.res_id = res_id;
+    let _ = rpc(sock, &unref, &[])?;
+
+    samples_ms.sort_by(|a, b| a.total_cmp(b));
+    let fps = f64::from(frames) / total_s;
+    let p50 = percentile_ms(&samples_ms, 50);
+    let p95 = percentile_ms(&samples_ms, 95);
+    let total_mb = (frame_bytes as f64 * f64::from(frames)) / (1024.0 * 1024.0);
+    let mb_per_s = total_mb / total_s;
+    let ahb_label = if ahb_supported {
+        "supported"
+    } else {
+        "fallback"
+    };
+    println!(
+        "CARACAL_GPU_BENCH frames={frames} width={width} height={height} fps={fps:.2} p50_ms={p50:.2} p95_ms={p95:.2} mb_per_s={mb_per_s:.2} ahb={ahb_label}"
+    );
+    Ok(())
+}
+
 fn main() {
+    let args = match parse_args(env::args().skip(1)) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("CARACAL_GPU_PROBE_FAIL: {e}");
+            std::process::exit(2);
+        }
+    };
     let caps_dir =
         env::var("CARACAL_CAPS_DIR").unwrap_or_else(|_| String::from("/run/caracal-host/caps"));
     let sock_path = Path::new(&caps_dir).join("gpu.sock");
@@ -350,7 +528,10 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let res = run_probe(sock);
+    let mut res = run_probe(sock);
+    if res.is_ok() && args.bench_frames > 0 {
+        res = run_bench(sock, args.bench_frames, args.width, args.height);
+    }
     unsafe {
         libc::close(sock);
     }

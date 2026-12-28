@@ -69,7 +69,7 @@ class SubsystemMigratorTest {
                 SubsystemMigrator.CURRENT_SCHEMA_VERSION,
                 SubsystemMigrator.readSchemaVersion(rootfs),
             )
-            assertTrue(SubsystemMigrator.CURRENT_SCHEMA_VERSION >= 16)
+            assertTrue(SubsystemMigrator.CURRENT_SCHEMA_VERSION >= 17)
 
             SubsystemMigrator.ensureStandardUserAndMigrateRoot(rootfs)
             assertEquals(passwdOnce, File(rootfs, "etc/passwd").readText())

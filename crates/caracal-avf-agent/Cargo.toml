@@ -1,0 +1,12 @@
+[package]
+name = "caracal-avf-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "caracal-avf-agent"
+path = "src/main.rs"
+
+[dependencies]
+libc.workspace = true

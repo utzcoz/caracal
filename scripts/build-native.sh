@@ -124,7 +124,8 @@ build_host_via_docker() {
         "test_wl_client:test_wl_client" \
         "test_compositor_host:test_compositor_host" \
         "test_gpu_host:test_gpu_host" \
-        "caracal-gpu-probe:caracal-gpu-probe"; do
+        "caracal-gpu-probe:caracal-gpu-probe" \
+        "caracal-avf-agent:caracal-avf-agent"; do
         src="${pair%%:*}"
         dst="${pair##*:}"
         cp "/tmp/caracal-host-target/release/${src}" "${out}/${dst}"
@@ -163,6 +164,7 @@ build_host() {
   cp "${ROOT}/target/release/test_compositor_host" "${out}/test_compositor_host"
   cp "${ROOT}/target/release/test_gpu_host" "${out}/test_gpu_host"
   cp "${ROOT}/target/release/caracal-gpu-probe" "${out}/caracal-gpu-probe"
+  cp "${ROOT}/target/release/caracal-avf-agent" "${out}/caracal-avf-agent"
 
   check_no_dt_needed "${out}/libcaracal_loader.so"
 
@@ -172,7 +174,7 @@ build_host() {
   mkdir -p "${stage}/usr/local/lib" "${stage}/usr/local/bin"
   cp "${out}/libcaracal_shim.so" "${stage}/usr/local/lib/libcaracal_shim.so"
   chmod 755 "${stage}/usr/local/lib/libcaracal_shim.so"
-  for b in test_shim test_compat test_v4l2_bridge caracal-compositor caracal-audio-fwd caracal-xdg-portal test_wl_client caracal-gpu-probe; do
+  for b in test_shim test_compat test_v4l2_bridge caracal-compositor caracal-audio-fwd caracal-xdg-portal test_wl_client caracal-gpu-probe caracal-avf-agent; do
     cp "${out}/${b}" "${stage}/usr/local/bin/${b}"
     chmod 755 "${stage}/usr/local/bin/${b}"
   done
@@ -228,7 +230,7 @@ build_guest_arm64() {
   (
     cd "${ROOT}"
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
-      cargo build --release --target "${triple}" -p caracal-shim -p caracal-compositor -p caracal-gpu
+      cargo build --release --target "${triple}" -p caracal-shim -p caracal-compositor -p caracal-gpu -p caracal-avf-agent
   )
 
   local bins=(
@@ -240,6 +242,7 @@ build_guest_arm64() {
     caracal-xdg-portal
     test_wl_client
     caracal-gpu-probe
+    caracal-avf-agent
   )
 
   for b in caracal-compositor test_wl_client caracal-audio-fwd caracal-xdg-portal; do
