@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use broker::{
     broker_get_present_mode, broker_get_window_content_size, broker_get_window_count,
     broker_get_window_stats, broker_is_ctrl_connected, broker_is_upscale_enabled,
-    broker_send_activate, broker_send_clipboard, broker_send_display_metrics,
+    broker_send_activate, broker_send_clipboard, broker_send_display_metrics, broker_send_dnd_drop,
     broker_send_ime_commit, broker_send_ime_delete_surrounding, broker_send_ime_preedit,
     broker_send_input, broker_send_resize, broker_set_frame_upscaler, broker_set_upscale_enabled,
     broker_set_window_output_size, broker_set_window_surface, broker_start, broker_stop,
@@ -637,6 +637,8 @@ struct CallbackState {
     on_created_mid: JMethodId,
     on_destroyed_mid: JMethodId,
     on_clipboard_mid: JMethodId,
+    on_cursor_shape_mid: JMethodId,
+    on_window_icon_mid: JMethodId,
 }
 
 unsafe impl Send for CallbackState {}
@@ -649,6 +651,8 @@ impl CallbackState {
             on_created_mid: ptr::null_mut(),
             on_destroyed_mid: ptr::null_mut(),
             on_clipboard_mid: ptr::null_mut(),
+            on_cursor_shape_mid: ptr::null_mut(),
+            on_window_icon_mid: ptr::null_mut(),
         }
     }
 }
@@ -850,6 +854,94 @@ unsafe extern "C" fn on_clipboard_changed_trampoline(
     }
 }
 
+unsafe extern "C" fn on_cursor_shape_changed_trampoline(
+    token: u64,
+    shape: u32,
+    _user_data: *mut libc::c_void,
+) {
+    let (vm, cb, mid) = {
+        let st = lock_unpoison(&CB_STATE);
+        (st.vm, st.cb_obj, st.on_cursor_shape_mid)
+    };
+    if vm.is_null() || cb.is_null() || mid.is_null() {
+        return;
+    }
+    let Some(guard) = AttachedEnv::acquire(vm) else {
+        return;
+    };
+    let env = guard.env;
+    let args = [JValue { j: token as JLong }, JValue { i: shape as JInt }];
+    jni_call_void_method_a(env, cb, mid, args.as_ptr());
+    if jni_exception_check(env) {
+        jni_exception_clear(env);
+        log_warn("CaracalJNI: onCursorShapeChanged threw an exception");
+    }
+}
+
+unsafe extern "C" fn on_window_icon_changed_trampoline(
+    token: u64,
+    width: u32,
+    height: u32,
+    rgba_ptr: *const u8,
+    rgba_len: usize,
+    name_ptr: *const u8,
+    name_len: usize,
+    _user_data: *mut libc::c_void,
+) {
+    let (vm, cb, mid) = {
+        let st = lock_unpoison(&CB_STATE);
+        (st.vm, st.cb_obj, st.on_window_icon_mid)
+    };
+    if vm.is_null() || cb.is_null() || mid.is_null() {
+        return;
+    }
+    let Some(guard) = AttachedEnv::acquire(vm) else {
+        return;
+    };
+    let env = guard.env;
+    let jrgba = if rgba_len > 0 && !rgba_ptr.is_null() {
+        if let Ok(len_j) = JSize::try_from(rgba_len) {
+            let arr = jni_new_byte_array(env, len_j);
+            if !arr.is_null() {
+                jni_set_byte_array_region(env, arr, 0, len_j, rgba_ptr.cast::<i8>());
+            }
+            arr
+        } else {
+            ptr::null_mut()
+        }
+    } else {
+        ptr::null_mut()
+    };
+    let jname = if name_len > 0 && !name_ptr.is_null() {
+        let slice = core::slice::from_raw_parts(name_ptr, name_len);
+        if let Some(cstr) = sanitize_mime_cstring(slice) {
+            jni_new_string_utf(env, cstr.as_ptr())
+        } else {
+            ptr::null_mut()
+        }
+    } else {
+        ptr::null_mut()
+    };
+    let args = [
+        JValue { j: token as JLong },
+        JValue { i: width as JInt },
+        JValue { i: height as JInt },
+        JValue { l: jrgba },
+        JValue { l: jname },
+    ];
+    jni_call_void_method_a(env, cb, mid, args.as_ptr());
+    if !jrgba.is_null() {
+        jni_delete_local_ref(env, jrgba);
+    }
+    if !jname.is_null() {
+        jni_delete_local_ref(env, jname);
+    }
+    if jni_exception_check(env) {
+        jni_exception_clear(env);
+        log_warn("CaracalJNI: onWindowIconChanged threw an exception");
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeStartBroker(
     env: *mut JNIEnv,
@@ -877,6 +969,8 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeStart
     let mut new_destroyed_mid: JMethodId = ptr::null_mut();
     let mut new_clipboard_mid: JMethodId = ptr::null_mut();
 
+    let mut new_cursor_shape_mid: JMethodId = ptr::null_mut();
+    let mut new_window_icon_mid: JMethodId = ptr::null_mut();
     if !callback.is_null() {
         let cb_cls = jni_get_object_class(env, callback);
         if cb_cls.is_null() {
@@ -910,6 +1004,24 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeStart
             jni_exception_clear(env);
             log_warn("CaracalJNI: WindowCallback.onClipboardChanged not found; disabling clipboard callbacks");
         }
+        new_cursor_shape_mid = jni_get_method_id(
+            env,
+            cb_cls,
+            c"onCursorShapeChanged".as_ptr(),
+            c"(JI)V".as_ptr(),
+        );
+        if new_cursor_shape_mid.is_null() {
+            jni_exception_clear(env);
+        }
+        new_window_icon_mid = jni_get_method_id(
+            env,
+            cb_cls,
+            c"onWindowIconChanged".as_ptr(),
+            c"(JII[BLjava/lang/String;)V".as_ptr(),
+        );
+        if new_window_icon_mid.is_null() {
+            jni_exception_clear(env);
+        }
         jni_delete_local_ref(env, cb_cls);
 
         new_cb = jni_new_global_ref(env, callback);
@@ -918,19 +1030,30 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeStart
         }
     }
 
-    let (prev_cb, prev_created_mid, prev_destroyed_mid, prev_clipboard_mid) = {
+    let (
+        prev_cb,
+        prev_created_mid,
+        prev_destroyed_mid,
+        prev_clipboard_mid,
+        prev_cursor_shape_mid,
+        prev_window_icon_mid,
+    ) = {
         let mut st = lock_unpoison(&CB_STATE);
         let prev = (
             st.cb_obj,
             st.on_created_mid,
             st.on_destroyed_mid,
             st.on_clipboard_mid,
+            st.on_cursor_shape_mid,
+            st.on_window_icon_mid,
         );
         st.vm = vm;
         st.cb_obj = new_cb;
         st.on_created_mid = new_created_mid;
         st.on_destroyed_mid = new_destroyed_mid;
         st.on_clipboard_mid = new_clipboard_mid;
+        st.on_cursor_shape_mid = new_cursor_shape_mid;
+        st.on_window_icon_mid = new_window_icon_mid;
         prev
     };
 
@@ -938,6 +1061,8 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeStart
         on_window_created: Some(on_window_created_trampoline),
         on_window_destroyed: Some(on_window_destroyed_trampoline),
         on_clipboard_changed: Some(on_clipboard_changed_trampoline),
+        on_cursor_shape_changed: Some(on_cursor_shape_changed_trampoline),
+        on_window_icon_changed: Some(on_window_icon_changed_trampoline),
         user_data: ptr::null_mut(),
     };
 
@@ -949,6 +1074,8 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeStart
             st.on_created_mid = prev_created_mid;
             st.on_destroyed_mid = prev_destroyed_mid;
             st.on_clipboard_mid = prev_clipboard_mid;
+            st.on_cursor_shape_mid = prev_cursor_shape_mid;
+            st.on_window_icon_mid = prev_window_icon_mid;
         }
         if !new_cb.is_null() {
             jni_delete_global_ref(env, new_cb);
@@ -1221,6 +1348,44 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeSendI
         return -libc::EINVAL;
     }
     broker_send_ime_delete_surrounding(before_bytes as u32, after_bytes as u32)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeSendDndDrop(
+    env: *mut JNIEnv,
+    _clazz: JClass,
+    token: JLong,
+    x: JInt,
+    y: JInt,
+    mime_str: JString,
+    data_arr: JByteArray,
+) -> JInt {
+    if token == 0 || mime_str.is_null() {
+        return -libc::EINVAL;
+    }
+    let Some(mime_cstr) = read_jstring_cstring(env, mime_str) else {
+        return -libc::ENOMEM;
+    };
+    let mime_bytes = mime_cstr.as_bytes();
+    if mime_bytes.len() > CTRL_MAX_MIME_BYTES {
+        return -libc::EMSGSIZE;
+    }
+    let mut data = Vec::new();
+    if !data_arr.is_null() {
+        let len = jni_get_array_length(env, data_arr);
+        if len < 0 || len as u32 > CTRL_MAX_CLIP_BYTES {
+            return -libc::EMSGSIZE;
+        }
+        data.resize(len as usize, 0u8);
+        if len > 0 {
+            jni_get_byte_array_region(env, data_arr, 0, len, data.as_mut_ptr().cast::<i8>());
+            if jni_exception_check(env) {
+                jni_exception_clear(env);
+                return -libc::EIO;
+            }
+        }
+    }
+    broker_send_dnd_drop(token as u64, x, y, mime_bytes, &data)
 }
 
 #[no_mangle]

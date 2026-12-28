@@ -31,10 +31,17 @@ class CaracalProtoTest {
         assertEquals(16, CaracalProto.CTRL_CLIPBOARD_HDR_BYTES)
         assertEquals(16, CaracalProto.CTRL_IME_COMMIT_HDR_BYTES)
         assertEquals(16, CaracalProto.CTRL_IME_DELETE_SURROUNDING_BYTES)
+        assertEquals(16, CaracalProto.CTRL_CURSOR_SHAPE_BYTES)
+        assertEquals(16, CaracalProto.CTRL_WINDOW_ICON_HDR_BYTES)
+        assertEquals(24, CaracalProto.CTRL_DND_DROP_HDR_BYTES)
+        assertEquals(2 * 1024 * 1024, CaracalProto.CTRL_MAX_CLIP_BYTES)
+        assertEquals(128, CaracalProto.CTRL_MAX_ICON_DIM)
         assertEquals(1, CaracalProto.IME_PREEDIT_HAS_CURSOR)
         assertEquals(16, CaracalProto.PRESENT_HELLO_BYTES)
         assertEquals(36, CaracalProto.INPUT_MSG_BYTES)
         assertEquals(13, CaracalProto.INPUT_PTR_LEAVE)
+        assertEquals(14, CaracalProto.INPUT_TABLET_PROXIMITY_IN)
+        assertEquals(19, CaracalProto.INPUT_TABLET_BUTTON)
         assertEquals(1, CaracalProto.INPUT_KEY_HAS_MODS)
         assertEquals(1, CaracalProto.INPUT_KEY_MOD_SHIFT)
         assertEquals(2, CaracalProto.INPUT_KEY_MOD_LOCK)
@@ -81,8 +88,11 @@ class CaracalProtoTest {
                 CaracalProto.CTRL_IME_COMMIT,
                 CaracalProto.CTRL_IME_PREEDIT,
                 CaracalProto.CTRL_IME_DELETE_SURROUNDING,
+                CaracalProto.CTRL_CURSOR_SHAPE,
+                CaracalProto.CTRL_WINDOW_ICON,
+                CaracalProto.CTRL_DND_DROP,
             )
-        assertEquals((1..11).toList(), ctrlOps)
+        assertEquals((1..14).toList(), ctrlOps)
 
         val usbOps =
             listOf(

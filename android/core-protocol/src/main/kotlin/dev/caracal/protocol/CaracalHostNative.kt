@@ -27,6 +27,20 @@ object CaracalHostNative {
         fun onClipboardChanged(mime: String, data: ByteArray) {
             // Optional callback for older implementations.
         }
+
+        fun onCursorShapeChanged(token: Long, shape: Int) {
+            // Optional callback for hardware mouse cursor shapes.
+        }
+
+        fun onWindowIconChanged(
+            token: Long,
+            width: Int,
+            height: Int,
+            rgba: ByteArray?,
+            iconName: String?,
+        ) {
+            // Optional callback for xdg_toplevel_icon_v1 updates.
+        }
     }
 
     init {
@@ -79,6 +93,9 @@ object CaracalHostNative {
     @JvmStatic external fun nativeSendImePreedit(text: String, cursorBegin: Int, cursorEnd: Int): Int
 
     @JvmStatic external fun nativeSendImeDeleteSurrounding(beforeBytes: Int, afterBytes: Int): Int
+
+    @JvmStatic
+    external fun nativeSendDndDrop(token: Long, x: Int, y: Int, mime: String, data: ByteArray): Int
 
     @JvmStatic external fun nativeGetPresentMode(token: Long): Int
 

@@ -19,8 +19,10 @@ pub const MAGIC_PORTAL: u32 = 0x5450_5243; // "CRPT"
 
 // Envelope header limits.
 pub const CTRL_MAX_EXEC_BYTES: u32 = 16 * 1024;
-pub const CTRL_MAX_CLIP_BYTES: u32 = 64 * 1024;
+pub const CTRL_MAX_CLIP_BYTES: u32 = 2 * 1024 * 1024;
 pub const CTRL_MAX_CURSOR_DIM: u32 = 256;
+pub const CTRL_MAX_ICON_DIM: u32 = 128;
+pub const CTRL_MAX_ICON_BYTES: u32 = 16 + (CTRL_MAX_ICON_DIM * CTRL_MAX_ICON_DIM * 4);
 pub const GPU_MAX_PAYLOAD: u32 = 16 * 1024 * 1024;
 pub const USB_BLK_MAX_IO_BYTES: u32 = 1024 * 1024;
 
@@ -50,6 +52,14 @@ pub const INPUT_PINCH_BEGIN: u16 = 10;
 pub const INPUT_PINCH_UPDATE: u16 = 11;
 pub const INPUT_PINCH_END: u16 = 12;
 pub const INPUT_PTR_LEAVE: u16 = 13;
+pub const INPUT_TABLET_PROXIMITY_IN: u16 = 14;
+pub const INPUT_TABLET_PROXIMITY_OUT: u16 = 15;
+pub const INPUT_TABLET_DOWN: u16 = 16;
+pub const INPUT_TABLET_UP: u16 = 17;
+pub const INPUT_TABLET_MOTION: u16 = 18;
+pub const INPUT_TABLET_BUTTON: u16 = 19;
+pub const TABLET_TOOL_PEN: u32 = 1;
+pub const TABLET_TOOL_ERASER: u32 = 2;
 
 // Control plane message types.
 pub const CTRL_WINDOW_CREATE: u16 = 1;
@@ -63,6 +73,9 @@ pub const CTRL_CLIPBOARD_SET: u16 = 8;
 pub const CTRL_IME_COMMIT: u16 = 9;
 pub const CTRL_IME_PREEDIT: u16 = 10;
 pub const CTRL_IME_DELETE_SURROUNDING: u16 = 11;
+pub const CTRL_CURSOR_SHAPE: u16 = 12;
+pub const CTRL_WINDOW_ICON: u16 = 13;
+pub const CTRL_DND_DROP: u16 = 14;
 pub const IME_PREEDIT_HAS_CURSOR: u32 = 1;
 
 // Present plane constants.
@@ -263,6 +276,34 @@ pub struct CtrlImeDeleteSurrounding {
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct CtrlCursorShape {
+    pub window_token: u64,
+    pub shape: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct CtrlWindowIconHdr {
+    pub window_token: u64,
+    pub width: u16,
+    pub height: u16,
+    pub name_len: u16,
+    pub flags: u16,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct CtrlDndDropHdr {
+    pub window_token: u64,
+    pub x: i32,
+    pub y: i32,
+    pub mime_len: u32,
+    pub data_len: u32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct InputMsg {
     pub magic: u32,
     pub version: u16,
@@ -455,6 +496,9 @@ const _: () = assert!(size_of::<CtrlDisplayMetrics>() == 24);
 const _: () = assert!(size_of::<CtrlClipboardHdr>() == 16);
 const _: () = assert!(size_of::<CtrlImeCommitHdr>() == 16);
 const _: () = assert!(size_of::<CtrlImeDeleteSurrounding>() == 16);
+const _: () = assert!(size_of::<CtrlCursorShape>() == 16);
+const _: () = assert!(size_of::<CtrlWindowIconHdr>() == 16);
+const _: () = assert!(size_of::<CtrlDndDropHdr>() == 24);
 const _: () = assert!(size_of::<InputMsg>() == 36);
 const _: () = assert!(size_of::<PresentHello>() == 16);
 const _: () = assert!(size_of::<PresentMeta>() == 28);
@@ -1046,6 +1090,34 @@ mod tests {
             from_bytes_copy::<CtrlImeDeleteSurrounding>(as_bytes(&del)),
             Some(del)
         );
+        let cur = CtrlCursorShape {
+            window_token: 42,
+            shape: 9,
+            reserved: 0,
+        };
+        assert_eq!(
+            from_bytes_copy::<CtrlCursorShape>(as_bytes(&cur)),
+            Some(cur)
+        );
+        let ico = CtrlWindowIconHdr {
+            window_token: 7,
+            width: 32,
+            height: 32,
+            name_len: 0,
+            flags: 0,
+        };
+        assert_eq!(
+            from_bytes_copy::<CtrlWindowIconHdr>(as_bytes(&ico)),
+            Some(ico)
+        );
+        let dnd = CtrlDndDropHdr {
+            window_token: 99,
+            x: 120,
+            y: 240,
+            mime_len: 13,
+            data_len: 28,
+        };
+        assert_eq!(from_bytes_copy::<CtrlDndDropHdr>(as_bytes(&dnd)), Some(dnd));
     }
 
     #[test]

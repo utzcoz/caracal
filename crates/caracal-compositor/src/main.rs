@@ -3,6 +3,7 @@ mod ime;
 mod keymap;
 mod protocols;
 mod quirks;
+mod tablet;
 mod xwayland;
 
 use caracal_proto::{
@@ -11,17 +12,19 @@ use caracal_proto::{
     CtrlDisplayMetrics, CtrlWindowCreate, CtrlWindowId, CtrlWindowResize, InputMsg, MsgHdr,
     PresentDamage, PresentFrame, PresentGpuRef, PresentHello, PresentMeta, PresentRelease,
     PresentTrailer, CARACAL_DMABUF_MOD_MASK, CARACAL_DMABUF_MOD_VENDOR, CARACAL_DMABUF_TOKEN_MASK,
-    CTRL_CLIPBOARD_SET, CTRL_DISPLAY_METRICS, CTRL_IME_COMMIT, CTRL_IME_DELETE_SURROUNDING,
-    CTRL_IME_PREEDIT, CTRL_MAX_CLIP_BYTES, CTRL_WINDOW_ACTIVATE, CTRL_WINDOW_CREATE,
-    CTRL_WINDOW_DESTROY, CTRL_WINDOW_RESIZE, CTRL_WINDOW_TITLE, INPUT_AXIS_DEFER_FRAME,
-    INPUT_AXIS_FIXED256, INPUT_BTN_TAP, INPUT_KEY, INPUT_KEY_HAS_MODS, INPUT_PTR_AXIS,
-    INPUT_PTR_BUTTON, INPUT_PTR_LEAVE, INPUT_PTR_MOTION, INPUT_READY, INPUT_TOUCH_CANCEL,
-    INPUT_TOUCH_DOWN, INPUT_TOUCH_FRAME, INPUT_TOUCH_MOTION, INPUT_TOUCH_UP, MAGIC_CTRL, MAGIC_GPU,
-    MAGIC_INPUT, MAGIC_META, MAGIC_TRLR, PRESENT_ACK, PRESENT_FMT_AHB_ZERO_COPY,
-    PRESENT_FMT_BGRA_PASSTHROUGH, PRESENT_FMT_SLOT_DAMAGE, PRESENT_FMT_SWAPCHAIN,
-    PRESENT_FRAME_BGRA, PRESENT_FRAME_GPU_RES, PRESENT_FRAME_HAS_DAMAGE, PRESENT_FRAME_MAGIC,
-    PRESENT_FRAME_OPAQUE, PRESENT_HELLO_SWAPCHAIN, PRESENT_RELEASE_MAGIC, PRESENT_REL_HAS_FENCE,
-    PRESENT_REL_UNUSABLE, PRESENT_SWAPCHAIN_SLOTS, PROTO_VERSION,
+    CTRL_CLIPBOARD_SET, CTRL_DISPLAY_METRICS, CTRL_DND_DROP, CTRL_IME_COMMIT,
+    CTRL_IME_DELETE_SURROUNDING, CTRL_IME_PREEDIT, CTRL_MAX_CLIP_BYTES, CTRL_WINDOW_ACTIVATE,
+    CTRL_WINDOW_CREATE, CTRL_WINDOW_DESTROY, CTRL_WINDOW_RESIZE, CTRL_WINDOW_TITLE,
+    INPUT_AXIS_DEFER_FRAME, INPUT_AXIS_FIXED256, INPUT_BTN_TAP, INPUT_KEY, INPUT_KEY_HAS_MODS,
+    INPUT_PTR_AXIS, INPUT_PTR_BUTTON, INPUT_PTR_LEAVE, INPUT_PTR_MOTION, INPUT_READY,
+    INPUT_TABLET_BUTTON, INPUT_TABLET_DOWN, INPUT_TABLET_MOTION, INPUT_TABLET_PROXIMITY_IN,
+    INPUT_TABLET_PROXIMITY_OUT, INPUT_TABLET_UP, INPUT_TOUCH_CANCEL, INPUT_TOUCH_DOWN,
+    INPUT_TOUCH_FRAME, INPUT_TOUCH_MOTION, INPUT_TOUCH_UP, MAGIC_CTRL, MAGIC_GPU, MAGIC_INPUT,
+    MAGIC_META, MAGIC_TRLR, PRESENT_ACK, PRESENT_FMT_AHB_ZERO_COPY, PRESENT_FMT_BGRA_PASSTHROUGH,
+    PRESENT_FMT_SLOT_DAMAGE, PRESENT_FMT_SWAPCHAIN, PRESENT_FRAME_BGRA, PRESENT_FRAME_GPU_RES,
+    PRESENT_FRAME_HAS_DAMAGE, PRESENT_FRAME_MAGIC, PRESENT_FRAME_OPAQUE, PRESENT_HELLO_SWAPCHAIN,
+    PRESENT_RELEASE_MAGIC, PRESENT_REL_HAS_FENCE, PRESENT_REL_UNUSABLE, PRESENT_SWAPCHAIN_SLOTS,
+    PROTO_VERSION,
 };
 use clipboard::ClipboardState;
 use ime::ImeState;
@@ -37,6 +40,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tablet::{create_tablet_global, handle_tablet_input, TabletState};
 use xwayland::{XwaylandManager, XwmEvent};
 
 use protocols::{
@@ -63,7 +67,7 @@ use wayland_server::{
 };
 
 const TAP_RELEASE_MS: u64 = 80;
-const RX_BUF_CAP: usize = 128 * 1024;
+const RX_BUF_CAP: usize = (CTRL_MAX_CLIP_BYTES as usize) + 64 * 1024;
 const TITLE_MAX: usize = 128;
 
 static SIG_PIPE_WR: AtomicI32 = AtomicI32::new(-1);
@@ -1564,6 +1568,7 @@ pub struct CompState {
     relative_pointers: Vec<BoundRelativePointer>,
     active_popup_grabs: Vec<u64>,
     ime: ImeState,
+    tablet: TabletState,
     xwayland: XwaylandManager,
 
     focused_win: Option<u64>,
@@ -2997,6 +3002,32 @@ impl CompState {
                     self.ime.forward_delete_surrounding(before, after);
                 }
             }
+            CTRL_DND_DROP => {
+                if let Some((token, x, y, mime, data)) =
+                    ClipboardState::parse_ctrl_dnd_drop(payload)
+                {
+                    if let Some(win_id) = self.find_win_id_by_token(token).or(self.focused_win) {
+                        if let Some((cid, surf)) = self
+                            .windows
+                            .get(&win_id)
+                            .map(|w| (w.client_id.clone(), w.surface.clone()))
+                        {
+                            let serial = self.next_serial();
+                            if let Some(dev) = self
+                                .clipboard
+                                .devices
+                                .iter()
+                                .find(|d| d.client_id == cid)
+                                .map(|d| d.resource.clone())
+                            {
+                                ClipboardState::send_drop_to_device(
+                                    &self.dh, &dev, &surf, serial, x, y, mime, data,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -3315,6 +3346,14 @@ impl CompState {
                         t.resource.frame();
                     }
                 }
+            }
+            INPUT_TABLET_PROXIMITY_IN
+            | INPUT_TABLET_PROXIMITY_OUT
+            | INPUT_TABLET_DOWN
+            | INPUT_TABLET_UP
+            | INPUT_TABLET_MOTION
+            | INPUT_TABLET_BUTTON => {
+                handle_tablet_input(self, &cid, &surf, msg);
             }
             _ => {}
         }
@@ -5239,6 +5278,7 @@ fn main() {
     dh.create_global::<CompState, wl_data_device_manager::WlDataDeviceManager, ()>(3, ());
     dh.create_global::<CompState, zwp_text_input_manager_v3::ZwpTextInputManagerV3, ()>(1, ());
     create_extension_globals(&mut dh);
+    create_tablet_global(&mut dh);
 
     let listener = match ListeningSocket::bind(&wayland_display) {
         Ok(l) => l,
@@ -5305,6 +5345,7 @@ fn main() {
         relative_pointers: Vec::new(),
         active_popup_grabs: Vec::new(),
         ime: ImeState::new(),
+        tablet: TabletState::new(),
         xwayland,
         focused_win: None,
         input_ready_sent_for_focus: false,

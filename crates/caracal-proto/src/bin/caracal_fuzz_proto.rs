@@ -59,7 +59,7 @@ fn fuzz_one(data: &[u8]) {
     if data.is_empty() {
         return;
     }
-    let mode = data[0] % 19;
+    let mode = data[0] % 22;
     let body = &data[1..];
     match mode {
         0 => {
@@ -92,7 +92,7 @@ fn fuzz_one(data: &[u8]) {
             if let Some(inp) = from_bytes_copy::<InputMsg>(body) {
                 let ok = inp.magic == MAGIC_INPUT
                     && inp.version == PROTO_VERSION
-                    && (INPUT_KEY..=INPUT_PTR_LEAVE).contains(&inp.input_type);
+                    && (INPUT_KEY..=INPUT_TABLET_BUTTON).contains(&inp.input_type);
                 black_box(ok);
             }
         }
@@ -174,6 +174,30 @@ fn fuzz_one(data: &[u8]) {
                 black_box(ok);
             }
         }
+        19 => {
+            if let Some(cur) = from_bytes_copy::<CtrlCursorShape>(body) {
+                let ok = cur.window_token != 0 && cur.shape <= 64;
+                black_box(ok);
+            }
+        }
+        20 => {
+            if let Some(ico) = from_bytes_copy::<CtrlWindowIconHdr>(body) {
+                let ok = ico.window_token != 0
+                    && ((ico.width as u32 <= CTRL_MAX_ICON_DIM
+                        && ico.height as u32 <= CTRL_MAX_ICON_DIM
+                        && ico.name_len == 0)
+                        || (ico.width == 0 && ico.height == 0 && ico.name_len <= 256));
+                black_box(ok);
+            }
+        }
+        21 => {
+            if let Some(dnd) = from_bytes_copy::<CtrlDndDropHdr>(body) {
+                let ok = dnd.window_token != 0
+                    && dnd.mime_len <= 256
+                    && dnd.data_len <= CTRL_MAX_CLIP_BYTES;
+                black_box(ok);
+            }
+        }
         13 => {
             if let Some(bm) = from_bytes_copy::<BindMountReq>(body) {
                 let ok = bm.magic == MAGIC_BIND
@@ -230,7 +254,7 @@ fn main() {
     let mut rng: u64 = 0x0C4A_ACA1_2026_1225;
     let mut buf = [0u8; 160];
 
-    for m in 0u8..18 {
+    for m in 0u8..22 {
         buf[0] = m;
         fuzz_one(&buf[..1]);
         fuzz_one(&buf);
@@ -288,8 +312,8 @@ fn main() {
             let mg = magics[((executed >> 3) as usize) % magics.len()].to_le_bytes();
             buf[1..5].copy_from_slice(&mg);
         }
-        // Explicitly sweep all 18 modes across the 7 wire planes.
-        buf[0] = (executed % 18) as u8;
+        // Explicitly sweep all 22 modes across the wire planes.
+        buf[0] = (executed % 22) as u8;
         fuzz_one(&buf[..len]);
         executed += 1;
     }

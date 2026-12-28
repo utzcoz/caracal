@@ -10,18 +10,20 @@ use std::time::Duration;
 
 use caracal_proto::{
     as_bytes, check_peercred, from_bytes_copy, recv_with_fds, send_with_fds, trailer_offset,
-    trailer_read_lock, trailer_read_unlock, validate_hdr, CtrlClipboardHdr, CtrlDisplayMetrics,
-    CtrlImeCommitHdr, CtrlImeDeleteSurrounding, CtrlWindowCreate, CtrlWindowId, CtrlWindowResize,
-    InputMsg, MsgHdr, PresentDamage, PresentFrame, PresentGpuRef, PresentHello, PresentMeta,
-    PresentRelease, PresentTrailer, CTRL_CLIPBOARD_SET, CTRL_DISPLAY_METRICS, CTRL_IME_COMMIT,
-    CTRL_IME_DELETE_SURROUNDING, CTRL_IME_PREEDIT, CTRL_MAX_CLIP_BYTES, CTRL_WINDOW_ACTIVATE,
-    CTRL_WINDOW_CREATE, CTRL_WINDOW_DESTROY, CTRL_WINDOW_RESIZE, CTRL_WINDOW_TITLE,
-    IME_PREEDIT_HAS_CURSOR, MAGIC_CTRL, MAGIC_GPU, MAGIC_INPUT, MAGIC_META, MAGIC_TRLR,
-    PRESENT_ACK, PRESENT_FMT_AHB_ZERO_COPY, PRESENT_FMT_BGRA_PASSTHROUGH, PRESENT_FMT_RGBA8888,
-    PRESENT_FMT_SLOT_DAMAGE, PRESENT_FMT_SWAPCHAIN, PRESENT_FRAME_BGRA, PRESENT_FRAME_GPU_RES,
-    PRESENT_FRAME_HAS_DAMAGE, PRESENT_FRAME_HAS_FENCE, PRESENT_FRAME_MAGIC, PRESENT_FRAME_OPAQUE,
-    PRESENT_HELLO_SWAPCHAIN, PRESENT_RELEASE_MAGIC, PRESENT_REL_HAS_FENCE, PRESENT_REL_UNUSABLE,
-    PRESENT_SWAPCHAIN_SLOTS, PRESENT_TRAILER_BYTES, PROTO_VERSION,
+    trailer_read_lock, trailer_read_unlock, validate_hdr, CtrlClipboardHdr, CtrlCursorShape,
+    CtrlDisplayMetrics, CtrlDndDropHdr, CtrlImeCommitHdr, CtrlImeDeleteSurrounding,
+    CtrlWindowCreate, CtrlWindowIconHdr, CtrlWindowId, CtrlWindowResize, InputMsg, MsgHdr,
+    PresentDamage, PresentFrame, PresentGpuRef, PresentHello, PresentMeta, PresentRelease,
+    PresentTrailer, CTRL_CLIPBOARD_SET, CTRL_CURSOR_SHAPE, CTRL_DISPLAY_METRICS, CTRL_DND_DROP,
+    CTRL_IME_COMMIT, CTRL_IME_DELETE_SURROUNDING, CTRL_IME_PREEDIT, CTRL_MAX_CLIP_BYTES,
+    CTRL_MAX_ICON_DIM, CTRL_WINDOW_ACTIVATE, CTRL_WINDOW_CREATE, CTRL_WINDOW_DESTROY,
+    CTRL_WINDOW_ICON, CTRL_WINDOW_RESIZE, CTRL_WINDOW_TITLE, IME_PREEDIT_HAS_CURSOR, MAGIC_CTRL,
+    MAGIC_GPU, MAGIC_INPUT, MAGIC_META, MAGIC_TRLR, PRESENT_ACK, PRESENT_FMT_AHB_ZERO_COPY,
+    PRESENT_FMT_BGRA_PASSTHROUGH, PRESENT_FMT_RGBA8888, PRESENT_FMT_SLOT_DAMAGE,
+    PRESENT_FMT_SWAPCHAIN, PRESENT_FRAME_BGRA, PRESENT_FRAME_GPU_RES, PRESENT_FRAME_HAS_DAMAGE,
+    PRESENT_FRAME_HAS_FENCE, PRESENT_FRAME_MAGIC, PRESENT_FRAME_OPAQUE, PRESENT_HELLO_SWAPCHAIN,
+    PRESENT_RELEASE_MAGIC, PRESENT_REL_HAS_FENCE, PRESENT_REL_UNUSABLE, PRESENT_SWAPCHAIN_SLOTS,
+    PRESENT_TRAILER_BYTES, PROTO_VERSION,
 };
 
 use crate::gl_presenter::{
@@ -145,6 +147,11 @@ pub unsafe fn ANativeWindow_unlockAndPost(_window: *mut ANativeWindow) -> i32 {
 pub type OnClipboardChangedFn =
     unsafe extern "C" fn(*const u8, usize, *const u8, usize, *mut libc::c_void);
 
+pub type OnCursorShapeChangedFn = unsafe extern "C" fn(u64, u32, *mut libc::c_void);
+
+pub type OnWindowIconChangedFn =
+    unsafe extern "C" fn(u64, u32, u32, *const u8, usize, *const u8, usize, *mut libc::c_void);
+
 pub type FrameUpscaleFn =
     unsafe extern "C" fn(*const u8, u32, u32, usize, *mut u8, u32, u32, usize) -> bool;
 
@@ -154,6 +161,8 @@ pub struct BrokerCallbacks {
         Option<unsafe extern "C" fn(u64, u32, u32, *const u8, *mut libc::c_void)>,
     pub on_window_destroyed: Option<unsafe extern "C" fn(u64, *mut libc::c_void)>,
     pub on_clipboard_changed: Option<OnClipboardChangedFn>,
+    pub on_cursor_shape_changed: Option<OnCursorShapeChangedFn>,
+    pub on_window_icon_changed: Option<OnWindowIconChangedFn>,
     pub user_data: *mut libc::c_void,
 }
 
@@ -166,6 +175,8 @@ impl BrokerCallbacks {
             on_window_created: None,
             on_window_destroyed: None,
             on_clipboard_changed: None,
+            on_cursor_shape_changed: None,
+            on_window_icon_changed: None,
             user_data: ptr::null_mut(),
         }
     }
@@ -784,6 +795,39 @@ pub(crate) fn encode_ime_preedit_packet(
     Ok(packet)
 }
 
+pub(crate) fn encode_dnd_drop_packet(
+    token: u64,
+    x: i32,
+    y: i32,
+    mime: &[u8],
+    data: &[u8],
+) -> Result<Vec<u8>, i32> {
+    if token == 0 || mime.len() > CTRL_MAX_MIME_BYTES || data.len() > CTRL_MAX_CLIP_BYTES as usize {
+        return Err(-libc::EMSGSIZE);
+    }
+    let payload_len = size_of::<CtrlDndDropHdr>() + mime.len() + data.len();
+    let hdr = MsgHdr {
+        magic: MAGIC_CTRL,
+        version: PROTO_VERSION,
+        msg_type: CTRL_DND_DROP,
+        payload_len: payload_len as u32,
+        flags: 0,
+    };
+    let dnd = CtrlDndDropHdr {
+        window_token: token,
+        x,
+        y,
+        mime_len: mime.len() as u32,
+        data_len: data.len() as u32,
+    };
+    let mut packet = Vec::with_capacity(size_of::<MsgHdr>() + payload_len);
+    packet.extend_from_slice(as_bytes(&hdr));
+    packet.extend_from_slice(as_bytes(&dnd));
+    packet.extend_from_slice(mime);
+    packet.extend_from_slice(data);
+    Ok(packet)
+}
+
 pub(crate) fn encode_ime_delete_surrounding_packet(before_bytes: u32, after_bytes: u32) -> Vec<u8> {
     let hdr = MsgHdr {
         magic: MAGIC_CTRL,
@@ -1044,6 +1088,80 @@ fn ctrl_thread_fn(listen_fd: RawFd, cbs: BrokerCallbacks) {
                                 mime.len(),
                                 data.as_ptr(),
                                 data.len(),
+                                cbs.user_data,
+                            );
+                        }
+                    }
+                }
+                CTRL_CURSOR_SHAPE => {
+                    if hdr.payload_len as usize != size_of::<CtrlCursorShape>() {
+                        if hdr.payload_len > 0
+                            && drain_bytes(cfd, hdr.payload_len as usize, &RUNNING).is_err()
+                        {
+                            break;
+                        }
+                        continue;
+                    }
+                    let mut buf = [0u8; size_of::<CtrlCursorShape>()];
+                    if recv_full(cfd, &mut buf, &RUNNING).is_err() {
+                        break;
+                    }
+                    if let Some(cs) = from_bytes_copy::<CtrlCursorShape>(&buf) {
+                        if let Some(cb) = cbs.on_cursor_shape_changed {
+                            unsafe {
+                                cb(cs.window_token, cs.shape, cbs.user_data);
+                            }
+                        }
+                    }
+                }
+                CTRL_WINDOW_ICON => {
+                    let plen = hdr.payload_len as usize;
+                    if plen < size_of::<CtrlWindowIconHdr>() {
+                        if plen > 0 && drain_bytes(cfd, plen, &RUNNING).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    let mut hbuf = [0u8; size_of::<CtrlWindowIconHdr>()];
+                    if recv_full(cfd, &mut hbuf, &RUNNING).is_err() {
+                        break;
+                    }
+                    let Some(ih) = from_bytes_copy::<CtrlWindowIconHdr>(&hbuf) else {
+                        break;
+                    };
+                    let rem = plen - size_of::<CtrlWindowIconHdr>();
+                    let rgba_len = (ih.width as usize)
+                        .saturating_mul(ih.height as usize)
+                        .saturating_mul(4);
+                    let name_len = ih.name_len as usize;
+                    let valid = ih.width as u32 <= CTRL_MAX_ICON_DIM
+                        && ih.height as u32 <= CTRL_MAX_ICON_DIM
+                        && name_len <= CTRL_MAX_MIME_BYTES
+                        && rgba_len.saturating_add(name_len) == rem;
+                    if !valid {
+                        if rem > 0 && drain_bytes(cfd, rem, &RUNNING).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    let mut rgba = vec![0u8; rgba_len];
+                    if !rgba.is_empty() && recv_full(cfd, &mut rgba, &RUNNING).is_err() {
+                        break;
+                    }
+                    let mut name = vec![0u8; name_len];
+                    if !name.is_empty() && recv_full(cfd, &mut name, &RUNNING).is_err() {
+                        break;
+                    }
+                    if let Some(cb) = cbs.on_window_icon_changed {
+                        unsafe {
+                            cb(
+                                ih.window_token,
+                                ih.width as u32,
+                                ih.height as u32,
+                                rgba.as_ptr(),
+                                rgba.len(),
+                                name.as_ptr(),
+                                name.len(),
                                 cbs.user_data,
                             );
                         }
@@ -2790,6 +2908,21 @@ pub fn broker_send_ime_preedit(text: &[u8], cursor_begin: i32, cursor_end: i32) 
 
 pub fn broker_send_ime_delete_surrounding(before_bytes: u32, after_bytes: u32) -> i32 {
     let packet = encode_ime_delete_surrounding_packet(before_bytes, after_bytes);
+    let guard = lock_unpoison(&CTRL_SEND_FD);
+    if *guard < 0 {
+        return -libc::ENOTCONN;
+    }
+    match send_full(*guard, &packet) {
+        Ok(()) => 0,
+        Err(rc) => rc,
+    }
+}
+
+pub fn broker_send_dnd_drop(token: u64, x: i32, y: i32, mime: &[u8], data: &[u8]) -> i32 {
+    let packet = match encode_dnd_drop_packet(token, x, y, mime, data) {
+        Ok(p) => p,
+        Err(rc) => return rc,
+    };
     let guard = lock_unpoison(&CTRL_SEND_FD);
     if *guard < 0 {
         return -libc::ENOTCONN;

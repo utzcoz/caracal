@@ -1,17 +1,24 @@
-use caracal_proto::{as_bytes, from_bytes_copy, CtrlClipboardHdr, CTRL_MAX_CLIP_BYTES};
+use caracal_proto::{
+    as_bytes, from_bytes_copy, CtrlClipboardHdr, CtrlDndDropHdr, CTRL_MAX_CLIP_BYTES,
+};
 use std::io;
 use std::mem::size_of;
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::time::{Duration, Instant};
 use wayland_server::backend::{ClientId, ObjectId};
 use wayland_server::protocol::{
-    wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source,
+    wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source, wl_surface,
 };
 use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource};
 
 use crate::CompState;
 
-pub const SUPPORTED_MIMES: &[&str] = &["text/plain;charset=utf-8", "image/png", "text/uri-list"];
+pub const SUPPORTED_MIMES: &[&str] = &[
+    "text/plain;charset=utf-8",
+    "image/png",
+    "text/html",
+    "text/uri-list",
+];
 
 const CLIP_READ_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -170,10 +177,68 @@ impl ClipboardState {
         };
         dev.data_offer(&offer);
         offer.offer(sel.mime.clone());
-        if sel.mime == "text/plain;charset=utf-8" {
+        if sel.mime == "text/plain;charset=utf-8" || sel.mime == "text/uri-list" {
             offer.offer("text/plain".to_string());
         }
         dev.selection(Some(&offer));
+    }
+
+    pub fn parse_ctrl_dnd_drop(payload: &[u8]) -> Option<(u64, i32, i32, String, Vec<u8>)> {
+        let hdr = from_bytes_copy::<CtrlDndDropHdr>(payload)?;
+        let hdr_len = size_of::<CtrlDndDropHdr>();
+        let mime_len = hdr.mime_len as usize;
+        let data_len = hdr.data_len as usize;
+        if hdr.window_token == 0 || mime_len > 256 || data_len > CTRL_MAX_CLIP_BYTES as usize {
+            return None;
+        }
+        let total = hdr_len.checked_add(mime_len)?.checked_add(data_len)?;
+        if total > payload.len() {
+            return None;
+        }
+        let mime_raw = &payload[hdr_len..hdr_len + mime_len];
+        let nul = mime_raw
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(mime_raw.len());
+        let mime = std::str::from_utf8(&mime_raw[..nul]).ok()?.to_string();
+        let data = payload[hdr_len + mime_len..total].to_vec();
+        Some((hdr.window_token, hdr.x, hdr.y, mime, data))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_drop_to_device(
+        dh: &DisplayHandle,
+        dev: &wl_data_device::WlDataDevice,
+        surface: &wl_surface::WlSurface,
+        serial: u32,
+        x: i32,
+        y: i32,
+        mime: String,
+        data: Vec<u8>,
+    ) {
+        let Some(client) = dev.client() else {
+            return;
+        };
+        let offer_data = DataOfferData {
+            mime: mime.clone(),
+            data,
+        };
+        let Ok(offer) = client.create_resource::<wl_data_offer::WlDataOffer, _, CompState>(
+            dh,
+            dev.version(),
+            offer_data,
+        ) else {
+            return;
+        };
+        dev.data_offer(&offer);
+        offer.offer(mime);
+        if dev.version() >= 3 {
+            offer.source_actions(wl_data_device_manager::DndAction::Copy);
+            offer.action(wl_data_device_manager::DndAction::Copy);
+        }
+        dev.enter(serial, surface, x as f64, y as f64, Some(&offer));
+        dev.drop();
+        dev.leave();
     }
 }
 
@@ -485,5 +550,36 @@ mod tests {
         assert_eq!(st.pending_reads.len(), 1);
         assert_eq!(st.pending_reads[0].serial, 2);
         assert!(st.next_timeout_ms().is_some_and(|ms| ms > 0));
+    }
+
+    #[test]
+    fn ctrl_dnd_drop_parsing_and_validation() {
+        let hdr = CtrlDndDropHdr {
+            window_token: 0x42,
+            x: 15,
+            y: 30,
+            mime_len: 13,
+            data_len: 12,
+        };
+        let mut raw = Vec::new();
+        raw.extend_from_slice(as_bytes(&hdr));
+        raw.extend_from_slice(b"text/uri-list");
+        raw.extend_from_slice(b"file:///a\r\n\0");
+        let (tok, x, y, mime, data) = ClipboardState::parse_ctrl_dnd_drop(&raw).unwrap();
+        assert_eq!((tok, x, y), (0x42, 15, 30));
+        assert_eq!(mime, "text/uri-list");
+        assert_eq!(data.len(), 12);
+
+        // Zero token or oversized mime rejected.
+        let bad = CtrlDndDropHdr {
+            window_token: 0,
+            ..hdr
+        };
+        assert!(ClipboardState::parse_ctrl_dnd_drop(as_bytes(&bad)).is_none());
+        let bad_mime = CtrlDndDropHdr {
+            mime_len: 300,
+            ..hdr
+        };
+        assert!(ClipboardState::parse_ctrl_dnd_drop(as_bytes(&bad_mime)).is_none());
     }
 }

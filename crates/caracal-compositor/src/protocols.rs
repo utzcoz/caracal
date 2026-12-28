@@ -23,6 +23,9 @@ use wayland_protocols::xdg::decoration::zv1::server::{
     zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1,
 };
 use wayland_protocols::xdg::shell::server::xdg_positioner;
+use wayland_protocols::xdg::toplevel_icon::v1::server::{
+    xdg_toplevel_icon_manager_v1, xdg_toplevel_icon_v1,
+};
 use wayland_server::backend::{ClientId, ObjectId};
 use wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
@@ -31,7 +34,12 @@ use wayland_server::{
 use crate::clipboard::{
     ClipboardSelection, ClipboardState, DataOfferData, DataSourceData, PendingClipRead,
 };
-use crate::CompState;
+use crate::{copy_shm_rect, CompState, ShmBufferData};
+use caracal_proto::{
+    as_bytes, CtrlCursorShape, CtrlWindowIconHdr, CTRL_CURSOR_SHAPE, CTRL_MAX_ICON_DIM,
+    CTRL_WINDOW_ICON,
+};
+use std::sync::Arc;
 
 #[derive(Copy, Clone, Debug, Default)]
 pub struct PositionerState {
@@ -190,6 +198,10 @@ pub fn create_extension_globals(dh: &mut DisplayHandle) {
     );
     dh.create_global::<CompState, zwp_pointer_constraints_v1::ZwpPointerConstraintsV1, ()>(1, ());
     dh.create_global::<CompState, xdg_activation_v1::XdgActivationV1, ()>(1, ());
+    dh.create_global::<CompState, xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1, ()>(
+        1,
+        (),
+    );
 }
 
 pub struct BoundPrimaryDevice {
@@ -495,14 +507,239 @@ impl Dispatch<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1, ()> for CompSt
 
 impl Dispatch<wp_cursor_shape_device_v1::WpCursorShapeDeviceV1, ()> for CompState {
     fn request(
-        _state: &mut Self,
+        state: &mut Self,
         _client: &Client,
         _resource: &wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
-        _request: wp_cursor_shape_device_v1::Request,
+        request: wp_cursor_shape_device_v1::Request,
         _data: &(),
         _dh: &DisplayHandle,
         _data_init: &mut DataInit<'_, Self>,
     ) {
+        if let wp_cursor_shape_device_v1::Request::SetShape { shape, .. } = request {
+            let win_id = state.focused_win.or(state.ptr_target_win);
+            if let Some(token) = win_id
+                .and_then(|id| state.windows.get(&id))
+                .filter(|w| w.token != 0)
+                .map(|w| w.token)
+            {
+                let shape_val: u32 = match shape {
+                    WEnum::Value(v) => v as u32,
+                    WEnum::Unknown(v) => v,
+                };
+                let msg = CtrlCursorShape {
+                    window_token: token,
+                    shape: shape_val,
+                    reserved: 0,
+                };
+                state.send_ctrl_msg(CTRL_CURSOR_SHAPE, as_bytes(&msg));
+            }
+        }
+    }
+}
+
+// ---- xdg_toplevel_icon_manager_v1 / xdg_toplevel_icon_v1 ----
+#[derive(Default)]
+pub struct XdgIconData {
+    pub name: Option<String>,
+    pub rgba: Option<(u16, u16, Vec<u8>)>,
+}
+
+pub fn downscale_rgba_nn(src: &[u8], src_w: u32, src_h: u32, max_dim: u32) -> (u16, u16, Vec<u8>) {
+    if src_w == 0 || src_h == 0 || max_dim == 0 {
+        return (0, 0, Vec::new());
+    }
+    let scale = (src_w.max(src_h) as f64 / max_dim as f64).max(1.0);
+    let dst_w = ((src_w as f64 / scale).round() as u32).clamp(1, max_dim);
+    let dst_h = ((src_h as f64 / scale).round() as u32).clamp(1, max_dim);
+    if dst_w == src_w && dst_h == src_h {
+        let needed = (src_w * src_h * 4) as usize;
+        if src.len() >= needed {
+            return (dst_w as u16, dst_h as u16, src[..needed].to_vec());
+        }
+        return (0, 0, Vec::new());
+    }
+    let mut out = vec![0u8; (dst_w * dst_h * 4) as usize];
+    for dy in 0..dst_h {
+        let sy = ((dy as u64 * src_h as u64) / dst_h as u64).min(src_h as u64 - 1) as usize;
+        for dx in 0..dst_w {
+            let sx = ((dx as u64 * src_w as u64) / dst_w as u64).min(src_w as u64 - 1) as usize;
+            let si = (sy * src_w as usize + sx) * 4;
+            let di = (dy as usize * dst_w as usize + dx as usize) * 4;
+            if si + 4 <= src.len() && di + 4 <= out.len() {
+                out[di..di + 4].copy_from_slice(&src[si..si + 4]);
+            }
+        }
+    }
+    (dst_w as u16, dst_h as u16, out)
+}
+
+pub fn encode_window_icon_msg(
+    token: u64,
+    rgba: Option<(u16, u16, &[u8])>,
+    name: Option<&str>,
+) -> Vec<u8> {
+    if let Some((w, h, px)) = rgba {
+        let expected = (w as usize) * (h as usize) * 4;
+        if w > 0
+            && h > 0
+            && w as u32 <= CTRL_MAX_ICON_DIM
+            && h as u32 <= CTRL_MAX_ICON_DIM
+            && px.len() >= expected
+        {
+            let hdr = CtrlWindowIconHdr {
+                window_token: token,
+                width: w,
+                height: h,
+                name_len: 0,
+                flags: 0,
+            };
+            let mut out = Vec::with_capacity(std::mem::size_of::<CtrlWindowIconHdr>() + expected);
+            out.extend_from_slice(as_bytes(&hdr));
+            out.extend_from_slice(&px[..expected]);
+            return out;
+        }
+    }
+    let name_bytes = name.unwrap_or("").as_bytes();
+    let capped = name_bytes.len().min(256);
+    let hdr = CtrlWindowIconHdr {
+        window_token: token,
+        width: 0,
+        height: 0,
+        name_len: capped as u16,
+        flags: 0,
+    };
+    let mut out = Vec::with_capacity(std::mem::size_of::<CtrlWindowIconHdr>() + capped);
+    out.extend_from_slice(as_bytes(&hdr));
+    out.extend_from_slice(&name_bytes[..capped]);
+    out
+}
+
+impl GlobalDispatch<xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1, ()> for CompState {
+    fn bind(
+        _state: &mut Self,
+        _dh: &DisplayHandle,
+        _client: &Client,
+        resource: New<xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1>,
+        _global_data: &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        let mgr = data_init.init(resource, ());
+        mgr.icon_size(64);
+        mgr.done();
+    }
+}
+
+impl Dispatch<xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1, ()> for CompState {
+    fn request(
+        state: &mut Self,
+        _client: &Client,
+        _resource: &xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1,
+        request: xdg_toplevel_icon_manager_v1::Request,
+        _data: &(),
+        _dh: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            xdg_toplevel_icon_manager_v1::Request::CreateIcon { id } => {
+                data_init.init(id, Mutex::new(XdgIconData::default()));
+            }
+            xdg_toplevel_icon_manager_v1::Request::SetIcon { toplevel, icon } => {
+                let Some(&win_id) = toplevel.data::<u64>() else {
+                    return;
+                };
+                let Some(token) = state
+                    .windows
+                    .get(&win_id)
+                    .filter(|w| w.token != 0)
+                    .map(|w| w.token)
+                else {
+                    return;
+                };
+                let payload = if let Some(ico_res) = icon {
+                    if let Some(mtx) = ico_res.data::<Mutex<XdgIconData>>() {
+                        let guard = mtx.lock().unwrap_or_else(|e| e.into_inner());
+                        let rgba_ref = guard
+                            .rgba
+                            .as_ref()
+                            .map(|(w, h, px)| (*w, *h, px.as_slice()));
+                        encode_window_icon_msg(token, rgba_ref, guard.name.as_deref())
+                    } else {
+                        encode_window_icon_msg(token, None, None)
+                    }
+                } else {
+                    encode_window_icon_msg(token, None, None)
+                };
+                state.send_ctrl_msg(CTRL_WINDOW_ICON, &payload);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<xdg_toplevel_icon_v1::XdgToplevelIconV1, Mutex<XdgIconData>> for CompState {
+    fn request(
+        _state: &mut Self,
+        _client: &Client,
+        _resource: &xdg_toplevel_icon_v1::XdgToplevelIconV1,
+        request: xdg_toplevel_icon_v1::Request,
+        data: &Mutex<XdgIconData>,
+        _dh: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            xdg_toplevel_icon_v1::Request::SetName { icon_name } => {
+                let trimmed = icon_name.trim();
+                let mut guard = data.lock().unwrap_or_else(|e| e.into_inner());
+                guard.name = if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.chars().take(256).collect())
+                };
+            }
+            xdg_toplevel_icon_v1::Request::AddBuffer { buffer, .. } => {
+                let Some(shm) = buffer.data::<Arc<ShmBufferData>>() else {
+                    return;
+                };
+                if shm.width == 0 || shm.height == 0 || shm.width > 1024 || shm.height > 1024 {
+                    return;
+                }
+                let pool = shm.pool.lock().unwrap_or_else(|e| e.into_inner());
+                if pool.map.is_null() {
+                    return;
+                }
+                let min_end = shm
+                    .offset
+                    .saturating_add(shm.stride.saturating_mul(shm.height as usize));
+                if min_end > pool.len {
+                    return;
+                }
+                let src = unsafe {
+                    std::slice::from_raw_parts(pool.map.add(shm.offset), min_end - shm.offset)
+                };
+                let dst_stride = (shm.width as usize) * 4;
+                let mut full_rgba = vec![0u8; dst_stride * shm.height as usize];
+                let _ = copy_shm_rect(
+                    src,
+                    shm.stride,
+                    &mut full_rgba,
+                    dst_stride,
+                    0,
+                    0,
+                    shm.width as usize,
+                    shm.height as usize,
+                    shm.fmt,
+                    false,
+                );
+                drop(pool);
+                let (dw, dh, scaled) =
+                    downscale_rgba_nn(&full_rgba, shm.width, shm.height, CTRL_MAX_ICON_DIM);
+                if dw > 0 && dh > 0 {
+                    let mut guard = data.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.rgba = Some((dw, dh, scaled));
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -920,6 +1157,27 @@ mod tests {
         assert_eq!(
             negotiate_decoration_mode(WEnum::Value(zxdg_toplevel_decoration_v1::Mode::ServerSide)),
             zxdg_toplevel_decoration_v1::Mode::ServerSide
+        );
+    }
+
+    #[test]
+    fn icon_downscale_and_wire_encoding() {
+        let big = vec![0xAAu8; 256 * 256 * 4];
+        let (w, h, scaled) = downscale_rgba_nn(&big, 256, 256, CTRL_MAX_ICON_DIM);
+        assert_eq!((w, h), (128, 128));
+        assert_eq!(scaled.len(), 128 * 128 * 4);
+        assert_eq!(scaled[0], 0xAA);
+
+        let wire_rgba = encode_window_icon_msg(7, Some((2, 2, &[1u8; 16])), Some("ignored"));
+        assert_eq!(
+            wire_rgba.len(),
+            std::mem::size_of::<CtrlWindowIconHdr>() + 16
+        );
+
+        let wire_name = encode_window_icon_msg(7, None, Some("org.kde.kate"));
+        assert_eq!(
+            wire_name.len(),
+            std::mem::size_of::<CtrlWindowIconHdr>() + "org.kde.kate".len()
         );
     }
 }
