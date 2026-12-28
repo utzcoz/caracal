@@ -15,15 +15,15 @@ use caracal_proto::{
     CtrlWindowCreate, CtrlWindowIconHdr, CtrlWindowId, CtrlWindowResize, InputMsg, MsgHdr,
     PresentDamage, PresentFrame, PresentGpuRef, PresentHello, PresentMeta, PresentRelease,
     PresentTrailer, CTRL_CLIPBOARD_SET, CTRL_CURSOR_SHAPE, CTRL_DISPLAY_METRICS, CTRL_DND_DROP,
-    CTRL_IME_COMMIT, CTRL_IME_DELETE_SURROUNDING, CTRL_IME_PREEDIT, CTRL_MAX_CLIP_BYTES,
-    CTRL_MAX_ICON_DIM, CTRL_WINDOW_ACTIVATE, CTRL_WINDOW_CREATE, CTRL_WINDOW_DESTROY,
-    CTRL_WINDOW_ICON, CTRL_WINDOW_RESIZE, CTRL_WINDOW_TITLE, IME_PREEDIT_HAS_CURSOR, MAGIC_CTRL,
-    MAGIC_GPU, MAGIC_INPUT, MAGIC_META, MAGIC_TRLR, PRESENT_ACK, PRESENT_FMT_AHB_ZERO_COPY,
-    PRESENT_FMT_BGRA_PASSTHROUGH, PRESENT_FMT_RGBA8888, PRESENT_FMT_SLOT_DAMAGE,
-    PRESENT_FMT_SWAPCHAIN, PRESENT_FRAME_BGRA, PRESENT_FRAME_GPU_RES, PRESENT_FRAME_HAS_DAMAGE,
-    PRESENT_FRAME_HAS_FENCE, PRESENT_FRAME_MAGIC, PRESENT_FRAME_OPAQUE, PRESENT_HELLO_SWAPCHAIN,
-    PRESENT_RELEASE_MAGIC, PRESENT_REL_HAS_FENCE, PRESENT_REL_UNUSABLE, PRESENT_SWAPCHAIN_SLOTS,
-    PRESENT_TRAILER_BYTES, PROTO_VERSION,
+    CTRL_DND_OUT, CTRL_IME_COMMIT, CTRL_IME_DELETE_SURROUNDING, CTRL_IME_PREEDIT,
+    CTRL_MAX_CLIP_BYTES, CTRL_MAX_ICON_DIM, CTRL_WINDOW_ACTIVATE, CTRL_WINDOW_CREATE,
+    CTRL_WINDOW_DESTROY, CTRL_WINDOW_ICON, CTRL_WINDOW_RESIZE, CTRL_WINDOW_TITLE,
+    IME_PREEDIT_HAS_CURSOR, MAGIC_CTRL, MAGIC_GPU, MAGIC_INPUT, MAGIC_META, MAGIC_TRLR,
+    PRESENT_ACK, PRESENT_FMT_AHB_ZERO_COPY, PRESENT_FMT_BGRA_PASSTHROUGH, PRESENT_FMT_RGBA8888,
+    PRESENT_FMT_SLOT_DAMAGE, PRESENT_FMT_SWAPCHAIN, PRESENT_FRAME_BGRA, PRESENT_FRAME_GPU_RES,
+    PRESENT_FRAME_HAS_DAMAGE, PRESENT_FRAME_HAS_FENCE, PRESENT_FRAME_MAGIC, PRESENT_FRAME_OPAQUE,
+    PRESENT_HELLO_SWAPCHAIN, PRESENT_RELEASE_MAGIC, PRESENT_REL_HAS_FENCE, PRESENT_REL_UNUSABLE,
+    PRESENT_SWAPCHAIN_SLOTS, PRESENT_TRAILER_BYTES, PROTO_VERSION,
 };
 
 use crate::gl_presenter::{
@@ -47,7 +47,7 @@ const DEFAULT_H: u32 = 480;
 const MFD_CLOEXEC: libc::c_uint = 0x0001;
 const SWAPCHAIN_SLOTS: usize = PRESENT_SWAPCHAIN_SLOTS as usize;
 const CTRL_MAX_FRAME_PAYLOAD: u32 =
-    size_of::<CtrlClipboardHdr>() as u32 + CTRL_MAX_MIME_BYTES as u32 + CTRL_MAX_CLIP_BYTES;
+    size_of::<CtrlDndDropHdr>() as u32 + CTRL_MAX_MIME_BYTES as u32 + CTRL_MAX_CLIP_BYTES;
 const FENCE_WAIT_TIMEOUT_MS: libc::c_int = 250;
 
 // Android NDK ANativeWindow FFI types and constants.
@@ -152,6 +152,9 @@ pub type OnCursorShapeChangedFn = unsafe extern "C" fn(u64, u32, *mut libc::c_vo
 pub type OnWindowIconChangedFn =
     unsafe extern "C" fn(u64, u32, u32, *const u8, usize, *const u8, usize, *mut libc::c_void);
 
+pub type OnDragOutRequestedFn =
+    unsafe extern "C" fn(u64, *const u8, usize, *const u8, usize, *mut libc::c_void);
+
 pub type FrameUpscaleFn =
     unsafe extern "C" fn(*const u8, u32, u32, usize, *mut u8, u32, u32, usize) -> bool;
 
@@ -163,6 +166,7 @@ pub struct BrokerCallbacks {
     pub on_clipboard_changed: Option<OnClipboardChangedFn>,
     pub on_cursor_shape_changed: Option<OnCursorShapeChangedFn>,
     pub on_window_icon_changed: Option<OnWindowIconChangedFn>,
+    pub on_drag_out_requested: Option<OnDragOutRequestedFn>,
     pub user_data: *mut libc::c_void,
 }
 
@@ -177,6 +181,7 @@ impl BrokerCallbacks {
             on_clipboard_changed: None,
             on_cursor_shape_changed: None,
             on_window_icon_changed: None,
+            on_drag_out_requested: None,
             user_data: ptr::null_mut(),
         }
     }
@@ -717,6 +722,26 @@ pub(crate) fn validate_clipboard_hdr(hdr: &CtrlClipboardHdr, payload_len: u32) -
     Ok(())
 }
 
+pub(crate) fn validate_dnd_out_hdr(hdr: &CtrlDndDropHdr, payload_len: u32) -> Result<(), i32> {
+    if hdr.window_token == 0 {
+        return Err(-libc::EINVAL);
+    }
+    if (hdr.mime_len as usize) > CTRL_MAX_MIME_BYTES {
+        return Err(-libc::EMSGSIZE);
+    }
+    if hdr.data_len > CTRL_MAX_CLIP_BYTES {
+        return Err(-libc::EMSGSIZE);
+    }
+    let expected = size_of::<CtrlDndDropHdr>()
+        .checked_add(hdr.mime_len as usize)
+        .and_then(|n| n.checked_add(hdr.data_len as usize))
+        .ok_or(-libc::EMSGSIZE)?;
+    if expected != payload_len as usize {
+        return Err(-libc::EINVAL);
+    }
+    Ok(())
+}
+
 pub(crate) fn encode_display_metrics(
     metrics: &CtrlDisplayMetrics,
 ) -> [u8; size_of::<MsgHdr>() + size_of::<CtrlDisplayMetrics>()] {
@@ -1162,6 +1187,53 @@ fn ctrl_thread_fn(listen_fd: RawFd, cbs: BrokerCallbacks) {
                                 rgba.len(),
                                 name.as_ptr(),
                                 name.len(),
+                                cbs.user_data,
+                            );
+                        }
+                    }
+                }
+                CTRL_DND_OUT => {
+                    let plen = hdr.payload_len as usize;
+                    if plen < size_of::<CtrlDndDropHdr>() {
+                        if plen > 0 && drain_bytes(cfd, plen, &RUNNING).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    let mut hbuf = [0u8; size_of::<CtrlDndDropHdr>()];
+                    if recv_full(cfd, &mut hbuf, &RUNNING).is_err() {
+                        break;
+                    }
+                    let Some(dh) = from_bytes_copy::<CtrlDndDropHdr>(&hbuf) else {
+                        break;
+                    };
+                    if let Err(rc) = validate_dnd_out_hdr(&dh, hdr.payload_len) {
+                        log_warn(&format!(
+                            "CaracalBroker: CTRL_DND_OUT invalid header token=0x{:x} mime_len={} data_len={} plen={} rc={rc}",
+                            dh.window_token, dh.mime_len, dh.data_len, hdr.payload_len
+                        ));
+                        let rem = plen - size_of::<CtrlDndDropHdr>();
+                        if rem > 0 && drain_bytes(cfd, rem, &RUNNING).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    let mut mime = vec![0u8; dh.mime_len as usize];
+                    if !mime.is_empty() && recv_full(cfd, &mut mime, &RUNNING).is_err() {
+                        break;
+                    }
+                    let mut data = vec![0u8; dh.data_len as usize];
+                    if !data.is_empty() && recv_full(cfd, &mut data, &RUNNING).is_err() {
+                        break;
+                    }
+                    if let Some(cb) = cbs.on_drag_out_requested {
+                        unsafe {
+                            cb(
+                                dh.window_token,
+                                mime.as_ptr(),
+                                mime.len(),
+                                data.as_ptr(),
+                                data.len(),
                                 cbs.user_data,
                             );
                         }
@@ -3022,7 +3094,9 @@ mod tests {
             serial: 1,
             flags: 0,
         };
-        assert_eq!(validate_clipboard_hdr(&ok, CTRL_MAX_FRAME_PAYLOAD), Ok(()));
+        let max_clip_payload =
+            size_of::<CtrlClipboardHdr>() as u32 + CTRL_MAX_MIME_BYTES as u32 + CTRL_MAX_CLIP_BYTES;
+        assert_eq!(validate_clipboard_hdr(&ok, max_clip_payload), Ok(()));
 
         let bad_mime = CtrlClipboardHdr {
             mime_len: CTRL_MAX_MIME_BYTES as u32 + 1,
@@ -3283,5 +3357,71 @@ mod tests {
         drop(geom_after);
 
         destroy_window_slot(token, false);
+    }
+
+    #[test]
+    fn dnd_out_header_bounds_validation() {
+        let ok = CtrlDndDropHdr {
+            window_token: 42,
+            x: 0,
+            y: 0,
+            mime_len: CTRL_MAX_MIME_BYTES as u32,
+            data_len: CTRL_MAX_CLIP_BYTES,
+        };
+        assert_eq!(validate_dnd_out_hdr(&ok, CTRL_MAX_FRAME_PAYLOAD), Ok(()));
+
+        let zero_tok = CtrlDndDropHdr {
+            window_token: 0,
+            mime_len: 4,
+            data_len: 4,
+            ..ok
+        };
+        assert_eq!(
+            validate_dnd_out_hdr(&zero_tok, size_of::<CtrlDndDropHdr>() as u32 + 8),
+            Err(-libc::EINVAL)
+        );
+
+        let bad_mime = CtrlDndDropHdr {
+            mime_len: CTRL_MAX_MIME_BYTES as u32 + 1,
+            data_len: 0,
+            ..ok
+        };
+        assert_eq!(
+            validate_dnd_out_hdr(
+                &bad_mime,
+                size_of::<CtrlDndDropHdr>() as u32 + bad_mime.mime_len
+            ),
+            Err(-libc::EMSGSIZE)
+        );
+
+        let bad_data = CtrlDndDropHdr {
+            mime_len: 4,
+            data_len: CTRL_MAX_CLIP_BYTES + 1,
+            ..ok
+        };
+        assert_eq!(
+            validate_dnd_out_hdr(
+                &bad_data,
+                size_of::<CtrlDndDropHdr>() as u32 + 4 + bad_data.data_len
+            ),
+            Err(-libc::EMSGSIZE)
+        );
+
+        let overflow = CtrlDndDropHdr {
+            mime_len: u32::MAX,
+            data_len: 10,
+            ..ok
+        };
+        assert_eq!(validate_dnd_out_hdr(&overflow, 10), Err(-libc::EMSGSIZE));
+
+        let mismatch = CtrlDndDropHdr {
+            mime_len: 10,
+            data_len: 20,
+            ..ok
+        };
+        assert_eq!(
+            validate_dnd_out_hdr(&mismatch, size_of::<CtrlDndDropHdr>() as u32 + 29),
+            Err(-libc::EINVAL)
+        );
     }
 }

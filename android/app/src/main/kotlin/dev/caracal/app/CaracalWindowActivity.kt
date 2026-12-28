@@ -134,6 +134,7 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
             lastResumedTitle = windowTitle
             ForegroundActivityTracker.set(this)
             inputDispatcher.activateWindow()
+            syncHostDisplayMetrics(safeDisplayId())
         } else {
             if (ForegroundActivityTracker.get() === this) {
                 ForegroundActivityTracker.set(null)
@@ -153,11 +154,19 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
         if (windowToken != 0L) {
             trackedSurfaces[windowToken] = width to height
         }
-        val scale = DisplayScalePolicy.computeScaleFactor(resources.displayMetrics.density)
-        val logicalW = DisplayScalePolicy.logicalDimension(width, scale)
-        val logicalH = DisplayScalePolicy.logicalDimension(height, scale)
-        val upscaleActive = CaracalPreferences.isUpscaleEnabled(this) && scale > 1
-        inputDispatcher.setSurfaceSize(logicalW, logicalH, if (upscaleActive) 1 else scale)
+        if (
+            isInMultiWindowMode &&
+                width >= WindowBoundsStore.MIN_WIDTH &&
+                height >= WindowBoundsStore.MIN_HEIGHT
+        ) {
+            WindowBoundsStore.save(this, windowTitle, width, height)
+        }
+        val scaleFixed16 = DisplayScalePolicy.computeFractionalScaleFixed16(resources.displayMetrics.density)
+        val logicalW = DisplayScalePolicy.logicalDimensionFixed16(width, scaleFixed16)
+        val logicalH = DisplayScalePolicy.logicalDimensionFixed16(height, scaleFixed16)
+        val upscaleActive = CaracalPreferences.isUpscaleEnabled(this) && scaleFixed16 > SCALE_1X_FIXED16
+        val activeScale = if (upscaleActive) SCALE_1X_FIXED16 else scaleFixed16
+        inputDispatcher.setSurfaceSize(logicalW, logicalH, scaleFixed16 = activeScale)
         if (windowToken != 0L) {
             CaracalHostNative.nativeSetWindowSurface(windowToken, holder.surface)
             try {
@@ -166,9 +175,7 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
                 Unit
             }
             if (logicalW > 0 && logicalH > 0) {
-                val sentScale =
-                    if (upscaleActive) SCALE_1X_FIXED16 else DisplayScalePolicy.scaleFixed16(scale)
-                CaracalHostNative.nativeSendResize(windowToken, logicalW, logicalH, sentScale)
+                CaracalHostNative.nativeSendResize(windowToken, logicalW, logicalH, activeScale)
             }
         }
     }
@@ -479,6 +486,25 @@ private fun buildWindowRootContainer(
 }
 
 private const val RGBA_BYTES_PER_PIXEL = 4
+
+internal fun startAndroidDragOut(
+    activity: CaracalWindowActivity,
+    mime: String,
+    data: ByteArray,
+): Boolean {
+    val (clip, flags) =
+        DragOutClipBuilder.buildAndroidDragClipData(
+            context = activity,
+            rootfsDir = File(activity.filesDir, "rootfs"),
+            mime = mime,
+            data = data,
+        ) ?: return false
+    return runCatching {
+            val shadow = View.DragShadowBuilder(activity.surfaceView)
+            activity.surfaceView.startDragAndDrop(clip, shadow, null, flags)
+        }
+        .getOrDefault(false)
+}
 
 internal fun applyWindowCursorShape(activity: CaracalWindowActivity, waylandShape: Int) {
     val ptrType = CursorShapeMapper.toAndroidPointerType(waylandShape)

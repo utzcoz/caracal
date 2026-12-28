@@ -41,6 +41,10 @@ object CaracalHostNative {
         ) {
             // Optional callback for xdg_toplevel_icon_v1 updates.
         }
+
+        fun onDragOutRequested(token: Long, mime: String, data: ByteArray) {
+            // Optional callback for Linux-to-Android drag-and-drop.
+        }
     }
 
     init {

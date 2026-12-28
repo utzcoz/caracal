@@ -20,7 +20,22 @@ pub const SUPPORTED_MIMES: &[&str] = &[
     "text/uri-list",
 ];
 
+pub const DRAG_MIMES: &[&str] = &[
+    "text/uri-list",
+    "image/png",
+    "text/html",
+    "text/plain;charset=utf-8",
+    "text/plain",
+];
+
+const MAX_DND_MIME_BYTES: usize = 256;
 const CLIP_READ_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PendingReadKind {
+    Selection,
+    DragOut { window_token: u64 },
+}
 
 pub struct ClipboardSelection {
     pub mime: String,
@@ -48,6 +63,7 @@ pub struct PendingClipRead {
     pub serial: u32,
     pub buf: Vec<u8>,
     pub started: Instant,
+    pub kind: PendingReadKind,
 }
 
 impl Drop for PendingClipRead {
@@ -62,6 +78,7 @@ impl Drop for PendingClipRead {
 pub struct ClipboardState {
     pub devices: Vec<BoundDataDevice>,
     pub active_source: Option<wl_data_source::WlDataSource>,
+    pub active_drag_source: Option<wl_data_source::WlDataSource>,
     pub current_selection: Option<ClipboardSelection>,
     pub pending_reads: Vec<PendingClipRead>,
 }
@@ -71,6 +88,7 @@ impl ClipboardState {
         Self {
             devices: Vec::new(),
             active_source: None,
+            active_drag_source: None,
             current_selection: None,
             pending_reads: Vec::new(),
         }
@@ -133,10 +151,54 @@ impl ClipboardState {
         offered.first().cloned()
     }
 
+    pub fn pick_drag_mime(offered: &[String]) -> Option<String> {
+        for &pref in DRAG_MIMES {
+            if offered.iter().any(|m| m == pref) {
+                return Some(pref.to_string());
+            }
+        }
+        offered.first().cloned()
+    }
+
+    pub fn encode_ctrl_dnd_out(window_token: u64, mime: &str, data: &[u8]) -> Vec<u8> {
+        let mime_bytes = mime.as_bytes();
+        let max_total = CTRL_MAX_CLIP_BYTES as usize;
+        let hdr_len = size_of::<CtrlDndDropHdr>();
+        let max_mime = MAX_DND_MIME_BYTES.min(max_total.saturating_sub(hdr_len));
+        let capped_mime_len = mime_bytes.len().min(max_mime);
+        let max_data_len = max_total
+            .saturating_sub(hdr_len)
+            .saturating_sub(capped_mime_len);
+        let capped_data_len = data.len().min(max_data_len);
+        let hdr = CtrlDndDropHdr {
+            window_token,
+            x: 0,
+            y: 0,
+            mime_len: capped_mime_len as u32,
+            data_len: capped_data_len as u32,
+        };
+        let mut out = Vec::with_capacity(hdr_len + capped_mime_len + capped_data_len);
+        out.extend_from_slice(as_bytes(&hdr));
+        out.extend_from_slice(&mime_bytes[..capped_mime_len]);
+        out.extend_from_slice(&data[..capped_data_len]);
+        out
+    }
+
     pub fn reap_expired_reads(&mut self) {
         let now = Instant::now();
-        self.pending_reads
-            .retain(|r| now.duration_since(r.started) < CLIP_READ_TIMEOUT);
+        let mut expired_drag = false;
+        self.pending_reads.retain(|r| {
+            let keep = now.duration_since(r.started) < CLIP_READ_TIMEOUT;
+            if !keep && matches!(r.kind, PendingReadKind::DragOut { .. }) {
+                expired_drag = true;
+            }
+            keep
+        });
+        if expired_drag {
+            if let Some(src) = self.active_drag_source.take() {
+                src.cancelled();
+            }
+        }
     }
 
     pub fn next_timeout_ms(&self) -> Option<i32> {
@@ -350,6 +412,14 @@ impl Dispatch<wl_data_source::WlDataSource, std::sync::Mutex<DataSourceData>> fo
         {
             state.clipboard.active_source = None;
         }
+        if state
+            .clipboard
+            .active_drag_source
+            .as_ref()
+            .is_some_and(|s| s.id() == resource.id())
+        {
+            state.clipboard.active_drag_source = None;
+        }
     }
 }
 
@@ -385,10 +455,70 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for CompState {
         _dh: &DisplayHandle,
         _data_init: &mut DataInit<'_, Self>,
     ) {
-        if let wl_data_device::Request::StartDrag { source, .. } = request {
-            if let Some(src) = source {
-                src.cancelled();
+        if let wl_data_device::Request::StartDrag {
+            source,
+            origin,
+            serial,
+            ..
+        } = request
+        {
+            if let Some(prev) = state.clipboard.active_drag_source.take() {
+                prev.cancelled();
             }
+            let Some(src) = source else {
+                return;
+            };
+            let offered = src
+                .data::<std::sync::Mutex<DataSourceData>>()
+                .map(|d| d.lock().unwrap().mimes.clone())
+                .unwrap_or_default();
+            let Some(chosen_mime) = ClipboardState::pick_drag_mime(&offered) else {
+                src.cancelled();
+                return;
+            };
+            let origin_id = origin.id();
+            let window_token = state
+                .windows
+                .values()
+                .find(|w| w.surface.id() == origin_id && w.token != 0)
+                .map(|w| w.token)
+                .or_else(|| {
+                    state
+                        .focused_win
+                        .and_then(|wid| state.windows.get(&wid))
+                        .map(|w| w.token)
+                })
+                .unwrap_or(0);
+            if window_token == 0 {
+                src.cancelled();
+                return;
+            }
+            let mut pipe_fds = [-1 as RawFd; 2];
+            if unsafe { libc::pipe2(pipe_fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) }
+                != 0
+            {
+                src.cancelled();
+                return;
+            }
+            let rd_fd = pipe_fds[0];
+            let wr_fd = pipe_fds[1];
+            if src.version() >= 3 {
+                src.action(wl_data_device_manager::DndAction::Copy);
+            }
+            src.target(Some(chosen_mime.clone()));
+            src.send(chosen_mime.clone(), unsafe {
+                BorrowedFd::borrow_raw(wr_fd)
+            });
+            unsafe { libc::close(wr_fd) };
+            state.clipboard.active_drag_source = Some(src);
+            state.clipboard.pending_reads.push(PendingClipRead {
+                fd: rd_fd,
+                mime: chosen_mime,
+                serial,
+                buf: Vec::new(),
+                started: Instant::now(),
+                kind: PendingReadKind::DragOut { window_token },
+            });
             return;
         }
         if let wl_data_device::Request::SetSelection { source, serial } = request {
@@ -434,6 +564,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for CompState {
                 serial,
                 buf: Vec::new(),
                 started: Instant::now(),
+                kind: PendingReadKind::Selection,
             });
         }
     }
@@ -537,6 +668,7 @@ mod tests {
             serial: 1,
             buf: Vec::new(),
             started: Instant::now() - Duration::from_secs(5),
+            kind: PendingReadKind::Selection,
         });
         st.pending_reads.push(PendingClipRead {
             fd: -1,
@@ -544,6 +676,7 @@ mod tests {
             serial: 2,
             buf: Vec::new(),
             started: Instant::now(),
+            kind: PendingReadKind::Selection,
         });
         assert_eq!(st.next_timeout_ms(), Some(0));
         st.reap_expired_reads();
@@ -581,5 +714,48 @@ mod tests {
             ..hdr
         };
         assert!(ClipboardState::parse_ctrl_dnd_drop(as_bytes(&bad_mime)).is_none());
+    }
+
+    #[test]
+    fn pick_drag_mime_and_encode_ctrl_dnd_out() {
+        let s = |v: &str| v.to_string();
+        assert_eq!(ClipboardState::pick_drag_mime(&[]), None);
+        assert_eq!(
+            ClipboardState::pick_drag_mime(&[
+                s("text/plain;charset=utf-8"),
+                s("image/png"),
+                s("text/uri-list"),
+            ]),
+            Some(s("text/uri-list"))
+        );
+        assert_eq!(
+            ClipboardState::pick_drag_mime(&[s("text/plain"), s("image/png")]),
+            Some(s("image/png"))
+        );
+        assert_eq!(
+            ClipboardState::pick_drag_mime(&[s("application/x-custom")]),
+            Some(s("application/x-custom"))
+        );
+
+        let encoded = ClipboardState::encode_ctrl_dnd_out(
+            0x55,
+            "text/uri-list",
+            b"file:///home/caracal/a.txt\r\n",
+        );
+        let (tok, x, y, mime, data) = ClipboardState::parse_ctrl_dnd_drop(&encoded).unwrap();
+        assert_eq!((tok, x, y), (0x55, 0, 0));
+        assert_eq!(mime, "text/uri-list");
+        assert_eq!(data, b"file:///home/caracal/a.txt\r\n");
+
+        let long_mime = "a".repeat(400);
+        let big_data = vec![0x7au8; CTRL_MAX_CLIP_BYTES as usize + 128];
+        let capped = ClipboardState::encode_ctrl_dnd_out(0x77, &long_mime, &big_data);
+        assert_eq!(capped.len(), CTRL_MAX_CLIP_BYTES as usize);
+        let (_, _, _, pmime, pdata) = ClipboardState::parse_ctrl_dnd_drop(&capped).unwrap();
+        assert_eq!(pmime.len(), MAX_DND_MIME_BYTES);
+        assert_eq!(
+            pdata.len(),
+            CTRL_MAX_CLIP_BYTES as usize - size_of::<CtrlDndDropHdr>() - MAX_DND_MIME_BYTES
+        );
     }
 }

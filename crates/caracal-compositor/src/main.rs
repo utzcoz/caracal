@@ -12,7 +12,7 @@ use caracal_proto::{
     CtrlDisplayMetrics, CtrlWindowCreate, CtrlWindowId, CtrlWindowResize, InputMsg, MsgHdr,
     PresentDamage, PresentFrame, PresentGpuRef, PresentHello, PresentMeta, PresentRelease,
     PresentTrailer, CARACAL_DMABUF_MOD_MASK, CARACAL_DMABUF_MOD_VENDOR, CARACAL_DMABUF_TOKEN_MASK,
-    CTRL_CLIPBOARD_SET, CTRL_DISPLAY_METRICS, CTRL_DND_DROP, CTRL_IME_COMMIT,
+    CTRL_CLIPBOARD_SET, CTRL_DISPLAY_METRICS, CTRL_DND_DROP, CTRL_DND_OUT, CTRL_IME_COMMIT,
     CTRL_IME_DELETE_SURROUNDING, CTRL_IME_PREEDIT, CTRL_MAX_CLIP_BYTES, CTRL_WINDOW_ACTIVATE,
     CTRL_WINDOW_CREATE, CTRL_WINDOW_DESTROY, CTRL_WINDOW_RESIZE, CTRL_WINDOW_TITLE,
     INPUT_AXIS_DEFER_FRAME, INPUT_AXIS_FIXED256, INPUT_BTN_TAP, INPUT_KEY, INPUT_KEY_HAS_MODS,
@@ -26,7 +26,7 @@ use caracal_proto::{
     PRESENT_RELEASE_MAGIC, PRESENT_REL_HAS_FENCE, PRESENT_REL_UNUSABLE, PRESENT_SWAPCHAIN_SLOTS,
     PROTO_VERSION,
 };
-use clipboard::ClipboardState;
+use clipboard::{ClipboardState, PendingReadKind};
 use ime::ImeState;
 use keymap::{create_keymap_memfd, KeyboardModState};
 use std::collections::HashMap;
@@ -2825,9 +2825,12 @@ impl CompState {
         };
         let mut finalize = false;
         let max_total = CTRL_MAX_CLIP_BYTES as usize;
-        let hdr_len = size_of::<caracal_proto::CtrlClipboardHdr>();
         {
             let entry = &mut self.clipboard.pending_reads[pos];
+            let hdr_len = match entry.kind {
+                PendingReadKind::Selection => size_of::<caracal_proto::CtrlClipboardHdr>(),
+                PendingReadKind::DragOut { .. } => size_of::<caracal_proto::CtrlDndDropHdr>(),
+            };
             let max_data = max_total
                 .saturating_sub(hdr_len)
                 .saturating_sub(entry.mime.len());
@@ -2862,9 +2865,32 @@ impl CompState {
             let mime = std::mem::take(&mut entry.mime);
             let data = std::mem::take(&mut entry.buf);
             let serial = entry.serial;
-            let payload = ClipboardState::encode_ctrl_clipboard(&mime, &data, serial);
-            self.clipboard.current_selection = Some(clipboard::ClipboardSelection { mime, data });
-            self.send_ctrl_msg(CTRL_CLIPBOARD_SET, &payload);
+            match entry.kind {
+                PendingReadKind::Selection => {
+                    let payload = ClipboardState::encode_ctrl_clipboard(&mime, &data, serial);
+                    self.clipboard.current_selection =
+                        Some(clipboard::ClipboardSelection { mime, data });
+                    self.send_ctrl_msg(CTRL_CLIPBOARD_SET, &payload);
+                }
+                PendingReadKind::DragOut { window_token } => {
+                    let drag_src = self.clipboard.active_drag_source.take();
+                    if !data.is_empty() && window_token != 0 {
+                        let payload =
+                            ClipboardState::encode_ctrl_dnd_out(window_token, &mime, &data);
+                        self.send_ctrl_msg(CTRL_DND_OUT, &payload);
+                        if let Some(src) = drag_src {
+                            if src.version() >= 3 {
+                                src.dnd_drop_performed();
+                                src.dnd_finished();
+                            } else {
+                                src.cancelled();
+                            }
+                        }
+                    } else if let Some(src) = drag_src {
+                        src.cancelled();
+                    }
+                }
+            }
         }
     }
 

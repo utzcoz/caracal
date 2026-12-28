@@ -910,6 +910,7 @@ impl Dispatch<zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1, ()> 
                 serial,
                 buf: Vec::new(),
                 started: Instant::now(),
+                kind: crate::clipboard::PendingReadKind::Selection,
             });
         }
     }

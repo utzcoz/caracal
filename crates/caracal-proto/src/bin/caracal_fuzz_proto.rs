@@ -59,7 +59,7 @@ fn fuzz_one(data: &[u8]) {
     if data.is_empty() {
         return;
     }
-    let mode = data[0] % 22;
+    let mode = data[0] % 23;
     let body = &data[1..];
     match mode {
         0 => {
@@ -198,6 +198,15 @@ fn fuzz_one(data: &[u8]) {
                 black_box(ok);
             }
         }
+        22 => {
+            if let Some(dnd) = from_bytes_copy::<CtrlDndDropHdr>(body) {
+                let _ = CTRL_DND_OUT;
+                let ok = dnd.window_token != 0
+                    && dnd.mime_len <= 256
+                    && dnd.data_len <= CTRL_MAX_CLIP_BYTES;
+                black_box(ok);
+            }
+        }
         13 => {
             if let Some(bm) = from_bytes_copy::<BindMountReq>(body) {
                 let ok = bm.magic == MAGIC_BIND
@@ -254,7 +263,7 @@ fn main() {
     let mut rng: u64 = 0x0C4A_ACA1_2026_1225;
     let mut buf = [0u8; 160];
 
-    for m in 0u8..22 {
+    for m in 0u8..23 {
         buf[0] = m;
         fuzz_one(&buf[..1]);
         fuzz_one(&buf);
@@ -312,8 +321,8 @@ fn main() {
             let mg = magics[((executed >> 3) as usize) % magics.len()].to_le_bytes();
             buf[1..5].copy_from_slice(&mg);
         }
-        // Explicitly sweep all 22 modes across the wire planes.
-        buf[0] = (executed % 22) as u8;
+        // Explicitly sweep all 23 modes across the wire planes.
+        buf[0] = (executed % 23) as u8;
         fuzz_one(&buf[..len]);
         executed += 1;
     }

@@ -29,6 +29,7 @@ object CaracalProto {
     const val CTRL_CURSOR_SHAPE = 12
     const val CTRL_WINDOW_ICON = 13
     const val CTRL_DND_DROP = 14
+    const val CTRL_DND_OUT = 15
     const val IME_PREEDIT_HAS_CURSOR = 1
     const val CTRL_MAX_CLIP_BYTES = 2 * 1024 * 1024
     const val CTRL_MAX_ICON_DIM = 128

@@ -324,7 +324,7 @@ internal class CaracalInputDispatcher(
 ) : CaracalSurfaceView.InputListener {
     private var surfaceWidth: Int = 0
     private var surfaceHeight: Int = 0
-    private var contentScale: Int = 1
+    private var contentScaleFixed16: Int = DisplayScalePolicy.SCALE_1X_FIXED16
     private val mouseButtons = MouseButtonTracker()
     @Volatile
     var rightClickArmed: Boolean = false
@@ -333,10 +333,15 @@ internal class CaracalInputDispatcher(
     private var activeTouchButton: Int = MouseButtonTracker.BTN_LEFT
     var onRightClickStateChanged: ((Boolean) -> Unit)? = null
 
-    fun setSurfaceSize(width: Int, height: Int, contentScale: Int = 1) {
+    fun setSurfaceSize(
+        width: Int,
+        height: Int,
+        contentScale: Int = 1,
+        scaleFixed16: Int = DisplayScalePolicy.scaleFixed16(contentScale),
+    ) {
         surfaceWidth = width
         surfaceHeight = height
-        this.contentScale = contentScale.coerceAtLeast(1)
+        contentScaleFixed16 = scaleFixed16.coerceAtLeast(DisplayScalePolicy.SCALE_1X_FIXED16)
     }
 
     fun toggleRightClickArmed(): Boolean {
@@ -397,7 +402,7 @@ internal class CaracalInputDispatcher(
         val (sx, sy) =
             mapPointerCoords(
                 event,
-                PointerViewport.of(viewSizeProvider(), surfaceWidth, surfaceHeight, contentScale),
+                PointerViewport.of(viewSizeProvider(), surfaceWidth, surfaceHeight, contentScaleFixed16),
                 windowToken,
             )
         return when (event.actionMasked) {
@@ -444,7 +449,7 @@ internal class CaracalInputDispatcher(
             coordsProvider = { event ->
                 mapPointerCoords(
                     event,
-                    PointerViewport.of(viewSizeProvider(), surfaceWidth, surfaceHeight, contentScale),
+                    PointerViewport.of(viewSizeProvider(), surfaceWidth, surfaceHeight, contentScaleFixed16),
                     windowToken,
                 )
             },
@@ -454,7 +459,7 @@ internal class CaracalInputDispatcher(
         val (sx, sy) =
             mapPointerCoords(
                 event,
-                PointerViewport.of(viewSizeProvider(), surfaceWidth, surfaceHeight, contentScale),
+                PointerViewport.of(viewSizeProvider(), surfaceWidth, surfaceHeight, contentScaleFixed16),
                 windowToken,
             )
         return when (event.actionMasked) {
@@ -484,7 +489,7 @@ internal class CaracalInputDispatcher(
         val (sx, sy) =
             mapPointerCoords(
                 event,
-                PointerViewport.of(viewSizeProvider(), surfaceWidth, surfaceHeight, contentScale),
+                PointerViewport.of(viewSizeProvider(), surfaceWidth, surfaceHeight, contentScaleFixed16),
                 windowToken,
             )
         val isTouch = (event.source and InputDevice.SOURCE_TOUCHSCREEN) != 0
@@ -555,11 +560,16 @@ private data class PointerViewport(
     val viewH: Int,
     val surfW: Int,
     val surfH: Int,
-    val contentScale: Int,
+    val contentScaleFixed16: Int,
 ) {
     companion object {
-        fun of(viewSize: Pair<Int, Int>, surfW: Int, surfH: Int, contentScale: Int): PointerViewport =
-            PointerViewport(viewSize.first, viewSize.second, surfW, surfH, contentScale)
+        fun of(
+            viewSize: Pair<Int, Int>,
+            surfW: Int,
+            surfH: Int,
+            contentScaleFixed16: Int,
+        ): PointerViewport =
+            PointerViewport(viewSize.first, viewSize.second, surfW, surfH, contentScaleFixed16)
     }
 }
 
@@ -581,9 +591,10 @@ private fun mapPointerCoords(
     val contentW = (packed ushr CONTENT_SIZE_SHIFT).toInt()
     val contentH = (packed and CONTENT_SIZE_MASK).toInt()
     return if (contentW > 0 && contentH > 0) {
-        val scale = viewport.contentScale.coerceAtLeast(1)
-        val targetLogicalW = (contentW / scale).coerceAtLeast(1)
-        val targetLogicalH = (contentH / scale).coerceAtLeast(1)
+        val targetLogicalW =
+            DisplayScalePolicy.logicalDimensionFixed16(contentW, viewport.contentScaleFixed16)
+        val targetLogicalH =
+            DisplayScalePolicy.logicalDimensionFixed16(contentH, viewport.contentScaleFixed16)
         InputEventMapper.scaleToContainSurface(
             event.x,
             event.y,

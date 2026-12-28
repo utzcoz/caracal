@@ -84,6 +84,14 @@ class CaracalHostService : Service() {
                     }
                 }
             }
+
+            override fun onDragOutRequested(token: Long, mime: String, data: ByteArray) {
+                mainHandler.post {
+                    CaracalWindowActivity.trackedActivities[token]?.get()?.let {
+                        startAndroidDragOut(it, mime, data)
+                    }
+                }
+            }
         }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -187,7 +195,11 @@ class CaracalHostService : Service() {
                     putExtra(CaracalWindowActivity.EXTRA_WINDOW_TITLE, title)
                 }
             val displayId = resolveLaunchDisplayId(activeTargetDisplayId)
-            val options = ActivityOptions.makeBasic().setLaunchDisplayId(displayId).toBundle()
+            val optionsBuilder = ActivityOptions.makeBasic().setLaunchDisplayId(displayId)
+            WindowBoundsStore.buildLaunchBounds(this, title)?.let { bounds ->
+                optionsBuilder.setLaunchBounds(bounds)
+            }
+            val options = optionsBuilder.toBundle()
             try {
                 startActivity(launch, options)
             } catch (e: SecurityException) {

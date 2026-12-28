@@ -76,6 +76,7 @@ pub const CTRL_IME_DELETE_SURROUNDING: u16 = 11;
 pub const CTRL_CURSOR_SHAPE: u16 = 12;
 pub const CTRL_WINDOW_ICON: u16 = 13;
 pub const CTRL_DND_DROP: u16 = 14;
+pub const CTRL_DND_OUT: u16 = 15;
 pub const IME_PREEDIT_HAS_CURSOR: u32 = 1;
 
 // Present plane constants.
@@ -1482,6 +1483,8 @@ mod tests {
                 size_of::<PresentGpuRef>() + size_of::<PresentDamage>()
                     <= PRESENT_TRAILER_BYTES as usize
             );
+            assert!(CTRL_DND_OUT == 15);
+            assert!(size_of::<CtrlDndDropHdr>() == 24);
         }
         let mut sv = [-1 as RawFd; 2];
         assert_eq!(

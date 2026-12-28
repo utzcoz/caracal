@@ -18,11 +18,16 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
+import kotlin.math.roundToInt
 
 internal object DisplayScalePolicy {
     const val SCALE_1X_FIXED16 = 65_536
+    const val QUARTER_SCALE_FIXED16 = SCALE_1X_FIXED16 / 4
     private const val HIDPI_THRESHOLD = 1.75f
     private const val SCALE_HIDPI = 2
+    private const val MIN_FRACTIONAL_SCALE = 1.0f
+    private const val MAX_FRACTIONAL_SCALE = 3.0f
+    private const val FRACTIONAL_STEPS_PER_UNIT = 4f
 
     fun computeScaleFactor(density: Float): Int = if (density >= HIDPI_THRESHOLD) SCALE_HIDPI else 1
 
@@ -30,6 +35,20 @@ internal object DisplayScalePolicy {
         if (physicalPx <= 0) 0 else (physicalPx / scaleFactor.coerceAtLeast(1)).coerceAtLeast(1)
 
     fun scaleFixed16(scaleFactor: Int): Int = scaleFactor.coerceAtLeast(1) * SCALE_1X_FIXED16
+
+    fun computeFractionalScaleFixed16(density: Float): Int {
+        val clamped = density.coerceIn(MIN_FRACTIONAL_SCALE, MAX_FRACTIONAL_SCALE)
+        val steps = (clamped * FRACTIONAL_STEPS_PER_UNIT).roundToInt()
+        return steps * QUARTER_SCALE_FIXED16
+    }
+
+    fun logicalDimensionFixed16(physicalPx: Int, scaleFixed16: Int): Int {
+        if (physicalPx <= 0) return 0
+        val denom = scaleFixed16.coerceAtLeast(SCALE_1X_FIXED16).toLong()
+        return ((physicalPx.toLong() * SCALE_1X_FIXED16.toLong() + denom / 2L) / denom)
+            .toInt()
+            .coerceAtLeast(1)
+    }
 }
 
 internal class DesktopBridgeSync(
@@ -131,8 +150,7 @@ internal class DesktopBridgeSync(
         val display = displayManager?.getDisplay(displayId) ?: return
         val mode = display.mode
         val metrics = context.createDisplayContext(display).resources.displayMetrics
-        val scaleFactor = DisplayScalePolicy.computeScaleFactor(metrics.density)
-        val scaleFixed16 = DisplayScalePolicy.scaleFixed16(scaleFactor)
+        val scaleFixed16 = DisplayScalePolicy.computeFractionalScaleFixed16(metrics.density)
         val refreshMhz = (mode.refreshRate * MHZ_PER_HZ).toInt()
         try {
             CaracalHostNative.nativeSendDisplayMetrics(

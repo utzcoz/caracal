@@ -91,8 +91,9 @@ class CaracalProtoTest {
                 CaracalProto.CTRL_CURSOR_SHAPE,
                 CaracalProto.CTRL_WINDOW_ICON,
                 CaracalProto.CTRL_DND_DROP,
+                CaracalProto.CTRL_DND_OUT,
             )
-        assertEquals((1..14).toList(), ctrlOps)
+        assertEquals((1..15).toList(), ctrlOps)
 
         val usbOps =
             listOf(

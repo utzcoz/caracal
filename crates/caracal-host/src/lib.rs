@@ -639,6 +639,7 @@ struct CallbackState {
     on_clipboard_mid: JMethodId,
     on_cursor_shape_mid: JMethodId,
     on_window_icon_mid: JMethodId,
+    on_drag_out_mid: JMethodId,
 }
 
 unsafe impl Send for CallbackState {}
@@ -653,6 +654,7 @@ impl CallbackState {
             on_clipboard_mid: ptr::null_mut(),
             on_cursor_shape_mid: ptr::null_mut(),
             on_window_icon_mid: ptr::null_mut(),
+            on_drag_out_mid: ptr::null_mut(),
         }
     }
 }
@@ -942,6 +944,68 @@ unsafe extern "C" fn on_window_icon_changed_trampoline(
     }
 }
 
+unsafe extern "C" fn on_drag_out_requested_trampoline(
+    token: u64,
+    mime_ptr: *const u8,
+    mime_len: usize,
+    data_ptr: *const u8,
+    data_len: usize,
+    _user_data: *mut libc::c_void,
+) {
+    let (vm, cb, mid) = {
+        let st = lock_unpoison(&CB_STATE);
+        (st.vm, st.cb_obj, st.on_drag_out_mid)
+    };
+    if vm.is_null() || cb.is_null() || mid.is_null() {
+        return;
+    }
+    let Some(guard) = AttachedEnv::acquire(vm) else {
+        return;
+    };
+    let env = guard.env;
+    let mime_slice = if mime_len > 0 && !mime_ptr.is_null() {
+        core::slice::from_raw_parts(mime_ptr, mime_len)
+    } else {
+        &[]
+    };
+    let Some(mime_cstr) = sanitize_mime_cstring(mime_slice) else {
+        return;
+    };
+    let Ok(data_len_j) = JSize::try_from(data_len) else {
+        return;
+    };
+    let jmime = jni_new_string_utf(env, mime_cstr.as_ptr());
+    if jmime.is_null() {
+        if jni_exception_check(env) {
+            jni_exception_clear(env);
+        }
+        return;
+    }
+    let jdata = jni_new_byte_array(env, data_len_j);
+    if jdata.is_null() {
+        jni_delete_local_ref(env, jmime);
+        if jni_exception_check(env) {
+            jni_exception_clear(env);
+        }
+        return;
+    }
+    if data_len_j > 0 && !data_ptr.is_null() {
+        jni_set_byte_array_region(env, jdata, 0, data_len_j, data_ptr.cast::<i8>());
+    }
+    let args = [
+        JValue { j: token as JLong },
+        JValue { l: jmime },
+        JValue { l: jdata },
+    ];
+    jni_call_void_method_a(env, cb, mid, args.as_ptr());
+    jni_delete_local_ref(env, jdata);
+    jni_delete_local_ref(env, jmime);
+    if jni_exception_check(env) {
+        jni_exception_clear(env);
+        log_warn("CaracalJNI: onDragOutRequested threw an exception");
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeStartBroker(
     env: *mut JNIEnv,
@@ -971,6 +1035,7 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeStart
 
     let mut new_cursor_shape_mid: JMethodId = ptr::null_mut();
     let mut new_window_icon_mid: JMethodId = ptr::null_mut();
+    let mut new_drag_out_mid: JMethodId = ptr::null_mut();
     if !callback.is_null() {
         let cb_cls = jni_get_object_class(env, callback);
         if cb_cls.is_null() {
@@ -1022,6 +1087,15 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeStart
         if new_window_icon_mid.is_null() {
             jni_exception_clear(env);
         }
+        new_drag_out_mid = jni_get_method_id(
+            env,
+            cb_cls,
+            c"onDragOutRequested".as_ptr(),
+            c"(JLjava/lang/String;[B)V".as_ptr(),
+        );
+        if new_drag_out_mid.is_null() {
+            jni_exception_clear(env);
+        }
         jni_delete_local_ref(env, cb_cls);
 
         new_cb = jni_new_global_ref(env, callback);
@@ -1037,6 +1111,7 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeStart
         prev_clipboard_mid,
         prev_cursor_shape_mid,
         prev_window_icon_mid,
+        prev_drag_out_mid,
     ) = {
         let mut st = lock_unpoison(&CB_STATE);
         let prev = (
@@ -1046,6 +1121,7 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeStart
             st.on_clipboard_mid,
             st.on_cursor_shape_mid,
             st.on_window_icon_mid,
+            st.on_drag_out_mid,
         );
         st.vm = vm;
         st.cb_obj = new_cb;
@@ -1054,6 +1130,7 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeStart
         st.on_clipboard_mid = new_clipboard_mid;
         st.on_cursor_shape_mid = new_cursor_shape_mid;
         st.on_window_icon_mid = new_window_icon_mid;
+        st.on_drag_out_mid = new_drag_out_mid;
         prev
     };
 
@@ -1063,6 +1140,7 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeStart
         on_clipboard_changed: Some(on_clipboard_changed_trampoline),
         on_cursor_shape_changed: Some(on_cursor_shape_changed_trampoline),
         on_window_icon_changed: Some(on_window_icon_changed_trampoline),
+        on_drag_out_requested: Some(on_drag_out_requested_trampoline),
         user_data: ptr::null_mut(),
     };
 
@@ -1076,6 +1154,7 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeStart
             st.on_clipboard_mid = prev_clipboard_mid;
             st.on_cursor_shape_mid = prev_cursor_shape_mid;
             st.on_window_icon_mid = prev_window_icon_mid;
+            st.on_drag_out_mid = prev_drag_out_mid;
         }
         if !new_cb.is_null() {
             jni_delete_global_ref(env, new_cb);
@@ -1113,6 +1192,9 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeStopB
         st.on_created_mid = ptr::null_mut();
         st.on_destroyed_mid = ptr::null_mut();
         st.on_clipboard_mid = ptr::null_mut();
+        st.on_cursor_shape_mid = ptr::null_mut();
+        st.on_window_icon_mid = ptr::null_mut();
+        st.on_drag_out_mid = ptr::null_mut();
         obj
     };
     if !cb.is_null() {
