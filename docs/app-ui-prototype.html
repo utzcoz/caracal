@@ -967,7 +967,7 @@
       "Acquire .migration.lock & drain active Wayland windows",
       "Back up Caracal-managed files under /usr/local/",
       "Atomically swap guest-overlay & guest-bins (rename)",
-      "Run schema v13 migration (overlay, fonts & portals)",
+      "Run schema v15 migration (overlay, portal D-Bus & Plasma)",
       "Verify protoVersion, compositor & libcaracal_shim.so"
     ];
 
@@ -999,7 +999,7 @@
       activeWindowApp: "Foot Terminal",
       diagLog: [
         "probe: available=true abi=arm64-v8a pageSize=4096 landlock_abi=11",
-        "runtime: debian=13.7 schema=13 user=caracal(1000:1000)",
+        "runtime: debian=13.7 schema=15 user=caracal(1000:1000)",
         "dns: 8.8.8.8, 1.1.1.1 (source=ConnectivityManager)",
         "Ready for diagnostics."
       ]
@@ -1157,7 +1157,7 @@
               ${done ? `<span class="chip tertiary">Ready</span>` : loadingIndicatorHtml(true)}
             </div>
             <div class="row wrap" style="gap:6px;">
-              <span class="chip primary">Schema v12 → v13</span>
+              <span class="chip primary">Schema v14 → v15</span>
               <span class="chip subtle">Debian 13.7 · ${state.arch}</span>
               <span class="chip tertiary">caracal (uid 1000)</span>
             </div>
@@ -1312,7 +1312,7 @@
       return `
         <div class="row-between">
           <h1 class="headline-sm">Settings</h1>
-          <span class="chip subtle">Schema v13</span>
+          <span class="chip subtle">Schema v15</span>
         </div>
 
         ${renderSystemUpdatesCard()}
@@ -1323,7 +1323,7 @@
             <div class="kv-list">
               <div class="kv-row">
                 <span class="kv-key">Distribution<span class="kv-sub">Independent apt updates</span></span>
-                <span class="kv-val">Debian 13.7 · Schema v13</span>
+                <span class="kv-val">Debian 13.7 · Schema v15</span>
               </div>
               <div class="kv-row">
                 <span class="kv-key">Architecture</span>
@@ -1426,7 +1426,7 @@
             </div>
           </div>
           <div class="term-body">
-            <div><span class="term-accent">Caracal</span> Debian 13.7 (trixie) · ${state.arch} · Schema v13</div>
+            <div><span class="term-accent">Caracal</span> Debian 13.7 (trixie) · ${state.arch} · Schema v15</div>
             <div class="term-dim">Landlock ABI 11 (profile=user) · DNS: 8.8.8.8, 1.1.1.1</div>
             <div>&nbsp;</div>
             <div><span class="term-prompt">caracal@caracal:~$</span> id</div>
@@ -1534,7 +1534,7 @@
           state.migStepIdx = idx;
           if (pct === 100) {
             state.migrating = false;
-            showToast("Runtime migrated to Schema v13");
+            showToast("Runtime migrated to Schema v15");
           }
           render();
         }, (i + 1) * 650));

@@ -8,7 +8,7 @@ The canonical wire protocol definitions live in [`crates/caracal-proto/src/lib.r
 - **Byte order and alignment:** Fixed-size `#[repr(C)]` little-endian structs (`PROTO_VERSION = 1`) with compile-time `size_of::<T>()` assertions.
 - **Envelope:** Framed control/RPC planes start with `MsgHdr` (16 bytes: `magic: u32`, `version: u16`, `msg_type: u16`, `payload_len: u32`, `flags: u32`) followed by `payload_len` bytes. Hard caps reject oversized frames before allocation.
 - **File descriptors:** Passed strictly via `SCM_RIGHTS` (`recv_with_fds` / `send_with_fds`) with an explicit expected count per message type. Unexpected or excess fds are closed and treated as protocol errors.
-- **Trust boundary:** Host parsers treat guest peers as lower-trust input; all wire planes are exercised by the 18-mode `caracal-fuzz-proto` harness and cross-UID `SO_PEERCRED` regression tests (see [docs/security.md](security.md)).
+- **Trust boundary:** Host parsers treat guest peers as lower-trust input; all wire planes are exercised by the 19-mode `caracal-fuzz-proto` harness and cross-UID `SO_PEERCRED` regression tests (see [docs/security.md](security.md)).
 - **Socket partitioning:** `ctrl.sock`, `input.sock`, `present.sock`, and `audio_*.sock` live under `/run/caracal-host/session/` (session processes only); `camera.sock`, `usb.sock`, `portal.sock`, and `gpu.sock` live under `/run/caracal-host/caps/` and are bind-mounted individually per app sandbox (`gpu.sock` and `portal.sock` by default; `camera.sock` and `usb.sock` opt-in).
 
 ## Planes
@@ -42,7 +42,7 @@ flowchart TD
         Comp["caracal-compositor"]
         AudioFwd["caracal-audio-fwd (PulseAudio FIFOs)"]
         Shim["libcaracal_shim.so & caracal-gpu-probe"]
-        Portals["caracal-notify / secret / open-url / print / open-file / save-file"]
+        Portals["caracal-xdg-portal & caracal-notify / secret / open-url / print / open-file / save-file"]
         TBGuest["caracal-tracebox (late_binds)"]
     end
 
@@ -94,7 +94,7 @@ sequenceDiagram
 
     Note over Host,Comp: Control Plane — ctrl.sock (CRCW)
     Host->>Comp: CTRL_WINDOW_CREATE (window_token)
-    Host->>Comp: CTRL_DISPLAY_METRICS / CLIPBOARD_SET / IME_COMMIT
+    Host->>Comp: CTRL_DISPLAY_METRICS / CLIPBOARD_SET / IME_COMMIT / IME_PREEDIT / IME_DELETE_SURROUNDING
 
     Note over Host,Comp: Present Plane — present.sock (CRDB / CRTR)
     Comp->>Host: PresentHello (window_token)
@@ -142,7 +142,7 @@ sequenceDiagram
 
 | Plane | Socket path | Magic | Guest peer | Structs, framing & payload | Limits / timeouts |
 | --- | --- | --- | --- | --- | --- |
-| Control | `session/ctrl.sock` | `CRCW` (`0x5743_5243`) | `caracal-compositor` | `MsgHdr` (16 B) + `CtrlWindowCreate` (152 B), `CtrlWindowResize` (24 B), `CtrlWindowId` (8 B), `CtrlDisplayMetrics` (24 B), `CtrlClipboardHdr` (16 B), `CtrlImeCommitHdr` (16 B); opcodes `CTRL_WINDOW_CREATE` (1), `DESTROY` (2), `TITLE` (3), `RESIZE` (4), `ACTIVATE` (5), `DISPLAY_METRICS` (6), `EXEC_COMMAND` (7), `CLIPBOARD_SET` (8), `IME_COMMIT` (9). | `CTRL_MAX_EXEC_BYTES` = 16 KiB; `CTRL_MAX_CLIP_BYTES` = 64 KiB; `CTRL_MAX_CURSOR_DIM` = 256 px; MIME <= 256 B; dims `<= 16384 px`. |
+| Control | `session/ctrl.sock` | `CRCW` (`0x5743_5243`) | `caracal-compositor` | `MsgHdr` (16 B) + `CtrlWindowCreate` (152 B), `CtrlWindowResize` (24 B), `CtrlWindowId` (8 B), `CtrlDisplayMetrics` (24 B), `CtrlClipboardHdr` (16 B), `CtrlImeCommitHdr` (16 B, reused by `IME_PREEDIT` with `IME_PREEDIT_HAS_CURSOR`), `CtrlImeDeleteSurrounding` (16 B); opcodes `CTRL_WINDOW_CREATE` (1), `DESTROY` (2), `TITLE` (3), `RESIZE` (4), `ACTIVATE` (5), `DISPLAY_METRICS` (6), `EXEC_COMMAND` (7), `CLIPBOARD_SET` (8), `IME_COMMIT` (9), `IME_PREEDIT` (10), `IME_DELETE_SURROUNDING` (11). | `CTRL_MAX_EXEC_BYTES` = 16 KiB; `CTRL_MAX_CLIP_BYTES` = 64 KiB; `CTRL_MAX_CURSOR_DIM` = 256 px; MIME <= 256 B; dims `<= 16384 px`. |
 | Input | `session/input.sock` | `CRNP` (`0x504E_5243`) | `caracal-compositor` | Fixed 36-byte `InputMsg`: `INPUT_KEY` (1, `INPUT_KEY_HAS_MODS` + XKB modifier bits `SHIFT`/`LOCK`/`CTRL`/`ALT`/`NUM`/`SUPER`), `INPUT_PTR_MOTION` (2), `INPUT_PTR_BUTTON` (3, incl. `INPUT_BTN_TAP`), `INPUT_PTR_AXIS` (4, `INPUT_AXIS_FIXED256`, `INPUT_AXIS_DEFER_FRAME`), `INPUT_TOUCH_*` (5..9), `INPUT_PINCH_*` (10..12), `INPUT_PTR_LEAVE` (13). Single-byte `INPUT_READY` (`1`) ack back to host. | Fixed 36 B records; non-blocking separation from `ctrl.sock`. |
 | Present | `session/present.sock` | `CRDB` (`0x4244_5243`) / `CRTR` (`0x5254_5243`) | `caracal-compositor` | Client sends `PresentHello` (16 B, explicit `window_token`, optional `PRESENT_HELLO_SWAPCHAIN`). Host replies with `PresentMeta` (28 B, `PRESENT_FMT_SWAPCHAIN` count=3 with optional `PRESENT_FMT_BGRA_PASSTHROUGH` / `PRESENT_FMT_SLOT_DAMAGE` / `PRESENT_FMT_AHB_ZERO_COPY` flags, or `PRESENT_FMT_RGBA8888` count=1) + `SCM_RIGHTS` fds. Swapchain exchanges 4 B `PresentFrame` (`'F'`, slot, flags incl. `PRESENT_FRAME_HAS_FENCE`/`SETTLED`/`BGRA`/`OPAQUE`/`HAS_DAMAGE`/`GPU_RES` + optional acquire fence via non-blocking fd recv and 32 B `PresentDamage` or `PresentGpuRef` in the 64 B slot trailer, with resize generation tagging on zero-copy slots) and 4 B `PresentRelease` (`'R'`, slot, flags + optional release fence or `PRESENT_REL_UNUSABLE`). `MEMFD` uses 64 B `PresentTrailer` (`CRTR`) + 1 B `PRESENT_ACK`. | 1..3 fds max; `CRTR` 3-phase bounded lock (`1024` spins, `16` `sched_yield()`, `250 us` sleep, `100 ms` deadline). |
 | Audio out / in | `session/audio_out.sock`, `session/audio_in.sock` | Raw PCM | `caracal-audio-fwd` | Unframed interleaved `s16le`, `AUDIO_RATE` = 48 kHz, `AUDIO_CHANNELS` = 2 (`AUDIO_BYTES_PER_FRAME` = 4 B) between PulseAudio pipe FIFOs and `crates/caracal-host/src/audio_aaudio.rs` (`AAudio`). | Fixed sample rate; 64 KiB ring buffer (~341 ms); idle suspend releases mic. |
@@ -150,7 +150,7 @@ sequenceDiagram
 | USB / Block | `caps/usb.sock` | `CRUS` (`0x5355_5243`) / `CRBK` (`0x4B42_5243`) | `libcaracal_shim.so` | `UsbReq` (32 B) / `UsbResp` (24 B) (`USB_OP_LIST`..`USB_OP_BULK_IO` 1..5, with host `on_usb_request` callback routing and request payload forwarding for `OPEN` (2), `CLOSE` (3), `CONTROL` (4), and `BULK_IO` (5)) and `UsbBlkReq` (24 B) (`UBLK_OP_INFO`..`UBLK_OP_WRITE` 1..3) with `SCM_RIGHTS` fd handoff where applicable. | `USB_BLK_MAX_IO_BYTES` = 1 MiB per RPC chunk. |
 | GPU | `caps/gpu.sock` | `CRGS` (`0x5347_5243`) | `libcaracal_shim.so` / `caracal-gpu-probe` | 64-byte `GpuReq` / 32-byte `GpuResp`: `GPU_OP_PING` (1), `GET_PARAM` (2), `GET_CAPS` (3), `CONTEXT_INIT` (4), `RESOURCE_CREATE_3D` (5), `RESOURCE_CREATE_BLOB` (6), `RESOURCE_UNREF` (7), `RESOURCE_INFO` (8), `EXPORT_BLOB` (9), `IMPORT_FD` (10), `EXECBUFFER` (11), `TRANSFER_TO_HOST` (12), `TRANSFER_FROM_HOST` (13), `WAIT` (14), `EXPORT_AHB` (15), `IMPORT_AHB` (16). Flags: `GPU_FLAG_EXPORT_TOKEN` (1), `GPU_FLAG_RELEASE_TOKEN` (2), `GPU_FLAG_DAMAGE_RECT` (4), `GPU_FLAG_RETURN_FENCE` (8), plus `CARACAL_DMABUF_MOD_VENDOR` modifier token, persistent mmap scatter-gather transfers, and async unlock fences. Passes dma-buf/memfd, `AHardwareBuffer`, and `sync_file` fds via `SCM_RIGHTS`. | `GPU_MAX_PAYLOAD` = 16 MiB; status codes `GPU_STATUS_OK`..`GPU_STATUS_ERR_UNSUPPORTED` (0..3). |
 | Late binds | `CARACAL_LATE_BINDS_SOCK` | `CRLB` (`0x424C_5243`) | `libcaracal_tracebox.so` (`late_binds.rs`) | 24-byte `BindMountReq` (`BIND_OP_ADD` = 1, `BIND_OP_REMOVE` = 2, `BIND_FLAG_READONLY` = 1) followed by host and guest path bytes. | Paths absolute, no NUL bytes, max 4096 B; read-only targets return `-EROFS` on writes. |
-| Portal | `caps/portal.sock` | `CRPT` (`0x5450_5243`) | `caracal-notify`, `caracal-secret`, `caracal-open-url`, `caracal-print`, `caracal-open-file`, `caracal-save-file` | 16-byte `PortalHdr` (`PORTAL_OP_NOTIFY`..`PORTAL_OP_SAVE_FILE` 1..10; `PORTAL_OP_OPEN_FILE` = 9, `PORTAL_OP_SAVE_FILE` = 10, `PORTAL_OP_MAX` = 10) followed by UTF-8/binary payload. | Payload `<= CTRL_MAX_CLIP_BYTES` (64 KiB); `OPEN_URL` accepts `http://`/`https://` only. |
+| Portal | `caps/portal.sock` | `CRPT` (`0x5450_5243`) | `caracal-xdg-portal` (`org.freedesktop.portal.Desktop`), `caracal-notify`, `caracal-secret`, `caracal-open-url`, `caracal-print`, `caracal-open-file`, `caracal-save-file` | 16-byte `PortalHdr` (`PORTAL_OP_NOTIFY`..`PORTAL_OP_SAVE_FILE` 1..10; `PORTAL_OP_OPEN_FILE` = 9, `PORTAL_OP_SAVE_FILE` = 10, `PORTAL_OP_MAX` = 10) followed by UTF-8/binary payload. | Payload `<= CTRL_MAX_CLIP_BYTES` (64 KiB); `OPEN_URL` accepts `http://`/`https://` only. |
 
 ## Differences from ad-hoc protocols
 

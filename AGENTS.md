@@ -15,10 +15,10 @@ Caracal is a clean-room, open-source Linux desktop runtime that runs GPU-acceler
   - `caracal-proto`: shared wire protocol, layout asserts, RW-lock, `SCM_RIGHTS`, fuzzer
   - `caracal-loader`: `#![no_std]` static-PIE ELF loader (zero `DT_NEEDED`, `x86_64` + `aarch64`)
   - `caracal-tracebox`: `ptrace` + `seccomp-BPF` + Landlock + `SIGSYS` + `--anon-exec` + `CRLB` late-binds
-  - `caracal-shim`: `LD_PRELOAD` `cdylib` (`libcaracal_shim.so`: SysV IPC + V4L2 camera)
+  - `caracal-shim`: `LD_PRELOAD` `cdylib` (`libcaracal_shim.so`: SysV IPC, V4L2 camera, `CARACAL_VIRT_UID`/`GID` fast path)
   - `caracal-host`: Android JNI `cdylib` (broker, swapchain, `ANativeWindow`, AAudio, bridges)
   - `caracal-gpu`: isolated `:gpu` `CRGS` Vulkan/`AHardwareBuffer` RPC server and probe
-  - `caracal-compositor`: pure-Rust Wayland compositor, quirks, XWayland/IME, clipboard, `caracal-audio-fwd`
+  - `caracal-compositor`: pure-Rust Wayland compositor, quirks, XWayland/IME, clipboard, `caracal-xdg-portal`, `caracal-audio-fwd`
 - `android/` — Kotlin Android project (Gradle, AGP, Jetpack Compose, Material 3, Robolectric, Android NDK, `play` & `foss` flavors):
   - `:core-protocol`, `:backend-api`, `:backend-tracebox`, `:backend-shizuku`, `:backend-avf`, `:backend-root`, `:gpu-host`, `:bridge-template`, `:app`
 - `catalog/` — Ed25519-signed v2 app store catalog (`catalog.json`, `schema.json`, `catalog.sig`, `pubkey.ed25519`, `verify-catalog.sh`)

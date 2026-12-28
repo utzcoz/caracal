@@ -40,8 +40,8 @@ flowchart TB
 
     subgraph Guest["Debian 13 (trixie/slim) Userspace"]
         Comp["caracal-compositor (pure-Rust Wayland + extensions + XWayland + quirks + IME + clipboard)"]
-        Shim["libcaracal_shim.so (pure-Rust LD_PRELOAD: SysV IPC, V4L2, GPU/USB hooks)"]
-        Daemons["Shared D-Bus / PulseAudio / caracal-audio-fwd / portals (notify, print, secret, open/save-file)"]
+        Shim["libcaracal_shim.so (pure-Rust LD_PRELOAD: SysV IPC, V4L2, GPU/USB, virt UID/GID fast path)"]
+        Daemons["Shared D-Bus / caracal-xdg-portal / PulseAudio / caracal-audio-fwd / portals"]
         Apps["Linux Desktop Apps (Qt/KDE, Wayland-native, Electron/Chromium, X11, CLI)"]
     end
 
@@ -109,10 +109,10 @@ Android 10+ SELinux blocks `untrusted_app` from calling `execve()` on writable f
 
 | Component | Crate / Location | Role |
 | --- | --- | --- |
-| `libcaracal_tracebox.so` | `crates/caracal-tracebox` (`nativeLibraryDir`) | Pure-Rust supervisor using `ptrace(PTRACE_SEIZE)` and `PTRACE_O_TRACESECCOMP` so only path (incl. `mknodat`/`mknod` and `*xattr`), `execve`/`execveat`, `bind`/`connect`, virtual credential syscalls, and file-backed `--anon-exec` `mmap` syscalls trap (`clone3`/`close_range`/`openat2` return `-ENOSYS`). Generalizes `-0` into `VirtCred` (`--uid`, `--gid`, `--groups`) with virtual DAC `-EACCES`, supports `-b host:guest:ro` / `--ro-bind` and `--no-net`, applies ABI-v1–v5 Landlock profiles (`--landlock-profile=none\|user\|compositor\|admin`, incl. `IOCTL_DEV` and TCP deny), rewrites `x86_64` and `aarch64` (`faccessat2`/`fchmodat2`) `SIGSYS` traps, short-circuits `/sys/dev/block` and `dm-*` Android SELinux probes, preserves early child state with deferred signals during syscall injection, reuses path scratch buffers, and handles `CRLB` late binds (`BIND_FLAG_READONLY` -> `-EROFS`). |
+| `libcaracal_tracebox.so` | `crates/caracal-tracebox` (`nativeLibraryDir`) | Pure-Rust supervisor using `ptrace(PTRACE_SEIZE)` and `PTRACE_O_TRACESECCOMP` so only path (incl. `mknodat`/`mknod`, `fchdir`, and `*xattr`), `execve`/`execveat`, `bind`/`connect`, virtual credential syscalls, and file-backed `--anon-exec` `mmap` syscalls trap (`clone3`/`close_range`/`openat2` return `-ENOSYS`). Generalizes `-0` into `VirtCred` (`--uid`, `--gid`, `--groups`) with virtual DAC `-EACCES`, caches per-PID `cwd` (invalidated on `chdir`/`fchdir` and exit), classifies `SYS_fstat` ownership with zero allocations via cached rootfs bytes, supports `-b host:guest:ro` / `--ro-bind` and `--no-net`, applies ABI-v1–v5 Landlock profiles (`--landlock-profile=none\|user\|compositor\|admin`, incl. `IOCTL_DEV` and TCP deny), rewrites `x86_64` and `aarch64` (`faccessat2`/`fchmodat2`) `SIGSYS` traps, short-circuits `/dev/block*`, `/sys/dev/block*`, `/sys/firmware/acpi*`, and `dm-*` Android SELinux probes, preserves early child state with deferred signals during syscall injection, reuses path scratch buffers, and handles `CRLB` late binds (`BIND_FLAG_READONLY` -> `-EROFS`). |
 | `libcaracal_loader.so` | `crates/caracal-loader` (`nativeLibraryDir`) | `#![no_std]` static-PIE ELF loader with zero `DT_NEEDED` dependencies (`x86_64` and `aarch64`). Intercepted guest `execve`/`execveat` redirects here to map `PT_LOAD` and `PT_INTERP`, construct `auxv`, and jump to the guest dynamic linker. |
-| `libcaracal_shim.so` | `crates/caracal-shim` (`LD_PRELOAD`) | Pure-Rust `cdylib` emulating SysV IPC (`shm*`, `sem*`, `ftok`) via local `/dev/shm/caracal_{shm,sem}_*` files and implementing virtual V4L2 `/dev/video0` camera bridging (`v4l2.rs`). |
-| `CaracalSlot0..15Service` | `android/app` (`:slot_0..15`) | Runs app subtrees in separate Android processes for crash isolation and per-app LMKD `oom_score_adj` priority. Tracked via `SlotManager` with `DeathRecipient` cleanup and crash counts. |
+| `libcaracal_shim.so` | `crates/caracal-shim` (`LD_PRELOAD`) | Pure-Rust `cdylib` emulating SysV IPC (`shm*`, `sem*`, `ftok`) via local `/dev/shm/caracal_{shm,sem}_*` files, implementing virtual V4L2 `/dev/video0` camera bridging (`v4l2.rs`), and providing a `CARACAL_VIRT_UID`/`CARACAL_VIRT_GID` `OnceLock` fast path for `getuid`/`geteuid`/`getgid`/`getegid`. |
+| `CaracalSlot0..15Service` | `android/app` (`:slot_0..15`) | Runs desktop app subtrees directly in separate Android processes via Binder RPC (`TRANSACT_LAUNCH_PROCESS`, `TRANSACT_IS_RUNNING`, `TRANSACT_STOP_PROCESS`) for crash isolation and per-app LMKD `oom_score_adj` priority, with automatic fallback and `DeathRecipient` cleanup/crash counting in `SlotManager`. |
 
 Memory access inside `crates/caracal-tracebox/src/mem_io.rs` tries `process_vm_readv`/`process_vm_writev` first and switches cleanly to `PTRACE_PEEKDATA`/`PTRACE_POKEDATA` if denied (`EPERM`/`ENOSYS`) on hardened vendor kernels.
 
@@ -206,9 +206,9 @@ The 64-byte `MEMFD` trailer (`PresentTrailer` / `CRTR`) uses a three-phase bound
 
 - **Zero-Install Mode (default, Play Store safe):** `CaracalWindowActivity` declares `documentLaunchMode="always"`, `resizeableActivity="true"`, full `configChanges`, and desktop default `<layout>` bounds (`960dp` x `640dp`). `ActivityOptions.setLaunchBounds()` places freeform windows on Android Desktop Mode and Samsung DeX. `TaskDescription` sets title and icon dynamically; `ShortcutHelper` pins shortcuts.
 - **Bridge APK Mode (optional, `foss` flavor):** `android/bridge-template/` provides a pure-Kotlin template builder (`BridgeApkBuilder`), APK Signature Scheme v2 ECDSA-SHA256 (`secp256r1`, `0x7109871a`, `0x0201`) signer (`ApkSchemeV2Signer`), and constant-time certificate digest verifier (`BridgeCallerVerifier`).
-- **Pure-Rust compositor (`crates/caracal-compositor/`):** Zero runtime dependency on `libwayland-*`, `libpixman-*`, or `libffi` (enforced by `scripts/test-local.sh`). Includes `--version-json` for startup protocol checks, Wayland desktop extensions (`xdg_popup`/`xdg_positioner`, `xdg_toplevel` lifecycle, `zxdg_decoration_manager_v1`, `wp_viewporter`, `wp_fractional_scale_manager_v1`, `wp_cursor_shape_manager_v1`, non-blocking `zwp_primary_selection_device_manager_v1`, `zwp_relative_pointer_manager_v1`, `zwp_pointer_constraints_v1`, `xdg_activation_v1`, `zwp_linux_dmabuf_v1`, `StartDrag` cancellation), XWayland support (`xwayland.rs`), per-app quirk profiles (`quirks.rs`, incl. Qt6 LibreOffice), `xkbcomp`-validated keymap (`keymap.rs`), bidirectional clipboard (`clipboard.rs`), IME (`ime.rs`), shared session D-Bus (`/run/user/1000/bus`), and `caracal-audio-fwd`.
+- **Pure-Rust compositor (`crates/caracal-compositor/`):** Zero runtime dependency on `libwayland-*`, `libpixman-*`, or `libffi` (enforced by `scripts/test-local.sh`). Includes `--version-json` for startup protocol checks, Wayland desktop extensions (`xdg_popup`/`xdg_positioner`, `xdg_toplevel` lifecycle with non-zero `Maximized`/`Fullscreen` configure guards, `zxdg_decoration_manager_v1`, `wp_viewporter`, `wp_fractional_scale_manager_v1`, `wp_cursor_shape_manager_v1`, non-blocking `zwp_primary_selection_device_manager_v1`, `zwp_relative_pointer_manager_v1`, `zwp_pointer_constraints_v1`, `xdg_activation_v1`, `zwp_linux_dmabuf_v1`, `StartDrag` cancellation), automatic `present.sock` reconnect on disconnected mapped surfaces, XWayland support (`xwayland.rs`), per-app quirk profiles (`quirks.rs`, incl. Qt6 LibreOffice), `xkbcomp`-validated keymap (`keymap.rs`), bidirectional clipboard (`clipboard.rs`), IME (`ime.rs`), shared session D-Bus (`/run/user/1000/bus`), pure-Rust `caracal-xdg-portal` (`org.freedesktop.portal.Desktop` D-Bus 1.0 daemon bridging `Settings`, `OpenURI`, `Notification`, `FileChooser`, `Print`, and `ScreenCast` with `caracal-theme` color-scheme sync and activation-queue preservation), and `caracal-audio-fwd`.
 - **Display scaling:** `CtrlDisplayMetrics` pushes live width, height, fractional scale, DPI, and refresh rate over `ctrl.sock`, and `CTRL_WINDOW_ACTIVATE` synchronizes focus.
-- **Input and IME:** Separate `input.sock` carries fixed 36-byte `InputMsg` records driven by `InputEventMapper.kt` (evdev keys with `INPUT_KEY_HAS_MODS` and XKB modifiers, pointer motion/hover leave `INPUT_PTR_LEAVE`, buttons incl. `INPUT_BTN_TAP`, fixed-256 scroll axes `INPUT_AXIS_FIXED256`, touch, and pinch gestures).
+- **Input and IME:** Separate `input.sock` carries fixed 36-byte `InputMsg` records driven by `InputEventMapper.kt` (evdev keys with `INPUT_KEY_HAS_MODS` and XKB modifiers, pointer motion/hover leave `INPUT_PTR_LEAVE`, buttons incl. `INPUT_BTN_TAP`, fixed-256 scroll axes `INPUT_AXIS_FIXED256`, touch, and pinch gestures). `CaracalSurfaceView` forwards full CJK composing preedit (`CTRL_IME_PREEDIT` with UTF-8 cursor byte offset) and `CTRL_IME_DELETE_SURROUNDING` over `ctrl.sock` to Wayland `zwp_text_input_v3`.
 - **Adaptive UI, themes & localization:** Material 3 Adaptive UI supports system/light/dark themes, multi-language localization (`en`, `zh-CN`, `zh-HK`, `zh-TW`), configurable Debian APT & rootfs mirrors (`MirrorSettingsActivity`), and Settings cards for Permissions & Capabilities (`CapabilityPreferences`), Shared Android Folders, and Runtime Backend selection.
 
 ## 6. System bridges and open catalog
@@ -222,8 +222,9 @@ The 64-byte `MEMFD` trailer (`PresentTrailer` / `CRTR`) uses a three-phase bound
 | USB | `UsbManager` + `UsbBridgeHelper` (`onUsbRequest`) | `usb.sock` (`CRUS` / `CRBK`) | Opt-in `usb.sock` toggle; no root required; device listing, open/close, control/bulk I/O, and block RPC up to 1 MiB. |
 | Printing | `CaracalBridgeManager` + `PortalPrintHelper` (`PrintManager` / `PrintDocumentAdapter`) | `guest-overlay/usr/local/bin/caracal-print` | Routes guest PDF print jobs to Android host print sheet. |
 | Notifications & secrets | `NotificationManager`, `SecretStore` (`AndroidKeyStore` AES-256-GCM) | `caracal-notify`, `caracal-secret` | No plaintext secrets stored on disk (`filesDir/secrets.enc`). |
+| XDG Desktop Portal | `CaracalBridgeManager` + `PortalFileChooserActivity` + `PortalPrintHelper` + `ScreencastService` | `caracal-xdg-portal` (`org.freedesktop.portal.Desktop`) | Pure-Rust D-Bus 1.0 portal daemon bridging `Settings` (`caracal-theme` color-scheme sync), `OpenURI`, `Notification`, `FileChooser`, `Print`, and `ScreenCast` to `caps/portal.sock` with activation-queue preservation. |
 | URLs and OAuth | `CaracalBridgeManager.parseAllowedWebUri` | `caracal-open-url` | Restricts opened links strictly to `http://` and `https://`. |
-| Telemetry & fonts | `ProcTelemetryUpdater` | `64-caracal-cjk.conf`, `kdeglobals` | Live `:ro`-bound `/proc/{uptime,loadavg,stat}`, CJK/symbol/emoji fontconfig fallbacks, and full BreezeDark KDE palette. |
+| Telemetry & fonts | `ProcTelemetryUpdater` | `64-caracal-cjk.conf`, `kdeglobals` | Writes live `/proc/{uptime,loadavg,stat}` into `files/run/proc` bound read-only at `/run/caracal-host/proc:ro` so atomic updates survive Landlock; CJK/symbol/emoji fontconfig fallbacks and BreezeDark KDE palette. |
 | Catalog and `.deb` | `CatalogManager`, `DebInstallerActivity`, `DebianMirrorConfig` | `caracal-apt` / `dpkg` wrappers + `sudo` | Ed25519-verified 102-app `catalog/catalog.json` against pinned `catalog/pubkey.ed25519`, mirror presets, and confirmation dialog for local `.deb` installs. |
 
 ## 7. Security model summary
@@ -236,13 +237,13 @@ See [docs/security.md](security.md) for the complete threat model, trust boundar
 caracal/
 ├── Cargo.toml                  # Pure-Rust workspace (Apache-2.0, edition 2021)
 ├── crates/
-│   ├── caracal-proto/          # Shared wire protocol, layout asserts, RW-lock, SO_PEERCRED, SCM_RIGHTS, 18-mode fuzzer
+│   ├── caracal-proto/          # Shared wire protocol, layout asserts, RW-lock, SO_PEERCRED, SCM_RIGHTS, 19-mode fuzzer
 │   ├── caracal-loader/         # #![no_std] static-PIE ELF loader (zero DT_NEEDED, x86_64 + aarch64)
 │   ├── caracal-tracebox/       # ptrace + seccomp-BPF + Landlock + SIGSYS + --anon-exec + CRLB supervisor
-│   ├── caracal-shim/           # LD_PRELOAD cdylib (libcaracal_shim.so: SysV IPC + V4L2 camera bridge)
+│   ├── caracal-shim/           # LD_PRELOAD cdylib (libcaracal_shim.so: SysV IPC, V4L2 camera, CARACAL_VIRT_UID/GID fast path)
 │   ├── caracal-host/           # Android JNI cdylib (broker, GLES/SurfaceControl, AAudio, camera/USB/portal bridges)
 │   ├── caracal-gpu/            # Isolated :gpu 16-opcode CRGS Vulkan/zero-copy AHardwareBuffer server + guest probe
-│   └── caracal-compositor/     # Pure-Rust Wayland compositor + extensions, XWayland, quirks, IME, clipboard, caracal-audio-fwd
+│   └── caracal-compositor/     # Pure-Rust Wayland compositor + extensions, XWayland, quirks, IME, clipboard, caracal-xdg-portal, caracal-audio-fwd
 ├── android/                    # Gradle + Kotlin (src/main/kotlin), Spotless + zero-baseline Detekt
 │   ├── core-protocol/          # JNI/Kotlin bindings for caracal-proto
 │   ├── backend-api/            # RuntimeBackend interface + capability probing
@@ -255,7 +256,7 @@ caracal/
 │   └── app/                    # Compose/Android UI, play & foss flavors, :slot_0..15, bridges, catalog
 ├── catalog/                    # Ed25519-signed catalog.json, catalog.sig, pubkey.ed25519, schema.json, verify-catalog.sh
 ├── prebuilts/                  # Reproducible scripts for Mesa Zink/Venus, compositor/shim, Debian 13 rootfs
-├── guest-overlay/              # Debian 13 scripts (apt/dpkg/sudo/notify/open-url/print/open-file/save-file/secret/kde-session), fonts, BreezeDark kdeglobals, PulseAudio, policy-rc.d
+├── guest-overlay/              # Debian 13 scripts (apt/dpkg/sudo/notify/open-url/print/open-file/save-file/secret/kde-session), org.freedesktop.portal.Desktop.service, fonts, BreezeDark kdeglobals, PulseAudio, policy-rc.d
 ├── scripts/                    # build-native.sh, build-guest-arm64.sh, test-local.sh, test-device.sh, test-catalog-render.sh, run-showcase.sh, check-commit-msg.sh, generate-release-notes.sh, generate-signing-key.sh
 └── docs/                       # app-ui-prototype.html, linux-subsystem-update-and-users.md, architecture.md, protocol.md, security.md
 ```
