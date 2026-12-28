@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import dev.caracal.backend.api.BackendCapabilities
 import dev.caracal.backend.api.ExecResult
 import dev.caracal.backend.shizuku.ShizukuBackend
+import dev.caracal.backend.tracebox.DebianMirrorSelection
 import dev.caracal.backend.tracebox.HostDnsResolver
 import dev.caracal.backend.tracebox.RootfsProvisioner
 import dev.caracal.backend.tracebox.SubsystemMigrator
@@ -360,5 +361,82 @@ internal object MainStoreOps {
             File(activity.filesDir, "rootfs.tar.gz").delete()
             activity.runOnUiThread { onDone() }
         }
+    }
+
+    fun downloadMesaPackAsync(
+        activity: ComponentActivity,
+        executor: ExecutorService,
+        hostArch: HostArchitecture,
+        mirrorSelection: DebianMirrorSelection,
+        onProgress: (Long, Long) -> Unit,
+        onDone: (Result<MesaPackStatus>) -> Unit,
+    ) {
+        val rootfs = File(activity.filesDir, "rootfs")
+        val url = MesaPackDownloader.defaultManifestUrl(hostArch)
+        executor.execute {
+            val result =
+                MesaPackDownloader.downloadAndInstall(url, rootfs, mirrorSelection) { done, total ->
+                    activity.runOnUiThread { onProgress(done, total) }
+                }
+            activity.runOnUiThread { onDone(result) }
+        }
+    }
+}
+
+internal fun buildMainPermissionsCallbacks(
+    activity: ComponentActivity,
+    onRequestPermission: (String) -> Unit,
+    onCameraChanged: (Boolean) -> Unit,
+    onUsbChanged: (Boolean) -> Unit,
+    onNetworkChanged: (Boolean) -> Unit,
+): PermissionsCardCallbacks {
+    val ctx = activity.applicationContext
+    return PermissionsCardCallbacks(
+        onRequestPermission = onRequestPermission,
+        onToggleCameraBridge = { enabled ->
+            onCameraChanged(enabled)
+            CapabilityPreferences.setCameraBridgeEnabled(ctx, enabled)
+        },
+        onToggleUsbBridge = { enabled ->
+            onUsbChanged(enabled)
+            CapabilityPreferences.setUsbBridgeEnabled(ctx, enabled)
+        },
+        onToggleGuestNetwork = { enabled ->
+            onNetworkChanged(enabled)
+            CapabilityPreferences.setGuestNetworkEnabled(ctx, enabled)
+        },
+        onOpenAllFilesSettings = { MainSubsystemActions.openAllFilesSettings(activity) },
+    )
+}
+
+internal fun startMesaDownloadFlow(
+    activity: ComponentActivity,
+    executor: ExecutorService,
+    hostArch: HostArchitecture,
+    mirrorSelection: DebianMirrorSelection,
+    onOperationChanged: (ActiveAppOperation?) -> Unit,
+    onStatus: (MesaPackStatus) -> Unit,
+    onMessage: (String) -> Unit,
+) {
+    val baseOp =
+        ActiveAppOperation(
+            null,
+            activity.getString(R.string.settings_mesa_downloading),
+            activity.getString(R.string.op_working),
+        )
+    onOperationChanged(baseOp)
+    MainStoreOps.downloadMesaPackAsync(
+        activity,
+        executor,
+        hostArch,
+        mirrorSelection,
+        onProgress = { done, total ->
+            onOperationChanged(baseOp.copy(detail = "${formatBytesMb(done)} / ${formatBytesMb(total)}"))
+        },
+    ) { res ->
+        onOperationChanged(null)
+        val (status, msg) = SubsystemResultFormatters.formatMesaImportResult(activity, res)
+        if (status != null) onStatus(status)
+        onMessage(msg)
     }
 }

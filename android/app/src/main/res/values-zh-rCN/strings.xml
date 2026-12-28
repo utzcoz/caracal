@@ -387,6 +387,9 @@
     <string name="settings_mesa_installed_summary">版本 %1$s · %2$s · %3$s</string>
     <string name="settings_mesa_custom_version">自定义</string>
     <string name="settings_mesa_install">安装 Mesa 驱动包</string>
+    <string name="settings_mesa_download">下载 Mesa 驱动包</string>
+    <string name="settings_mesa_import_local">导入本地包</string>
+    <string name="settings_mesa_downloading">正在下载 Mesa GPU 驱动包&#8230;</string>
     <string name="settings_mesa_remove">移除</string>
     <string name="settings_mesa_installing">正在安装 Mesa GPU 驱动包&#8230;</string>
     <string name="settings_mesa_installed_toast">Mesa GPU 驱动包已安装。</string>

@@ -159,7 +159,7 @@ class WorkspaceBackupAndUiTest {
         listOf(
                 "Export Backup",
                 "Restore Backup",
-                "Install Mesa Pack",
+                "Import Local Pack",
                 "Remove",
                 "Apply Phantom Limit Relief (Shizuku)",
             )

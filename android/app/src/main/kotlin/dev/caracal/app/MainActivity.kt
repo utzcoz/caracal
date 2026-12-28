@@ -457,32 +457,12 @@ class MainActivity : ComponentActivity() {
                                     startActivity(Intent(this, DiagnosticsActivity::class.java))
                                 },
                                 permissionsCallbacks =
-                                    PermissionsCardCallbacks(
+                                    buildMainPermissionsCallbacks(
+                                        activity = this,
                                         onRequestPermission = { perm -> permissionLauncher.launch(perm) },
-                                        onToggleCameraBridge = { enabled ->
-                                            cameraBridgeEnabled = enabled
-                                            CapabilityPreferences.setCameraBridgeEnabled(
-                                                applicationContext,
-                                                enabled,
-                                            )
-                                        },
-                                        onToggleUsbBridge = { enabled ->
-                                            usbBridgeEnabled = enabled
-                                            CapabilityPreferences.setUsbBridgeEnabled(
-                                                applicationContext,
-                                                enabled,
-                                            )
-                                        },
-                                        onToggleGuestNetwork = { enabled ->
-                                            guestNetworkEnabled = enabled
-                                            CapabilityPreferences.setGuestNetworkEnabled(
-                                                applicationContext,
-                                                enabled,
-                                            )
-                                        },
-                                        onOpenAllFilesSettings = {
-                                            MainSubsystemActions.openAllFilesSettings(this)
-                                        },
+                                        onCameraChanged = { cameraBridgeEnabled = it },
+                                        onUsbChanged = { usbBridgeEnabled = it },
+                                        onNetworkChanged = { guestNetworkEnabled = it },
                                     ),
                                 onMountSharedFolder = {
                                     runCatching {
@@ -511,6 +491,19 @@ class MainActivity : ComponentActivity() {
                                 },
                                 subsystemCallbacks =
                                     SubsystemActionCallbacks(
+                                        onDownloadMesaPack = {
+                                            if (activeOperation == null) {
+                                                startMesaDownloadFlow(
+                                                    this,
+                                                    executor,
+                                                    hostArch,
+                                                    mirrorSelection,
+                                                    { activeOperation = it },
+                                                    { mesaPackStatus = it },
+                                                    enqueueSnackbar,
+                                                )
+                                            }
+                                        },
                                         onImportMesaPack = {
                                             runCatching {
                                                 mesaPackPickerLauncher.launch(

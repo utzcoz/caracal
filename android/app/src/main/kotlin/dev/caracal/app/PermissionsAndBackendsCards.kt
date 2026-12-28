@@ -248,6 +248,7 @@ internal fun RuntimeBackendCard(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             MesaGpuPackRow(
                 status = mesaPackStatus,
+                onDownload = subsystemCallbacks.onDownloadMesaPack,
                 onImport = subsystemCallbacks.onImportMesaPack,
                 onRemove = subsystemCallbacks.onRemoveMesaPack,
             )
@@ -265,6 +266,7 @@ internal fun RuntimeBackendCard(
 @Composable
 private fun MesaGpuPackRow(
     status: MesaPackStatus,
+    onDownload: () -> Unit,
     onImport: () -> Unit,
     onRemove: () -> Unit,
 ) {
@@ -292,9 +294,15 @@ private fun MesaGpuPackRow(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(onClick = onImport, shape = CircleShape) {
-                Text(text = stringResource(R.string.settings_mesa_install))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            FilledTonalButton(onClick = onDownload, shape = CircleShape) {
+                Text(text = stringResource(R.string.settings_mesa_download))
+            }
+            OutlinedButton(onClick = onImport, shape = CircleShape) {
+                Text(text = stringResource(R.string.settings_mesa_import_local))
             }
             if (status.installed) {
                 OutlinedButton(onClick = onRemove, shape = CircleShape) {

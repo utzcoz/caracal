@@ -300,6 +300,7 @@ internal data class PermissionsCardCallbacks(
 )
 
 internal data class SubsystemActionCallbacks(
+    val onDownloadMesaPack: () -> Unit = {},
     val onImportMesaPack: () -> Unit = {},
     val onRemoveMesaPack: () -> Unit = {},
     val onExportWorkspace: () -> Unit = {},
