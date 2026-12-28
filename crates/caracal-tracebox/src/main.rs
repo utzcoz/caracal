@@ -2511,7 +2511,11 @@ fn handle_seccomp_stop_inner(
             handle_emulate_ret(ps, &mut cr, 0);
             return;
         }
+        let rel_dirfd_check = cfg!(target_os = "android")
+            && dirfd >= 0
+            && guest_buf.first().is_some_and(|&b| b != b'/');
         if cfg!(target_os = "android")
+            && !rel_dirfd_check
             && matches!(nr, libc::SYS_openat | SYS_OPENAT2)
             && is_android_selinux_blocked_open(cfg, ps.pid, dirfd, &guest_buf)
         {
@@ -2521,6 +2525,7 @@ fn handle_seccomp_stop_inner(
             return;
         }
         if cfg!(target_os = "android")
+            && !rel_dirfd_check
             && matches!(
                 nr,
                 libc::SYS_newfstatat | SYS_STATX | libc::SYS_faccessat | SYS_FACCESSAT2
@@ -2596,6 +2601,33 @@ fn handle_seccomp_stop_inner(
         );
         match rw_res {
             Ok((orig_opt, has_host)) => {
+                // For relative dirfd>=0 lookups, check Android SELinux blocks against the
+                // already-resolved host path to avoid a redundant readlink(/proc/pid/fd/dirfd).
+                if rel_dirfd_check
+                    && has_host
+                    && (host_buf.starts_with(b"/proc")
+                        || host_buf.starts_with(b"/sys")
+                        || host_buf.starts_with(b"/dev"))
+                {
+                    if matches!(nr, libc::SYS_openat | SYS_OPENAT2)
+                        && is_android_selinux_blocked_static_path(&host_buf)
+                    {
+                        handle_emulate_ret(ps, &mut cr, -(libc::EACCES as i64));
+                        ps.guest_path_buf = guest_buf;
+                        ps.host_path_buf = host_buf;
+                        return;
+                    }
+                    if matches!(
+                        nr,
+                        libc::SYS_newfstatat | SYS_STATX | libc::SYS_faccessat | SYS_FACCESSAT2
+                    ) && is_android_selinux_blocked_stat_norm_path(&host_buf)
+                    {
+                        handle_emulate_ret(ps, &mut cr, -(libc::ENOENT as i64));
+                        ps.guest_path_buf = guest_buf;
+                        ps.host_path_buf = host_buf;
+                        return;
+                    }
+                }
                 let stat_nlink = if need_nlink && has_host {
                     cfg.vlinks_live_nlink(&host_buf)
                 } else {

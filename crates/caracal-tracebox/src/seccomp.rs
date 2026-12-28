@@ -84,6 +84,7 @@ enum SpecialRule {
     IoctlVfat,
     SocketAndroid,
     SocketHost,
+    XattrEopnotsupp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,7 +193,7 @@ fn emit_bst(
     rules: &[(u32, RuleKind)],
     allow_lbl: usize,
     trace_lbl: usize,
-    special_lbls: &[Option<usize>; 7],
+    special_lbls: &[Option<usize>; 8],
 ) {
     if rules.is_empty() {
         b.ret(SECCOMP_RET_ALLOW);
@@ -253,14 +254,16 @@ fn collect_rules(
     push_trace(libc::SYS_fchdir as u32);
     push_trace(libc::SYS_getcwd as u32);
     push_trace(libc::SYS_truncate as u32);
-    push_trace(libc::SYS_getxattr as u32);
-    push_trace(libc::SYS_lgetxattr as u32);
-    push_trace(libc::SYS_setxattr as u32);
-    push_trace(libc::SYS_lsetxattr as u32);
-    push_trace(libc::SYS_listxattr as u32);
-    push_trace(libc::SYS_llistxattr as u32);
-    push_trace(libc::SYS_removexattr as u32);
-    push_trace(libc::SYS_lremovexattr as u32);
+    if !android_restrictions {
+        push_trace(libc::SYS_getxattr as u32);
+        push_trace(libc::SYS_lgetxattr as u32);
+        push_trace(libc::SYS_setxattr as u32);
+        push_trace(libc::SYS_lsetxattr as u32);
+        push_trace(libc::SYS_listxattr as u32);
+        push_trace(libc::SYS_llistxattr as u32);
+        push_trace(libc::SYS_removexattr as u32);
+        push_trace(libc::SYS_lremovexattr as u32);
+    }
 
     // AF_UNIX socket path translation for Wayland/broker/IPC sockets.
     push_trace(libc::SYS_bind as u32);
@@ -337,6 +340,21 @@ fn collect_rules(
     // without hitting untrusted_app_all_devpts SELinux denials during PTY setup.
     // Reject VFAT/MSDOS ioctl probes (used by Wine) with ENOTTY.
     if android_restrictions {
+        // Android app_data_file does not expose Linux fscaps/ACLs and leaks host
+        // security.selinux labels; returning EOPNOTSUPP in BPF avoids trapping
+        // every llistxattr/lgetxattr call (e.g. ~62% of traps in `ls -la`).
+        for nr in [
+            libc::SYS_getxattr,
+            libc::SYS_lgetxattr,
+            libc::SYS_setxattr,
+            libc::SYS_lsetxattr,
+            libc::SYS_listxattr,
+            libc::SYS_llistxattr,
+            libc::SYS_removexattr,
+            libc::SYS_lremovexattr,
+        ] {
+            rules.push((nr as u32, RuleKind::Special(SpecialRule::XattrEopnotsupp)));
+        }
         rules.push((libc::SYS_fchmod as u32, RuleKind::Trace));
         rules.push((
             libc::SYS_ioctl as u32,
@@ -378,7 +396,7 @@ fn build_seccomp_filter_inner(
     let mut b = BpfBuilder::new();
     let trace_lbl = b.new_label();
     let allow_lbl = b.new_label();
-    let mut special_lbls = [None; 7];
+    let mut special_lbls = [None; 8];
     for &(_, kind) in &rules {
         if let RuleKind::Special(sp) = kind {
             special_lbls[sp as usize] = Some(b.new_label());
@@ -523,6 +541,11 @@ fn build_seccomp_filter_inner(
             Target::Label(allow_lbl),
         );
         b.ret(SECCOMP_RET_ERRNO | (libc::EPROTONOSUPPORT as u32));
+    }
+
+    if let Some(lbl) = special_lbls[SpecialRule::XattrEopnotsupp as usize] {
+        b.bind(lbl);
+        b.ret(SECCOMP_RET_ERRNO | (libc::EOPNOTSUPP as u32));
     }
 
     b.bind(trace_lbl);
@@ -677,6 +700,9 @@ mod tests {
                 } else {
                     SECCOMP_RET_ALLOW
                 }
+            }
+            RuleKind::Special(SpecialRule::XattrEopnotsupp) => {
+                SECCOMP_RET_ERRNO | (libc::EOPNOTSUPP as u32)
             }
         }
     }
@@ -955,6 +981,20 @@ mod tests {
             eval_bpf(&android_nl, libc::SYS_fchmod as u32, [0; 6]),
             SECCOMP_RET_TRACE
         );
+        let eopnotsupp_ret = SECCOMP_RET_ERRNO | (libc::EOPNOTSUPP as u32);
+        for nr in [
+            libc::SYS_getxattr,
+            libc::SYS_lgetxattr,
+            libc::SYS_setxattr,
+            libc::SYS_lsetxattr,
+            libc::SYS_listxattr,
+            libc::SYS_llistxattr,
+            libc::SYS_removexattr,
+            libc::SYS_lremovexattr,
+        ] {
+            assert_eq!(eval_bpf(&android_nl, nr as u32, [0; 6]), eopnotsupp_ret);
+            assert_eq!(eval_bpf(&base, nr as u32, [0; 6]), SECCOMP_RET_TRACE);
+        }
         assert_eq!(
             eval_bpf(&base, libc::SYS_fchmod as u32, [0; 6]),
             SECCOMP_RET_ALLOW
