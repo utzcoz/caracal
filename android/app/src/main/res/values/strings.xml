@@ -423,4 +423,15 @@
     <string name="diag_export_done">Exported diagnostics bundle (%1$d files).</string>
     <string name="diag_export_failed">Diagnostics export failed: %1$s</string>
     <string name="settings_shizuku_phantom_relief">Apply Phantom Limit Relief (Shizuku)</string>
+    <string name="settings_display_header">DISPLAY &amp; WINDOWS</string>
+    <string name="settings_display_pref_title">Preferred launch display</string>
+    <string name="settings_display_pref_subtitle">Choose where new Linux windows open when multiple displays or XR modes are connected.</string>
+    <string name="settings_display_auto">Auto</string>
+    <string name="settings_display_builtin">Built-in</string>
+    <string name="settings_display_external">External</string>
+    <string name="settings_bounds_title">Saved window bounds</string>
+    <string name="settings_bounds_summary">%1$d window size(s) remembered for multi-window mode.</string>
+    <string name="settings_bounds_empty">No saved window bounds yet.</string>
+    <string name="settings_bounds_reset">Reset window bounds</string>
+    <string name="settings_bounds_cleared">Cleared %1$d saved window bound(s).</string>
 </resources>

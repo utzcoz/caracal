@@ -126,6 +126,8 @@ class MainActivity : ComponentActivity() {
     private var experimentalTurnipEnabled by mutableStateOf(false)
     private var mesaPackStatus by mutableStateOf(MesaPackStatus(false, "", false, false, 0L))
     private var lastBackupSummary by mutableStateOf("")
+    private var displayLaunchPreference by mutableStateOf(DisplayLaunchPreference.AUTO)
+    private var savedWindowBoundsCount by mutableIntStateOf(0)
     private var pendingRestoreApps by mutableStateOf<List<CatalogManager.CatalogApp>>(emptyList())
     private var pendingSnackbar by mutableStateOf<Pair<Long, String>?>(null)
     private var snackbarSeq = 0L
@@ -255,6 +257,8 @@ class MainActivity : ComponentActivity() {
         sharedFolders = CapabilityPreferences.getSharedFolders(applicationContext)
         preferredBackend = CapabilityPreferences.getPreferredBackendTier(applicationContext)
         experimentalTurnipEnabled = BackendSelector.isTurnipEnabled(applicationContext)
+        displayLaunchPreference = DisplayPreferenceStore.getGlobalPreference(applicationContext)
+        savedWindowBoundsCount = WindowBoundsStore.count(applicationContext)
         appVersionName = readAppVersionName(this)
         migrationStep = getString(R.string.migrating_verifying)
         dnsSummary = getString(R.string.status_unknown)
@@ -290,6 +294,8 @@ class MainActivity : ComponentActivity() {
         selectedThemeMode = CaracalPreferences.getThemeMode(applicationContext)
         mirrorSelection = CaracalPreferences.getMirrorSelection(applicationContext)
         permissionsState = RuntimePermissionHelper.queryPermissions(applicationContext)
+        displayLaunchPreference = DisplayPreferenceStore.getGlobalPreference(applicationContext)
+        savedWindowBoundsCount = WindowBoundsStore.count(applicationContext)
         if (screenMode == ScreenMode.SHELL) refreshState()
     }
 
@@ -403,6 +409,8 @@ class MainActivity : ComponentActivity() {
                                         experimentalTurnipEnabled = experimentalTurnipEnabled,
                                         mesaPackStatus = mesaPackStatus,
                                         lastBackupSummary = lastBackupSummary,
+                                        displayLaunchPreference = displayLaunchPreference,
+                                        savedWindowBoundsCount = savedWindowBoundsCount,
                                     ),
                                 onCheckUpdates = ::checkSystemUpdates,
                                 onUpgradePackages = ::upgradeSystemPackages,
@@ -517,6 +525,20 @@ class MainActivity : ComponentActivity() {
                                                 ->
                                                 enqueueSnackbar(r.output)
                                             }
+                                        },
+                                        onSelectDisplayPreference = { pref ->
+                                            displayLaunchPreference = pref
+                                            DisplayPreferenceStore.setGlobalPreference(
+                                                applicationContext,
+                                                pref,
+                                            )
+                                        },
+                                        onResetWindowBounds = {
+                                            val cleared = WindowBoundsStore.clearAll(applicationContext)
+                                            savedWindowBoundsCount = 0
+                                            enqueueSnackbar(
+                                                getString(R.string.settings_bounds_cleared, cleared),
+                                            )
                                         },
                                     ),
                                 modifier = contentModifier,

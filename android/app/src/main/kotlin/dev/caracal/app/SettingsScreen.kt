@@ -263,6 +263,12 @@ internal fun SettingsScreen(
                                     onToggleDynamicColor = onToggleDynamicColor,
                                     onToggleUpscale = onToggleUpscale,
                                 )
+                                DisplayAndWindowCard(
+                                    selectedDisplayPref = state.displayLaunchPreference,
+                                    savedBoundsCount = state.savedWindowBoundsCount,
+                                    onSelectDisplayPref = subsystemCallbacks.onSelectDisplayPreference,
+                                    onResetWindowBounds = subsystemCallbacks.onResetWindowBounds,
+                                )
                                 SharedFoldersCard(
                                     folders = state.sharedFolders,
                                     permissions = state.permissions,
@@ -361,6 +367,14 @@ internal fun SettingsScreen(
                             isBusy = state.isBusy,
                             onExport = subsystemCallbacks.onExportWorkspace,
                             onRestore = subsystemCallbacks.onRestoreWorkspace,
+                        )
+                    }
+                    item(key = "display-window") {
+                        DisplayAndWindowCard(
+                            selectedDisplayPref = state.displayLaunchPreference,
+                            savedBoundsCount = state.savedWindowBoundsCount,
+                            onSelectDisplayPref = subsystemCallbacks.onSelectDisplayPreference,
+                            onResetWindowBounds = subsystemCallbacks.onResetWindowBounds,
                         )
                     }
                     item(key = "backends") {

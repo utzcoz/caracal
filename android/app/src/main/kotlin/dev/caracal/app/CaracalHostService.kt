@@ -194,7 +194,7 @@ class CaracalHostService : Service() {
                     putExtra(CaracalWindowActivity.EXTRA_WINDOW_HEIGHT, height)
                     putExtra(CaracalWindowActivity.EXTRA_WINDOW_TITLE, title)
                 }
-            val displayId = resolveLaunchDisplayId(activeTargetDisplayId)
+            val displayId = DisplayPreferenceStore.resolveForLaunch(this, title, activeTargetDisplayId)
             val optionsBuilder = ActivityOptions.makeBasic().setLaunchDisplayId(displayId)
             WindowBoundsStore.buildLaunchBounds(this, title)?.let { bounds ->
                 optionsBuilder.setLaunchBounds(bounds)

@@ -66,6 +66,15 @@ internal object WindowBoundsStore {
         )
     }
 
+    fun count(context: Context): Int = readOrder(prefs(context)).size
+
+    fun clearAll(context: Context): Int {
+        val store = prefs(context)
+        val previous = readOrder(store).size
+        store.edit().clear().apply()
+        return previous
+    }
+
     private fun parseSize(raw: String): SavedWindowSize? {
         val parts = raw.split('x')
         val width = if (parts.size == 2) parts[0].toIntOrNull() else null

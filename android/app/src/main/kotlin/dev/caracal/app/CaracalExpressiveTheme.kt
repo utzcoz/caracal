@@ -289,6 +289,8 @@ internal data class SettingsUiState(
     val experimentalTurnipEnabled: Boolean = false,
     val mesaPackStatus: MesaPackStatus = MesaPackStatus(false, "", false, false, 0L),
     val lastBackupSummary: String = "",
+    val displayLaunchPreference: DisplayLaunchPreference = DisplayLaunchPreference.AUTO,
+    val savedWindowBoundsCount: Int = 0,
 )
 
 internal data class PermissionsCardCallbacks(
@@ -306,4 +308,6 @@ internal data class SubsystemActionCallbacks(
     val onExportWorkspace: () -> Unit = {},
     val onRestoreWorkspace: () -> Unit = {},
     val onApplyShizukuPhantomRelief: () -> Unit = {},
+    val onSelectDisplayPreference: (DisplayLaunchPreference) -> Unit = {},
+    val onResetWindowBounds: () -> Unit = {},
 )

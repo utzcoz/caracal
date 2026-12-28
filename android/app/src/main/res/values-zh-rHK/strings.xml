@@ -416,4 +416,15 @@
     <string name="diag_export_done">已匯出診斷包（%1$d 個檔案）。</string>
     <string name="diag_export_failed">診斷包匯出失敗：%1$s</string>
     <string name="settings_shizuku_phantom_relief">套用背景處理程序限制解除（Shizuku）</string>
+    <string name="settings_display_header">顯示與視窗</string>
+    <string name="settings_display_pref_title">偏好啟動顯示器</string>
+    <string name="settings_display_pref_subtitle">選擇連接多個顯示器或 XR 模式時新 Linux 視窗的開啟位置。</string>
+    <string name="settings_display_auto">自動</string>
+    <string name="settings_display_builtin">內建螢幕</string>
+    <string name="settings_display_external">外接螢幕</string>
+    <string name="settings_bounds_title">已儲存的視窗尺寸</string>
+    <string name="settings_bounds_summary">已記住多視窗模式下的 %1$d 個視窗尺寸。</string>
+    <string name="settings_bounds_empty">暫無已儲存的視窗尺寸。</string>
+    <string name="settings_bounds_reset">重設視窗尺寸</string>
+    <string name="settings_bounds_cleared">已清除 %1$d 個已儲存的視窗尺寸。</string>
 </resources>
