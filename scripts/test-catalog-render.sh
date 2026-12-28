@@ -546,6 +546,10 @@ try:
                     install_pkgs.append(extra)
         if "labplot" in install_pkgs and "cantor-backend-python3" not in install_pkgs:
             install_pkgs.append("cantor-backend-python3")
+        if "plasma-systemmonitor" in install_pkgs and "qml6-module-org-kde-coreaddons" not in install_pkgs:
+            install_pkgs.append("qml6-module-org-kde-coreaddons")
+        if "elisa" in install_pkgs and "vlc-plugin-base" not in install_pkgs:
+            install_pkgs.append("vlc-plugin-base")
 
         optional_pkgs = []
         if quirk == "qt-wayland":

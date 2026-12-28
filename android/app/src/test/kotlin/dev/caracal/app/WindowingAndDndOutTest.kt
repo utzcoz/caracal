@@ -161,4 +161,15 @@ class WindowingAndDndOutTest {
             rootfs.deleteRecursively()
         }
     }
+
+    @Test
+    fun resolveExtraRuntimePackagesIncludesKdeRuntimeDeps() {
+        val apps = CatalogManager.loadVerifiedCatalog(context).apps
+        val sysmon = apps.first { it.id == "plasma-systemmonitor" }
+        val elisa = apps.first { it.id == "elisa" }
+        val sysmonExtras = resolveExtraRuntimePackages(sysmon.resolveFor(HostArchitecture.X86_64))
+        val elisaExtras = resolveExtraRuntimePackages(elisa.resolveFor(HostArchitecture.X86_64))
+        assertTrue("qml6-module-org-kde-coreaddons" in sysmonExtras)
+        assertTrue("vlc-plugin-base" in elisaExtras)
+    }
 }

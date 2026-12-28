@@ -151,6 +151,13 @@ internal fun resolveQuirkLaunchEnv(
     }
 }
 
+private val APP_EXTRA_PACKAGES =
+    mapOf(
+        "labplot" to "cantor-backend-python3",
+        "plasma-systemmonitor" to "qml6-module-org-kde-coreaddons",
+        "elisa" to "vlc-plugin-base",
+    )
+
 internal fun resolveExtraRuntimePackages(spec: CatalogManager.ResolvedAppSpec): List<String> {
     val extras = LinkedHashSet<String>()
     val existing = spec.packages.toSet()
@@ -165,8 +172,8 @@ internal fun resolveExtraRuntimePackages(spec: CatalogManager.ResolvedAppSpec): 
     if (spec.app.quirkProfile in setOf("gtk-xwayland", "x11-xwayland", "gl-wayland")) {
         if ("xwayland" !in existing) extras.add("xwayland")
     }
-    if ("labplot" in existing && "cantor-backend-python3" !in existing) {
-        extras.add("cantor-backend-python3")
+    for ((pkg, extra) in APP_EXTRA_PACKAGES) {
+        if (pkg in existing && extra !in existing) extras.add(extra)
     }
     return extras.toList()
 }

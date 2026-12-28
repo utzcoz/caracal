@@ -154,12 +154,14 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
         if (windowToken != 0L) {
             trackedSurfaces[windowToken] = width to height
         }
-        if (
-            isInMultiWindowMode &&
-                width >= WindowBoundsStore.MIN_WIDTH &&
-                height >= WindowBoundsStore.MIN_HEIGHT
-        ) {
-            WindowBoundsStore.save(this, windowTitle, width, height)
+        if (isInMultiWindowMode) {
+            window.decorView.post {
+                val outerW = window.decorView.width
+                val outerH = window.decorView.height
+                if (outerW >= WindowBoundsStore.MIN_WIDTH && outerH >= WindowBoundsStore.MIN_HEIGHT) {
+                    WindowBoundsStore.save(this, windowTitle, outerW, outerH)
+                }
+            }
         }
         val scaleFixed16 = DisplayScalePolicy.computeFractionalScaleFixed16(resources.displayMetrics.density)
         val logicalW = DisplayScalePolicy.logicalDimensionFixed16(width, scaleFixed16)
