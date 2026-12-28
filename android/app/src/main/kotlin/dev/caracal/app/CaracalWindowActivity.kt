@@ -23,6 +23,7 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import dev.caracal.protocol.CaracalHostNative
@@ -36,6 +37,7 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
     private var windowToken: Long = 0L
     internal var windowTitle: String = ""
     internal lateinit var surfaceView: CaracalSurfaceView
+    internal lateinit var overlayHud: WindowOverlayHud
     private lateinit var inputDispatcher: CaracalInputDispatcher
     private lateinit var phoneChrome: WindowChromeViews
     private lateinit var phoneTopBar: LinearLayout
@@ -60,6 +62,7 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
 
         inputDispatcher = CaracalInputDispatcher(windowToken) { surfaceView.width to surfaceView.height }
         surfaceView = buildWindowSurfaceView(this, windowToken, inputDispatcher)
+        overlayHud = WindowOverlayHud(this)
         activeSurfaceView = WeakReference(surfaceView)
         if (windowToken != 0L) {
             trackedSurfaceViews[windowToken] = WeakReference(surfaceView)
@@ -70,6 +73,7 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
                 activity = this,
                 title = title,
                 surfaceView = surfaceView,
+                overlayHud = overlayHud,
                 inputDispatcher = inputDispatcher,
             )
         phoneChrome = chrome
@@ -341,6 +345,7 @@ internal object PhoneWindowChrome {
         activity: Activity,
         title: String,
         surfaceView: CaracalSurfaceView,
+        overlayHud: WindowOverlayHud,
         inputDispatcher: CaracalInputDispatcher,
     ): WindowChromeViews {
         val palette = paletteFor(isDarkThemeActive(activity))
@@ -381,7 +386,7 @@ internal object PhoneWindowChrome {
                 addView(rightClickButton, buttonLp(density))
                 addView(closeButton, buttonLp(density))
             }
-        val root = buildWindowRootContainer(activity, topBar, surfaceView, palette)
+        val root = buildWindowRootContainer(activity, topBar, surfaceView, overlayHud, palette)
         return WindowChromeViews(
             root = root,
             topBar = topBar,
@@ -471,9 +476,20 @@ private fun buildWindowRootContainer(
     activity: Activity,
     topBar: LinearLayout,
     surfaceView: CaracalSurfaceView,
+    overlayHud: WindowOverlayHud,
     palette: ChromePalette,
 ): LinearLayout {
-    val surfaceLp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+    val contentLp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+    val surfaceFrame =
+        FrameLayout(activity).apply {
+            val fill =
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                )
+            addView(surfaceView, fill)
+            addView(overlayHud, fill)
+        }
     return LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         setBackgroundColor(Color.parseColor(palette.bg))
@@ -489,7 +505,7 @@ private fun buildWindowRootContainer(
             insets
         }
         addView(topBar)
-        addView(surfaceView, surfaceLp)
+        addView(surfaceFrame, contentLp)
     }
 }
 

@@ -427,4 +427,9 @@
     <string name="settings_bounds_empty">暂无已保存的窗口尺寸。</string>
     <string name="settings_bounds_reset">重置窗口尺寸</string>
     <string name="settings_bounds_cleared">已清除 %1$d 个已保存的窗口尺寸。</string>
+    <string name="window_switcher_title">切换窗口</string>
+    <string name="window_tile_left_half">左侧分屏</string>
+    <string name="window_tile_right_half">右侧分屏</string>
+    <string name="window_tile_maximize">最大化</string>
+    <string name="window_tile_center">居中</string>
 </resources>

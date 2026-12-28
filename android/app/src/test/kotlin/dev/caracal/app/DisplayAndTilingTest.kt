@@ -1,12 +1,18 @@
 package dev.caracal.app
 
 import android.content.Context
+import android.content.Intent
+import android.graphics.Rect
 import android.view.Display
+import android.view.View
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
@@ -89,5 +95,80 @@ class DisplayAndTilingTest {
         assertEquals(20L, WindowTilingHelper.resolveNextWindowToken(tokens, 30L, reverse = true))
         assertNull(WindowTilingHelper.resolveNextWindowToken(listOf(10L), 10L))
         assertNull(WindowTilingHelper.resolveNextWindowToken(emptyList(), 10L))
+    }
+
+    @Test
+    fun windowHudFormatterCapsVisibleEntriesAndFormatsBounds() {
+        val tokens = (1L..9L).toList()
+        val titles = tokens.associateWith { if (it == 5L) "  " else "App $it" }
+        val entries = WindowHudFormatter.buildSwitcherEntries(tokens, titles, 5L, "Linux App")
+        assertEquals(WindowHudFormatter.MAX_VISIBLE_SWITCHER_ENTRIES, entries.size)
+        assertEquals(1, entries.count { it.selected })
+        val selected = entries.first { it.selected }
+        assertEquals(5L, selected.token)
+        assertEquals("Linux App", selected.title)
+        assertEquals(
+            R.string.window_tile_left_half,
+            WindowHudFormatter.tileLabelResId(WindowTilePosition.LEFT_HALF),
+        )
+        assertEquals(
+            "Snap Left · 1256×2526",
+            WindowHudFormatter.formatBoundsBadge("Snap Left", Rect(16, 16, 1272, 2542)),
+        )
+    }
+
+    @Test
+    fun windowOverlayHudLifecycleIsNonBlockingAndUpdatesState() {
+        val intent =
+            Intent(context, CaracalWindowActivity::class.java).apply {
+                putExtra(CaracalWindowActivity.EXTRA_WINDOW_TITLE, "Kate")
+            }
+        val controller = Robolectric.buildActivity(CaracalWindowActivity::class.java, intent).create()
+        val activity = controller.get()
+        val hud = activity.overlayHud
+        assertEquals(View.GONE, hud.visibility)
+        assertFalse(hud.isFocusable)
+        assertFalse(hud.isClickable)
+
+        val entries =
+            listOf(
+                WindowSwitchEntry(1L, "Foot", selected = false),
+                WindowSwitchEntry(42L, "Kate", selected = true),
+            )
+        hud.showSwitcher(entries, darkTheme = true)
+        assertEquals(View.VISIBLE, hud.visibility)
+        assertEquals(listOf("Foot", "Kate"), hud.lastSwitcherTitles)
+
+        hud.showTileBadge("Center · 1920×1920", darkTheme = false)
+        assertEquals(View.VISIBLE, hud.visibility)
+        assertEquals("Center · 1920×1920", hud.lastTileBadgeText)
+
+        hud.dismiss()
+        assertEquals(View.GONE, hud.visibility)
+        controller.destroy()
+    }
+
+    @Test
+    fun xrSpatialPanelTilingAndRelativePointerDeltaEncoding() {
+        val xrW = 2560
+        val xrH = 2558
+        val scale = DisplayScalePolicy.computeFractionalScaleFixed16(2.0f)
+        assertEquals(1280, DisplayScalePolicy.logicalDimensionFixed16(xrW, scale))
+        assertEquals(1279, DisplayScalePolicy.logicalDimensionFixed16(xrH, scale))
+
+        val left = WindowTilingHelper.computeTileBounds(xrW, xrH, WindowTilePosition.LEFT_HALF, 16)
+        val right = WindowTilingHelper.computeTileBounds(xrW, xrH, WindowTilePosition.RIGHT_HALF, 16)
+        val center = WindowTilingHelper.computeTileBounds(xrW, xrH, WindowTilePosition.CENTER, 16)
+        val max = WindowTilingHelper.computeTileBounds(xrW, xrH, WindowTilePosition.MAXIMIZE, 16)
+        assertTrue(left.right < right.left)
+        assertEquals(left.width(), right.width())
+        assertTrue(center.width() in 1800..1950 && center.height() in 1950..2050)
+        assertEquals(Rect(16, 16, xrW - 16, xrH - 16), max)
+
+        assertEquals(384 to -128, RelativePointerInput.encodeDelta(1.5f, -0.5f))
+        assertEquals(0 to 0, RelativePointerInput.encodeDelta(Float.NaN, Float.POSITIVE_INFINITY))
+        val (clampedPos, clampedNeg) = RelativePointerInput.encodeDelta(999_999f, -999_999f)
+        assertEquals(32767 * 256, clampedPos)
+        assertEquals(-32767 * 256, clampedNeg)
     }
 }

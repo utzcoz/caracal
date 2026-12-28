@@ -434,4 +434,9 @@
     <string name="settings_bounds_empty">No saved window bounds yet.</string>
     <string name="settings_bounds_reset">Reset window bounds</string>
     <string name="settings_bounds_cleared">Cleared %1$d saved window bound(s).</string>
+    <string name="window_switcher_title">Switch Window</string>
+    <string name="window_tile_left_half">Snap Left</string>
+    <string name="window_tile_right_half">Snap Right</string>
+    <string name="window_tile_maximize">Maximize</string>
+    <string name="window_tile_center">Center</string>
 </resources>

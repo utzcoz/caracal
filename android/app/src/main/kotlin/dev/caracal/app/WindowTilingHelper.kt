@@ -68,21 +68,39 @@ internal object WindowTilingHelper {
         currentToken: Long,
         event: KeyEvent,
     ): Boolean {
-        if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) return false
+        val altReleased =
+            event.action == KeyEvent.ACTION_UP &&
+                (event.keyCode == KeyEvent.KEYCODE_ALT_LEFT || event.keyCode == KeyEvent.KEYCODE_ALT_RIGHT)
+        if (altReleased) {
+            activity.overlayHud.dismiss()
+        }
         return when {
+            event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0 -> false
             event.isAltPressed && event.keyCode == KeyEvent.KEYCODE_TAB ->
-                switchWindow(currentToken, reverse = event.isShiftPressed)
+                switchWindow(activity, currentToken, reverse = event.isShiftPressed)
             event.isMetaPressed && activity.isInMultiWindowMode -> handleTileShortcut(activity, event.keyCode)
             else -> false
         }
     }
 
-    private fun switchWindow(currentToken: Long, reverse: Boolean): Boolean {
+    private fun switchWindow(
+        activity: CaracalWindowActivity,
+        currentToken: Long,
+        reverse: Boolean,
+    ): Boolean {
         val tokens = CaracalWindowActivity.trackedActivities.keys.toList().sorted()
-        val target =
-            resolveNextWindowToken(tokens, currentToken, reverse)?.let {
-                CaracalWindowActivity.trackedActivities[it]?.get()
-            } ?: return false
+        val nextToken = resolveNextWindowToken(tokens, currentToken, reverse)
+        val target = nextToken?.let { CaracalWindowActivity.trackedActivities[it]?.get() } ?: return false
+        val entries =
+            WindowHudFormatter.buildSwitcherEntries(
+                orderedTokens = tokens,
+                titles = CaracalWindowActivity.trackedTitles,
+                selectedToken = nextToken,
+                fallbackTitle = activity.getString(R.string.window_default_title),
+            )
+        val darkTheme = isDarkThemeActive(activity)
+        activity.overlayHud.showSwitcher(entries, darkTheme)
+        runCatching { activity.surfaceView.releasePointerCapture() }
         val am = target.getSystemService(ActivityManager::class.java)
         val appTask = am?.appTasks?.firstOrNull { it.taskInfo?.taskId == target.taskId }
         val moved = appTask != null && runCatching { appTask.moveToFront() }.isSuccess
@@ -93,6 +111,7 @@ internal object WindowTilingHelper {
                 }
             runCatching { target.startActivity(intent) }
         }
+        target.overlayHud.showSwitcher(entries, isDarkThemeActive(target))
         return true
     }
 
@@ -114,6 +133,9 @@ internal object WindowTilingHelper {
         activity.window.attributes = attrs
         activity.window.setLayout(bounds.width(), bounds.height())
         WindowBoundsStore.save(activity, activity.windowTitle, bounds.width(), bounds.height())
+        val label = activity.getString(WindowHudFormatter.tileLabelResId(position))
+        val badgeText = WindowHudFormatter.formatBoundsBadge(label, bounds)
+        activity.overlayHud.showTileBadge(badgeText, isDarkThemeActive(activity))
         return true
     }
 }

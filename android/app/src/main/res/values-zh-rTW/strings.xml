@@ -427,4 +427,9 @@
     <string name="settings_bounds_empty">暫無已儲存的視窗尺寸。</string>
     <string name="settings_bounds_reset">重設視窗尺寸</string>
     <string name="settings_bounds_cleared">已清除 %1$d 個已儲存的視窗尺寸。</string>
+    <string name="window_switcher_title">切換視窗</string>
+    <string name="window_tile_left_half">左側分割</string>
+    <string name="window_tile_right_half">右側分割</string>
+    <string name="window_tile_maximize">最大化</string>
+    <string name="window_tile_center">置中</string>
 </resources>
