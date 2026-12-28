@@ -560,9 +560,19 @@ fn is_android_selinux_blocked_open(
     false
 }
 
-const MAX_EXEC_MMAP_ENTRIES: usize = 16;
-const MAX_EXEC_MMAP_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+const MAX_EXEC_MMAP_ENTRIES: usize = 64;
+const MAX_EXEC_MMAP_TOTAL_BYTES: usize = 96 * 1024 * 1024;
 const MAX_EXEC_MMAP_SINGLE_BYTES: usize = 16 * 1024 * 1024;
+const STATX_UID: u64 = 0x0000_0008;
+const STATX_GID: u64 = 0x0000_0010;
+
+fn effective_stat_owner(cfg: &RunnerCfg, owner: (u32, u32)) -> Option<(u32, u32)> {
+    (owner.0 != cfg.host_uid || owner.1 != cfg.host_gid).then_some(owner)
+}
+
+fn statx_requests_owner(mask: u64) -> bool {
+    (mask & (STATX_UID | STATX_GID)) != 0
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct ExecMmapKey {
@@ -697,6 +707,9 @@ impl ExecMmapCache {
         }
         if src == libc::MAP_FAILED {
             return None;
+        }
+        unsafe {
+            let _ = libc::madvise(src, copy_len, libc::MADV_WILLNEED);
         }
         self.misses = self.misses.saturating_add(1);
         self.evict_for(copy_len);
@@ -1355,31 +1368,78 @@ fn rewrite_guest_path_arg_into(
     deny_readonly: bool,
     host_out: &mut Vec<u8>,
 ) -> Result<(Option<u64>, bool), i32> {
+    rewrite_guest_path_arg_resolved_into(
+        cfg,
+        pid,
+        cr,
+        arg_idx,
+        orig_ptr,
+        guest_path,
+        dirfd,
+        follow_last,
+        scratch_addr,
+        deny_readonly,
+        host_out,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rewrite_guest_path_arg_resolved_into(
+    cfg: &RunnerCfg,
+    pid: libc::pid_t,
+    cr: &mut CaracalRegs,
+    arg_idx: usize,
+    orig_ptr: u64,
+    guest_path: &[u8],
+    dirfd: libc::c_int,
+    follow_last: bool,
+    scratch_addr: u64,
+    deny_readonly: bool,
+    host_out: &mut Vec<u8>,
+    resolved_guest_out: Option<&mut Vec<u8>>,
+) -> Result<(Option<u64>, bool), i32> {
     if guest_path.is_empty() {
         host_out.clear();
         return Ok((None, false));
     }
     let check_protected = deny_readonly && cfg.cred.is_virt_user();
-    let (is_ro, resolved_guest) = {
+    let mut local_rg = Vec::new();
+    let want_rg = resolved_guest_out.is_some() || check_protected;
+    let is_ro = {
         let paths = cfg.lock_paths();
-        let Ok(ro) = paths.guest_to_host_into(pid, dirfd, guest_path, follow_last, host_out) else {
+        let res = if let Some(rg_out) = resolved_guest_out {
+            paths.guest_to_host_with_resolved_into(
+                pid,
+                dirfd,
+                guest_path,
+                follow_last,
+                host_out,
+                Some(rg_out),
+            )
+        } else if want_rg {
+            paths.guest_to_host_with_resolved_into(
+                pid,
+                dirfd,
+                guest_path,
+                follow_last,
+                host_out,
+                Some(&mut local_rg),
+            )
+        } else {
+            paths.guest_to_host_into(pid, dirfd, guest_path, follow_last, host_out)
+        };
+        let Ok(ro) = res else {
             host_out.clear();
             return Ok((None, false));
         };
-        let rg = if check_protected {
-            Some(paths.host_to_guest(host_out))
-        } else {
-            None
-        };
-        (ro, rg)
+        if check_protected && !local_rg.is_empty() && is_protected_system_path(&local_rg) {
+            return Err(-libc::EACCES);
+        }
+        ro
     };
     if deny_readonly && is_ro {
         return Err(-libc::EROFS);
-    }
-    if let Some(rg) = resolved_guest {
-        if is_protected_system_path(&rg) {
-            return Err(-libc::EACCES);
-        }
     }
     if guest_path == host_out.as_slice() {
         return Ok((None, true));
@@ -1787,15 +1847,27 @@ fn handle_mmap_anon_exec_enter(ps: &mut ProcState, cr: &mut CaracalRegs) {
         return;
     }
 
-    let procfd_str = format!("/proc/{}/fd/{fd}", ps.pid);
-    match readlink_raw(&procfd_str) {
-        Some(target) if target.starts_with(b"/") && !target.starts_with(b"/memfd:") => {}
-        _ => return,
-    }
-    let Ok(procfd) = CString::new(procfd_str) else {
+    let mut procfd_buf = [0u8; 48];
+    let Some(procfd_len) = format_proc_fd_cstr(ps.pid, fd, &mut procfd_buf) else {
         return;
     };
-    let dup_fd = unsafe { libc::open(procfd.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    let procfd_ptr = procfd_buf[..procfd_len].as_ptr().cast();
+    let mut target_buf = [0u8; PATH_MAX];
+    let n = unsafe {
+        libc::readlink(
+            procfd_ptr,
+            target_buf.as_mut_ptr().cast(),
+            target_buf.len() - 1,
+        )
+    };
+    if n <= 0 {
+        return;
+    }
+    let target = &target_buf[..n as usize];
+    if !target.starts_with(b"/") || target.starts_with(b"/memfd:") {
+        return;
+    }
+    let dup_fd = unsafe { libc::open(procfd_ptr, libc::O_RDONLY | libc::O_CLOEXEC) };
     if dup_fd < 0 {
         return;
     }
@@ -2214,13 +2286,15 @@ fn handle_seccomp_stop_inner(
                     ps.host_path_buf = host_buf;
                     owner
                 };
-                ps.restore_arg0_idx = None;
-                ps.restore_arg0_val = 0;
-                ps.stat_buf_addr = regs_get_arg(&cr, 1);
-                ps.stat_is_statx = false;
-                ps.stat_nlink = None;
-                ps.stat_owner = Some(owner);
-                ps.pend = Pend::StatFixup;
+                if let Some(eff_owner) = effective_stat_owner(cfg, owner) {
+                    ps.restore_arg0_idx = None;
+                    ps.restore_arg0_val = 0;
+                    ps.stat_buf_addr = regs_get_arg(&cr, 1);
+                    ps.stat_is_statx = false;
+                    ps.stat_nlink = None;
+                    ps.stat_owner = Some(eff_owner);
+                    ps.pend = Pend::StatFixup;
+                }
                 return;
             }
             libc::SYS_fchdir => {
@@ -2538,7 +2612,9 @@ fn handle_seccomp_stop_inner(
             return;
         }
         let need_nlink = matches!(nr, libc::SYS_newfstatat | SYS_STATX) && !cfg.vlinks_is_empty();
-        let need_owner = cfg.cred.enabled && matches!(nr, libc::SYS_newfstatat | SYS_STATX);
+        let need_owner = cfg.cred.enabled
+            && matches!(nr, libc::SYS_newfstatat | SYS_STATX)
+            && (nr != SYS_STATX || statx_requests_owner(arg3));
         let skip_rewrite = orig_ptr == 0 || (allow_empty_path && guest_buf.is_empty());
         if skip_rewrite {
             let empty_host = if (need_nlink || (need_owner && !cfg.cred.is_fake_root()))
@@ -2555,14 +2631,15 @@ fn handle_seccomp_stop_inner(
                 None
             };
             let stat_owner = if need_owner && allow_empty_path && guest_buf.is_empty() {
-                if cfg.cred.is_fake_root() {
-                    Some((0, 0))
+                let raw = if cfg.cred.is_fake_root() {
+                    (0, 0)
                 } else {
                     let gp = empty_host
                         .as_deref()
                         .map(|h| cfg.lock_paths().host_to_guest(h));
-                    Some(virtual_owner_for_guest_path(&cfg.cred, gp.as_deref()))
-                }
+                    virtual_owner_for_guest_path(&cfg.cred, gp.as_deref())
+                };
+                effective_stat_owner(cfg, raw)
             } else {
                 None
             };
@@ -2586,7 +2663,9 @@ fn handle_seccomp_stop_inner(
         if nr == libc::SYS_unlinkat {
             cfg.lock_paths().invalidate_symlink_cache();
         }
-        let rw_res = rewrite_guest_path_arg_into(
+        let mut resolved_guest_buf = Vec::new();
+        let want_resolved = need_owner && !cfg.cred.is_fake_root();
+        let rw_res = rewrite_guest_path_arg_resolved_into(
             cfg,
             ps.pid,
             &mut cr,
@@ -2598,6 +2677,7 @@ fn handle_seccomp_stop_inner(
             scratch,
             deny_ro,
             &mut host_buf,
+            want_resolved.then_some(&mut resolved_guest_buf),
         );
         match rw_res {
             Ok((orig_opt, has_host)) => {
@@ -2634,14 +2714,17 @@ fn handle_seccomp_stop_inner(
                     None
                 };
                 let stat_owner = if need_owner {
-                    if cfg.cred.is_fake_root() {
-                        Some((0, 0))
+                    let raw = if cfg.cred.is_fake_root() {
+                        (0, 0)
+                    } else if has_host && !resolved_guest_buf.is_empty() {
+                        virtual_owner_for_guest_path(&cfg.cred, Some(&resolved_guest_buf))
                     } else if has_host {
                         let gp = cfg.lock_paths().host_to_guest(&host_buf);
-                        Some(virtual_owner_for_guest_path(&cfg.cred, Some(&gp)))
+                        virtual_owner_for_guest_path(&cfg.cred, Some(&gp))
                     } else {
-                        Some(virtual_owner_for_guest_path(&cfg.cred, Some(&guest_buf)))
-                    }
+                        virtual_owner_for_guest_path(&cfg.cred, Some(&guest_buf))
+                    };
+                    effective_stat_owner(cfg, raw)
                 } else {
                     None
                 };
@@ -2931,14 +3014,15 @@ fn handle_seccomp_stop_inner(
                         None
                     };
                     let owner = if cfg.cred.enabled {
-                        if cfg.cred.is_fake_root() {
-                            Some((0, 0))
+                        let raw = if cfg.cred.is_fake_root() {
+                            (0, 0)
                         } else if has_host {
                             let gp = cfg.lock_paths().host_to_guest(&host_buf);
-                            Some(virtual_owner_for_guest_path(&cfg.cred, Some(&gp)))
+                            virtual_owner_for_guest_path(&cfg.cred, Some(&gp))
                         } else {
-                            Some(virtual_owner_for_guest_path(&cfg.cred, None))
-                        }
+                            virtual_owner_for_guest_path(&cfg.cred, None)
+                        };
+                        effective_stat_owner(cfg, raw)
                     } else {
                         None
                     };
@@ -5332,5 +5416,39 @@ mod tests {
         assert!(!Pend::EmuRet.is_injected_syscall());
         assert!(!Pend::Getcwd.is_injected_syscall());
         assert!(!Pend::StatFixup.is_injected_syscall());
+    }
+
+    #[test]
+    fn effective_stat_owner_and_statx_mask_skip() {
+        assert!(!statx_requests_owner(0));
+        assert!(!statx_requests_owner(0x0000_0001 | 0x0000_0002));
+        assert!(statx_requests_owner(STATX_UID));
+        assert!(statx_requests_owner(STATX_GID));
+        assert!(statx_requests_owner(STATX_UID | STATX_GID | 0x0000_0100));
+
+        let mut paths = PathCtx::new(b"/tmp").expect("PathCtx::new(/tmp)");
+        paths.add_default_binds();
+        let rootfs_bytes = paths.rootfs.clone();
+        let cfg = RunnerCfg {
+            paths: Arc::new(Mutex::new(paths)),
+            rootfs_bytes,
+            vlinks: Mutex::new(VirtualLinks::default()),
+            vlinks_nonempty: AtomicBool::new(false),
+            exec_mmap_cache: Mutex::new(ExecMmapCache::new()),
+            loader_path: Vec::new(),
+            _cwd: Vec::new(),
+            cred: VirtCred::disabled(),
+            host_uid: 1000,
+            host_gid: 1000,
+            landlock_profile: landlock::LandlockProfile::None,
+            allow_net: true,
+            anon_exec: false,
+            verbose: false,
+            profile_traps: false,
+        };
+        assert_eq!(effective_stat_owner(&cfg, (1000, 1000)), None);
+        assert_eq!(effective_stat_owner(&cfg, (0, 0)), Some((0, 0)));
+        assert_eq!(effective_stat_owner(&cfg, (1000, 0)), Some((1000, 0)));
+        assert_eq!(effective_stat_owner(&cfg, (0, 1000)), Some((0, 1000)));
     }
 }

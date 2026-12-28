@@ -67,6 +67,8 @@ struct PathScratch {
     next_pending: Vec<u8>,
     resolved_guest: Vec<u8>,
     candidate_host: Vec<u8>,
+    base_host: Vec<u8>,
+    base_guest: Vec<u8>,
 }
 
 impl PathScratch {
@@ -76,6 +78,8 @@ impl PathScratch {
             next_pending: Vec::with_capacity(256),
             resolved_guest: Vec::with_capacity(256),
             candidate_host: Vec::with_capacity(256),
+            base_host: Vec::with_capacity(256),
+            base_guest: Vec::with_capacity(256),
         }
     }
 }
@@ -221,7 +225,7 @@ fn write_dec_i64(out: &mut [u8], pos: usize, val: i64) -> Option<usize> {
     Some(pos + n)
 }
 
-fn readlink_cstr_buf(cpath: &[u8]) -> Result<Vec<u8>, i32> {
+fn readlink_cstr_into(cpath: &[u8], out: &mut Vec<u8>) -> Result<(), i32> {
     let mut buf = [0u8; PATH_MAX];
     let n = unsafe {
         libc::readlink(
@@ -233,10 +237,12 @@ fn readlink_cstr_buf(cpath: &[u8]) -> Result<Vec<u8>, i32> {
     if n < 0 {
         return Err(-crate::mem_io::errno());
     }
-    Ok(buf[..n as usize].to_vec())
+    out.clear();
+    out.extend_from_slice(&buf[..n as usize]);
+    Ok(())
 }
 
-fn read_proc_cwd(pid: libc::pid_t) -> Result<Vec<u8>, i32> {
+fn read_proc_cwd_into(pid: libc::pid_t, out: &mut Vec<u8>) -> Result<(), i32> {
     let mut p = [0u8; 48];
     let prefix = b"/proc/";
     p[..prefix.len()].copy_from_slice(prefix);
@@ -247,10 +253,10 @@ fn read_proc_cwd(pid: libc::pid_t) -> Result<Vec<u8>, i32> {
     }
     p[pos..pos + suffix.len()].copy_from_slice(suffix);
     pos += suffix.len();
-    readlink_cstr_buf(&p[..pos])
+    readlink_cstr_into(&p[..pos], out)
 }
 
-fn read_proc_fd(pid: libc::pid_t, dirfd: libc::c_int) -> Result<Vec<u8>, i32> {
+fn read_proc_fd_into(pid: libc::pid_t, dirfd: libc::c_int, out: &mut Vec<u8>) -> Result<(), i32> {
     let mut p = [0u8; 48];
     let prefix = b"/proc/";
     p[..prefix.len()].copy_from_slice(prefix);
@@ -267,7 +273,7 @@ fn read_proc_fd(pid: libc::pid_t, dirfd: libc::c_int) -> Result<Vec<u8>, i32> {
     }
     p[pos] = 0;
     pos += 1;
-    readlink_cstr_buf(&p[..pos])
+    readlink_cstr_into(&p[..pos], out)
 }
 
 fn readlink_host_cstr(path_nul: &[u8]) -> ReadlinkRes {
@@ -351,13 +357,22 @@ impl PathCtx {
         self.cwd_cache.borrow_mut().remove(&pid);
     }
 
-    fn get_or_read_proc_cwd(&self, pid: libc::pid_t) -> Result<Vec<u8>, i32> {
+    fn get_or_read_proc_cwd_into(&self, pid: libc::pid_t, out: &mut Vec<u8>) -> Result<(), i32> {
         if let Some(cached) = self.cwd_cache.borrow().get(&pid) {
-            return Ok(cached.clone());
+            out.clear();
+            out.extend_from_slice(cached);
+            return Ok(());
         }
-        let cwd = read_proc_cwd(pid)?;
-        self.cwd_cache.borrow_mut().insert(pid, cwd.clone());
-        Ok(cwd)
+        read_proc_cwd_into(pid, out)?;
+        self.cwd_cache.borrow_mut().insert(pid, out.clone());
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn get_or_read_proc_cwd(&self, pid: libc::pid_t) -> Result<Vec<u8>, i32> {
+        let mut out = Vec::new();
+        self.get_or_read_proc_cwd_into(pid, &mut out)?;
+        Ok(out)
     }
 
     pub fn has_override_bind(&self, norm_guest: &[u8]) -> bool {
@@ -445,10 +460,12 @@ impl PathCtx {
         }
     }
 
-    /// Reverse-translates a host path back to a guest path.
-    pub fn host_to_guest(&self, host_path: &[u8]) -> Vec<u8> {
+    /// Reverse-translates a host path back to a guest path into `out`.
+    pub fn host_to_guest_into(&self, host_path: &[u8], out: &mut Vec<u8>) {
+        out.clear();
         if host_path.first() != Some(&b'/') {
-            return host_path.to_vec();
+            out.extend_from_slice(host_path);
+            return;
         }
 
         // Check longest matching bind mount first.
@@ -464,28 +481,36 @@ impl PathCtx {
             let b = &self.binds[idx];
             let rest = &host_path[best_len..];
             if b.guest == b"/" {
-                return if rest.is_empty() {
-                    b"/".to_vec()
+                if rest.is_empty() {
+                    out.push(b'/');
                 } else {
-                    rest.to_vec()
-                };
+                    out.extend_from_slice(rest);
+                }
+                return;
             }
-            let mut out = Vec::with_capacity(b.guest.len() + rest.len());
             out.extend_from_slice(&b.guest);
             out.extend_from_slice(rest);
-            return out;
+            return;
         }
 
         if starts_with_dir(host_path, &self.rootfs) {
             let rest = &host_path[self.rootfs.len()..];
-            return if rest.is_empty() {
-                b"/".to_vec()
+            if rest.is_empty() {
+                out.push(b'/');
             } else {
-                rest.to_vec()
-            };
+                out.extend_from_slice(rest);
+            }
+            return;
         }
 
-        host_path.to_vec()
+        out.extend_from_slice(host_path);
+    }
+
+    /// Reverse-translates a host path back to a guest path.
+    pub fn host_to_guest(&self, host_path: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.host_to_guest_into(host_path, &mut out);
+        out
     }
 
     fn map_abs_guest_to_host_into(
@@ -567,6 +592,27 @@ impl PathCtx {
         follow_last_symlink: bool,
         out: &mut Vec<u8>,
     ) -> Result<bool, i32> {
+        self.guest_to_host_with_resolved_into(
+            pid,
+            dirfd,
+            guest_path,
+            follow_last_symlink,
+            out,
+            None,
+        )
+    }
+
+    /// Like `guest_to_host_into`, also writing the normalized resolved guest path
+    /// into `resolved_guest_out` when provided so callers avoid reverse-translating.
+    pub fn guest_to_host_with_resolved_into(
+        &self,
+        pid: libc::pid_t,
+        dirfd: libc::c_int,
+        guest_path: &[u8],
+        follow_last_symlink: bool,
+        out: &mut Vec<u8>,
+        resolved_guest_out: Option<&mut Vec<u8>>,
+    ) -> Result<bool, i32> {
         if guest_path.is_empty() {
             return Err(-libc::ENOENT);
         }
@@ -577,22 +623,24 @@ impl PathCtx {
             next_pending,
             resolved_guest,
             candidate_host,
+            base_host,
+            base_guest,
         } = &mut *sc;
 
         pending.clear();
         if guest_path[0] == b'/' {
             pending.extend_from_slice(guest_path);
         } else {
-            let base_host = if dirfd == libc::AT_FDCWD {
-                self.get_or_read_proc_cwd(pid)?
+            if dirfd == libc::AT_FDCWD {
+                self.get_or_read_proc_cwd_into(pid, base_host)?;
             } else {
-                read_proc_fd(pid, dirfd)?
-            };
-            let base_guest = self.host_to_guest(&base_host);
+                read_proc_fd_into(pid, dirfd, base_host)?;
+            }
+            self.host_to_guest_into(base_host, base_guest);
             if base_guest.len() + 1 + guest_path.len() >= PATH_MAX {
                 return Err(-libc::ENAMETOOLONG);
             }
-            pending.extend_from_slice(&base_guest);
+            pending.extend_from_slice(base_guest);
             pending.push(b'/');
             pending.extend_from_slice(guest_path);
         }
@@ -663,6 +711,10 @@ impl PathCtx {
                 if is_last {
                     out.clear();
                     out.extend_from_slice(candidate_host);
+                    if let Some(rg_out) = resolved_guest_out {
+                        rg_out.clear();
+                        rg_out.extend_from_slice(resolved_guest);
+                    }
                     return Ok(readonly);
                 }
                 ancestor_missing = false;
@@ -748,6 +800,10 @@ impl PathCtx {
         let (_, readonly) = self.map_abs_guest_to_host_into(resolved_guest, candidate_host)?;
         out.clear();
         out.extend_from_slice(candidate_host);
+        if let Some(rg_out) = resolved_guest_out {
+            rg_out.clear();
+            rg_out.extend_from_slice(resolved_guest);
+        }
         Ok(readonly)
     }
 }
@@ -1120,5 +1176,48 @@ mod tests {
         ctx.cwd_cache.borrow_mut().insert(pid, sentinel);
         ctx.invalidate_all_cwds();
         assert_eq!(ctx.get_or_read_proc_cwd(pid), Ok(initial));
+    }
+
+    #[test]
+    fn host_to_guest_into_and_resolved_guest_output() {
+        let mut ctx = PathCtx::new(b"/tmp").expect("PathCtx::new(/tmp)");
+        let pid = unsafe { libc::getpid() };
+        ctx.add_default_binds();
+
+        let mut g = Vec::new();
+        ctx.host_to_guest_into(b"/tmp/usr/bin/env", &mut g);
+        assert_eq!(g, b"/usr/bin/env");
+        ctx.host_to_guest_into(b"/proc/self/stat", &mut g);
+        assert_eq!(g, b"/proc/self/stat");
+
+        let mut host = Vec::new();
+        let mut resolved = Vec::new();
+        let ro = ctx
+            .guest_to_host_with_resolved_into(
+                pid,
+                libc::AT_FDCWD,
+                b"/usr//./bin/foo",
+                false,
+                &mut host,
+                Some(&mut resolved),
+            )
+            .expect("translate");
+        assert!(!ro);
+        assert_eq!(resolved, b"/usr/bin/foo");
+        assert!(host.ends_with(b"/usr/bin/foo"));
+
+        let ro_proc = ctx
+            .guest_to_host_with_resolved_into(
+                pid,
+                libc::AT_FDCWD,
+                b"/proc/self/status",
+                false,
+                &mut host,
+                Some(&mut resolved),
+            )
+            .expect("translate proc");
+        assert!(!ro_proc);
+        assert_eq!(resolved, b"/proc/self/status");
+        assert_eq!(host, b"/proc/self/status");
     }
 }
