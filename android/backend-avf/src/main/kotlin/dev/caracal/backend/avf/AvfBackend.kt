@@ -200,8 +200,31 @@ object VsockFrameCodec {
 class AvfBackend(
     private val context: Context? = null,
     private val transport: VsockTransport? = null,
+    private val vmController: AvfVmController? = null,
 ) : RuntimeBackend {
     override val tier: BackendTier = BackendTier.AVF
+
+    fun startVm(): AvfVmStatus =
+        vmController?.start()
+            ?: AvfVmStatus(
+                state = AvfVmState.UNAVAILABLE,
+                detail = "AVF VM controller not configured",
+                vmApiAvailable = false,
+                hasPermission = false,
+            )
+
+    fun stopVm() {
+        vmController?.stop()
+    }
+
+    fun vmStatus(): AvfVmStatus =
+        vmController?.status()
+            ?: AvfVmStatus(
+                state = AvfVmState.UNAVAILABLE,
+                detail = "AVF VM controller not configured",
+                vmApiAvailable = false,
+                hasPermission = false,
+            )
 
     override fun probeCapabilities(): BackendCapabilities {
         val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"
@@ -220,18 +243,21 @@ class AvfBackend(
         )
     }
 
-    override fun runCommand(spec: SpawnSpec): ExecResult =
-        if (transport == null) {
+    override fun runCommand(spec: SpawnSpec): ExecResult {
+        val activeTransport = transport ?: vmController?.ensureTransport()
+        return if (activeTransport == null) {
             ExecResult(exitCode = -1, output = "AVF vsock transport not connected")
         } else {
-            executeOverTransport(transport, spec)
+            executeOverTransport(activeTransport, spec)
         }
+    }
 
     fun probeVmReachability(): Boolean =
-        when (transport) {
-            is TcpVsockTransport -> transport.probeReachable()
-            null -> false
-            else -> true
+        when {
+            transport is TcpVsockTransport -> transport.probeReachable()
+            transport != null -> true
+            vmController?.status()?.state == AvfVmState.RUNNING -> true
+            else -> false
         }
 
     private fun executeOverTransport(activeTransport: VsockTransport, spec: SpawnSpec): ExecResult {

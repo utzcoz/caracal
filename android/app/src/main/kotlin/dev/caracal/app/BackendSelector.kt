@@ -5,6 +5,7 @@ import dev.caracal.backend.api.BackendCapabilities
 import dev.caracal.backend.api.BackendTier
 import dev.caracal.backend.api.RuntimeBackend
 import dev.caracal.backend.avf.AvfBackend
+import dev.caracal.backend.avf.AvfVmController
 import dev.caracal.backend.root.RootNsBackend
 import dev.caracal.backend.shizuku.ShizukuBackend
 import dev.caracal.backend.tracebox.TraceboxBackend
@@ -22,7 +23,7 @@ class BackendSelector(context: Context) {
     private val appContext = context.applicationContext ?: context
     private val traceboxBackend = TraceboxBackend(appContext)
     private val shizukuBackend = ShizukuBackend(appContext)
-    private val avfBackend = AvfBackend(appContext)
+    private val avfBackend = AvfBackend(appContext, vmController = AvfVmController.create(appContext))
     private val rootNsBackend = RootNsBackend()
 
     private val backendsInOrder: List<RuntimeBackend> =
