@@ -16,15 +16,15 @@ use caracal_proto::{
     CTRL_IME_DELETE_SURROUNDING, CTRL_IME_PREEDIT, CTRL_MAX_CLIP_BYTES, CTRL_WINDOW_ACTIVATE,
     CTRL_WINDOW_CREATE, CTRL_WINDOW_DESTROY, CTRL_WINDOW_RESIZE, CTRL_WINDOW_TITLE,
     INPUT_AXIS_DEFER_FRAME, INPUT_AXIS_FIXED256, INPUT_BTN_TAP, INPUT_KEY, INPUT_KEY_HAS_MODS,
-    INPUT_PTR_AXIS, INPUT_PTR_BUTTON, INPUT_PTR_LEAVE, INPUT_PTR_MOTION, INPUT_READY,
-    INPUT_TABLET_BUTTON, INPUT_TABLET_DOWN, INPUT_TABLET_MOTION, INPUT_TABLET_PROXIMITY_IN,
-    INPUT_TABLET_PROXIMITY_OUT, INPUT_TABLET_UP, INPUT_TOUCH_CANCEL, INPUT_TOUCH_DOWN,
-    INPUT_TOUCH_FRAME, INPUT_TOUCH_MOTION, INPUT_TOUCH_UP, MAGIC_CTRL, MAGIC_GPU, MAGIC_INPUT,
-    MAGIC_META, MAGIC_TRLR, PRESENT_ACK, PRESENT_FMT_AHB_ZERO_COPY, PRESENT_FMT_BGRA_PASSTHROUGH,
-    PRESENT_FMT_SLOT_DAMAGE, PRESENT_FMT_SWAPCHAIN, PRESENT_FRAME_BGRA, PRESENT_FRAME_GPU_RES,
-    PRESENT_FRAME_HAS_DAMAGE, PRESENT_FRAME_MAGIC, PRESENT_FRAME_OPAQUE, PRESENT_HELLO_SWAPCHAIN,
-    PRESENT_RELEASE_MAGIC, PRESENT_REL_HAS_FENCE, PRESENT_REL_UNUSABLE, PRESENT_SWAPCHAIN_SLOTS,
-    PROTO_VERSION,
+    INPUT_PTR_AXIS, INPUT_PTR_BUTTON, INPUT_PTR_LEAVE, INPUT_PTR_MOTION, INPUT_PTR_REL_MOTION,
+    INPUT_READY, INPUT_TABLET_BUTTON, INPUT_TABLET_DOWN, INPUT_TABLET_MOTION,
+    INPUT_TABLET_PROXIMITY_IN, INPUT_TABLET_PROXIMITY_OUT, INPUT_TABLET_UP, INPUT_TOUCH_CANCEL,
+    INPUT_TOUCH_DOWN, INPUT_TOUCH_FRAME, INPUT_TOUCH_MOTION, INPUT_TOUCH_UP, MAGIC_CTRL, MAGIC_GPU,
+    MAGIC_INPUT, MAGIC_META, MAGIC_TRLR, POINTER_LOCK_CONFINED, POINTER_LOCK_LOCKED, PRESENT_ACK,
+    PRESENT_FMT_AHB_ZERO_COPY, PRESENT_FMT_BGRA_PASSTHROUGH, PRESENT_FMT_SLOT_DAMAGE,
+    PRESENT_FMT_SWAPCHAIN, PRESENT_FRAME_BGRA, PRESENT_FRAME_GPU_RES, PRESENT_FRAME_HAS_DAMAGE,
+    PRESENT_FRAME_MAGIC, PRESENT_FRAME_OPAQUE, PRESENT_HELLO_SWAPCHAIN, PRESENT_RELEASE_MAGIC,
+    PRESENT_REL_HAS_FENCE, PRESENT_REL_UNUSABLE, PRESENT_SWAPCHAIN_SLOTS, PROTO_VERSION,
 };
 use clipboard::{ClipboardState, PendingReadKind};
 use ime::ImeState;
@@ -1566,6 +1566,8 @@ pub struct CompState {
     clipboard: ClipboardState,
     primary_selection: PrimarySelectionState,
     relative_pointers: Vec<BoundRelativePointer>,
+    locked_pointers: Vec<protocols::BoundLockedPointer>,
+    confined_pointers: Vec<protocols::BoundConfinedPointer>,
     active_popup_grabs: Vec<u64>,
     ime: ImeState,
     tablet: TabletState,
@@ -1757,13 +1759,14 @@ impl CompState {
     }
 
     fn send_window_destroy(&mut self, win_id: u64) {
-        let token = match self.windows.get_mut(&win_id) {
+        let (token, surf_id) = match self.windows.get_mut(&win_id) {
             Some(win) if win.created && !win.destroyed_sent => {
                 win.destroyed_sent = true;
-                win.token
+                (win.token, win.surface.id())
             }
             _ => return,
         };
+        self.release_pointer_constraints_for_surface(&surf_id);
         let msg = CtrlWindowId {
             window_token: token,
         };
@@ -3173,14 +3176,30 @@ impl CompState {
                 let py = msg.value_y + geom_off.1;
                 let dx = (px - self.ptr_x) as f64;
                 let dy = (py - self.ptr_y) as f64;
-                self.ptr_x = px;
-                self.ptr_y = py;
-                let (target_id, local_x, local_y) = self.hit_test_surface(win_id, px, py);
-                let target_surf = self
+                let (target_id, raw_lx, raw_ly) = self.hit_test_surface(win_id, px, py);
+                let (target_surf, target_w, target_h) = self
                     .windows
                     .get(&target_id)
-                    .map(|w| w.surface.clone())
-                    .unwrap_or_else(|| surf.clone());
+                    .map(|w| (w.surface.clone(), w.width, w.height))
+                    .unwrap_or_else(|| (surf.clone(), 0, 0));
+                let lock_mode = self.surface_pointer_lock_mode(&target_surf.id());
+                if lock_mode == POINTER_LOCK_LOCKED {
+                    if dx != 0.0 || dy != 0.0 {
+                        self.send_relative_motion(&cid, tms, dx, dy);
+                    }
+                    return;
+                }
+                let (local_x, local_y) = if lock_mode == POINTER_LOCK_CONFINED {
+                    let (cx, cy) =
+                        protocols::clamp_confined_coords(raw_lx, raw_ly, target_w, target_h);
+                    self.ptr_x = cx + geom_off.0;
+                    self.ptr_y = cy + geom_off.1;
+                    (cx, cy)
+                } else {
+                    self.ptr_x = px;
+                    self.ptr_y = py;
+                    (raw_lx, raw_ly)
+                };
                 if !self.ptr_entered || self.ptr_target_win != Some(target_id) {
                     let serial = self.next_serial();
                     if self.ptr_entered {
@@ -3221,6 +3240,33 @@ impl CompState {
                     self.send_relative_motion(&cid, tms, dx, dy);
                 }
             }
+            INPUT_PTR_REL_MOTION => {
+                let (dx, dy) = protocols::decode_fixed256_delta(msg.value_x, msg.value_y);
+                if dx != 0.0 || dy != 0.0 {
+                    self.send_relative_motion(&cid, tms, dx, dy);
+                }
+                let lock_mode = self.surface_pointer_lock_mode(&surf.id());
+                if lock_mode != POINTER_LOCK_LOCKED {
+                    let (w, h) = self
+                        .windows
+                        .get(&win_id)
+                        .map(|win| (win.width, win.height))
+                        .unwrap_or((0, 0));
+                    let next_x = (self.ptr_x as f64 + dx).round() as i32;
+                    let next_y = (self.ptr_y as f64 + dy).round() as i32;
+                    let (cx, cy) = protocols::clamp_confined_coords(next_x, next_y, w, h);
+                    self.ptr_x = cx;
+                    self.ptr_y = cy;
+                    for ptr in &self.pointers {
+                        if ptr.client_id == cid {
+                            ptr.resource.motion(tms, cx as f64, cy as f64);
+                            if ptr.resource.version() >= 5 {
+                                ptr.resource.frame();
+                            }
+                        }
+                    }
+                }
+            }
             INPUT_PTR_LEAVE => {
                 if self.ptr_entered {
                     let serial = self.next_serial();
@@ -3236,6 +3282,7 @@ impl CompState {
                             }
                         }
                     }
+                    self.release_pointer_constraints_for_surface(&leave_surf.id());
                     self.ptr_entered = false;
                     self.ptr_target_win = None;
                 }
@@ -5369,6 +5416,8 @@ fn main() {
         clipboard: ClipboardState::new(),
         primary_selection: PrimarySelectionState::new(),
         relative_pointers: Vec::new(),
+        locked_pointers: Vec::new(),
+        confined_pointers: Vec::new(),
         active_popup_grabs: Vec::new(),
         ime: ImeState::new(),
         tablet: TabletState::new(),

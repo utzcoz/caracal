@@ -71,6 +71,14 @@ class CaracalHostService : Service() {
                 }
             }
 
+            override fun onPointerLockChanged(token: Long, mode: Int) {
+                mainHandler.post {
+                    CaracalWindowActivity.trackedActivities[token]?.get()?.let {
+                        applyWindowPointerLock(it, mode)
+                    }
+                }
+            }
+
             override fun onWindowIconChanged(
                 token: Long,
                 width: Int,

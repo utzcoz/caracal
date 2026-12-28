@@ -21,6 +21,8 @@ internal class CaracalSurfaceView(
         fun onSurfaceTouchEvent(event: MotionEvent): Boolean
 
         fun onSurfaceGenericMotionEvent(event: MotionEvent): Boolean
+
+        fun onSurfaceCapturedPointerEvent(event: MotionEvent): Boolean = false
     }
 
     var inputListener: InputListener? = null
@@ -66,6 +68,11 @@ internal class CaracalSurfaceView(
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
         if (inputListener?.onSurfaceGenericMotionEvent(event) == true) return true
         return super.onGenericMotionEvent(event)
+    }
+
+    override fun onCapturedPointerEvent(event: MotionEvent): Boolean {
+        if (inputListener?.onSurfaceCapturedPointerEvent(event) == true) return true
+        return super.onCapturedPointerEvent(event)
     }
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {

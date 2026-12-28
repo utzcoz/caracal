@@ -12,18 +12,18 @@ use caracal_proto::{
     as_bytes, check_peercred, from_bytes_copy, recv_with_fds, send_with_fds, trailer_offset,
     trailer_read_lock, trailer_read_unlock, validate_hdr, CtrlClipboardHdr, CtrlCursorShape,
     CtrlDisplayMetrics, CtrlDndDropHdr, CtrlImeCommitHdr, CtrlImeDeleteSurrounding,
-    CtrlWindowCreate, CtrlWindowIconHdr, CtrlWindowId, CtrlWindowResize, InputMsg, MsgHdr,
-    PresentDamage, PresentFrame, PresentGpuRef, PresentHello, PresentMeta, PresentRelease,
+    CtrlPointerLock, CtrlWindowCreate, CtrlWindowIconHdr, CtrlWindowId, CtrlWindowResize, InputMsg,
+    MsgHdr, PresentDamage, PresentFrame, PresentGpuRef, PresentHello, PresentMeta, PresentRelease,
     PresentTrailer, CTRL_CLIPBOARD_SET, CTRL_CURSOR_SHAPE, CTRL_DISPLAY_METRICS, CTRL_DND_DROP,
     CTRL_DND_OUT, CTRL_IME_COMMIT, CTRL_IME_DELETE_SURROUNDING, CTRL_IME_PREEDIT,
-    CTRL_MAX_CLIP_BYTES, CTRL_MAX_ICON_DIM, CTRL_WINDOW_ACTIVATE, CTRL_WINDOW_CREATE,
-    CTRL_WINDOW_DESTROY, CTRL_WINDOW_ICON, CTRL_WINDOW_RESIZE, CTRL_WINDOW_TITLE,
-    IME_PREEDIT_HAS_CURSOR, MAGIC_CTRL, MAGIC_GPU, MAGIC_INPUT, MAGIC_META, MAGIC_TRLR,
-    PRESENT_ACK, PRESENT_FMT_AHB_ZERO_COPY, PRESENT_FMT_BGRA_PASSTHROUGH, PRESENT_FMT_RGBA8888,
-    PRESENT_FMT_SLOT_DAMAGE, PRESENT_FMT_SWAPCHAIN, PRESENT_FRAME_BGRA, PRESENT_FRAME_GPU_RES,
-    PRESENT_FRAME_HAS_DAMAGE, PRESENT_FRAME_HAS_FENCE, PRESENT_FRAME_MAGIC, PRESENT_FRAME_OPAQUE,
-    PRESENT_HELLO_SWAPCHAIN, PRESENT_RELEASE_MAGIC, PRESENT_REL_HAS_FENCE, PRESENT_REL_UNUSABLE,
-    PRESENT_SWAPCHAIN_SLOTS, PRESENT_TRAILER_BYTES, PROTO_VERSION,
+    CTRL_MAX_CLIP_BYTES, CTRL_MAX_ICON_DIM, CTRL_POINTER_LOCK, CTRL_WINDOW_ACTIVATE,
+    CTRL_WINDOW_CREATE, CTRL_WINDOW_DESTROY, CTRL_WINDOW_ICON, CTRL_WINDOW_RESIZE,
+    CTRL_WINDOW_TITLE, IME_PREEDIT_HAS_CURSOR, MAGIC_CTRL, MAGIC_GPU, MAGIC_INPUT, MAGIC_META,
+    MAGIC_TRLR, PRESENT_ACK, PRESENT_FMT_AHB_ZERO_COPY, PRESENT_FMT_BGRA_PASSTHROUGH,
+    PRESENT_FMT_RGBA8888, PRESENT_FMT_SLOT_DAMAGE, PRESENT_FMT_SWAPCHAIN, PRESENT_FRAME_BGRA,
+    PRESENT_FRAME_GPU_RES, PRESENT_FRAME_HAS_DAMAGE, PRESENT_FRAME_HAS_FENCE, PRESENT_FRAME_MAGIC,
+    PRESENT_FRAME_OPAQUE, PRESENT_HELLO_SWAPCHAIN, PRESENT_RELEASE_MAGIC, PRESENT_REL_HAS_FENCE,
+    PRESENT_REL_UNUSABLE, PRESENT_SWAPCHAIN_SLOTS, PRESENT_TRAILER_BYTES, PROTO_VERSION,
 };
 
 use crate::gl_presenter::{
@@ -148,6 +148,7 @@ pub type OnClipboardChangedFn =
     unsafe extern "C" fn(*const u8, usize, *const u8, usize, *mut libc::c_void);
 
 pub type OnCursorShapeChangedFn = unsafe extern "C" fn(u64, u32, *mut libc::c_void);
+pub type OnPointerLockChangedFn = unsafe extern "C" fn(u64, u32, *mut libc::c_void);
 
 pub type OnWindowIconChangedFn =
     unsafe extern "C" fn(u64, u32, u32, *const u8, usize, *const u8, usize, *mut libc::c_void);
@@ -165,6 +166,7 @@ pub struct BrokerCallbacks {
     pub on_window_destroyed: Option<unsafe extern "C" fn(u64, *mut libc::c_void)>,
     pub on_clipboard_changed: Option<OnClipboardChangedFn>,
     pub on_cursor_shape_changed: Option<OnCursorShapeChangedFn>,
+    pub on_pointer_lock_changed: Option<OnPointerLockChangedFn>,
     pub on_window_icon_changed: Option<OnWindowIconChangedFn>,
     pub on_drag_out_requested: Option<OnDragOutRequestedFn>,
     pub user_data: *mut libc::c_void,
@@ -180,6 +182,7 @@ impl BrokerCallbacks {
             on_window_destroyed: None,
             on_clipboard_changed: None,
             on_cursor_shape_changed: None,
+            on_pointer_lock_changed: None,
             on_window_icon_changed: None,
             on_drag_out_requested: None,
             user_data: ptr::null_mut(),
@@ -1135,6 +1138,27 @@ fn ctrl_thread_fn(listen_fd: RawFd, cbs: BrokerCallbacks) {
                         if let Some(cb) = cbs.on_cursor_shape_changed {
                             unsafe {
                                 cb(cs.window_token, cs.shape, cbs.user_data);
+                            }
+                        }
+                    }
+                }
+                CTRL_POINTER_LOCK => {
+                    if hdr.payload_len as usize != size_of::<CtrlPointerLock>() {
+                        if hdr.payload_len > 0
+                            && drain_bytes(cfd, hdr.payload_len as usize, &RUNNING).is_err()
+                        {
+                            break;
+                        }
+                        continue;
+                    }
+                    let mut buf = [0u8; size_of::<CtrlPointerLock>()];
+                    if recv_full(cfd, &mut buf, &RUNNING).is_err() {
+                        break;
+                    }
+                    if let Some(pl) = from_bytes_copy::<CtrlPointerLock>(&buf) {
+                        if let Some(cb) = cbs.on_pointer_lock_changed {
+                            unsafe {
+                                cb(pl.window_token, pl.mode, cbs.user_data);
                             }
                         }
                     }

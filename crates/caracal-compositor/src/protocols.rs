@@ -36,8 +36,9 @@ use crate::clipboard::{
 };
 use crate::{copy_shm_rect, CompState, ShmBufferData};
 use caracal_proto::{
-    as_bytes, CtrlCursorShape, CtrlWindowIconHdr, CTRL_CURSOR_SHAPE, CTRL_MAX_ICON_DIM,
-    CTRL_WINDOW_ICON,
+    as_bytes, CtrlCursorShape, CtrlPointerLock, CtrlWindowIconHdr, CTRL_CURSOR_SHAPE,
+    CTRL_MAX_ICON_DIM, CTRL_POINTER_LOCK, CTRL_WINDOW_ICON, POINTER_LOCK_CONFINED,
+    POINTER_LOCK_LOCKED, POINTER_LOCK_UNLOCKED,
 };
 use std::sync::Arc;
 
@@ -264,6 +265,31 @@ pub struct BoundRelativePointer {
     pub resource: zwp_relative_pointer_v1::ZwpRelativePointerV1,
 }
 
+pub struct BoundLockedPointer {
+    pub obj_id: ObjectId,
+    pub surface_id: ObjectId,
+    pub resource: zwp_locked_pointer_v1::ZwpLockedPointerV1,
+    pub hint: Option<(f64, f64)>,
+    pub active: bool,
+}
+
+pub struct BoundConfinedPointer {
+    pub obj_id: ObjectId,
+    pub surface_id: ObjectId,
+    pub resource: zwp_confined_pointer_v1::ZwpConfinedPointerV1,
+    pub active: bool,
+}
+
+pub fn clamp_confined_coords(x: i32, y: i32, width: u32, height: u32) -> (i32, i32) {
+    let max_x = width.saturating_sub(1).min(i32::MAX as u32) as i32;
+    let max_y = height.saturating_sub(1).min(i32::MAX as u32) as i32;
+    (x.clamp(0, max_x), y.clamp(0, max_y))
+}
+
+pub fn decode_fixed256_delta(vx: i32, vy: i32) -> (f64, f64) {
+    (f64::from(vx) / 256.0, f64::from(vy) / 256.0)
+}
+
 impl CompState {
     pub fn send_relative_motion(&self, cid: &ClientId, time_ms: u32, dx: f64, dy: f64) {
         let utime = (time_ms as u64).saturating_mul(1000);
@@ -274,6 +300,70 @@ impl CompState {
                 rp.resource
                     .relative_motion(utime_hi, utime_lo, dx, dy, dx, dy);
             }
+        }
+    }
+
+    pub fn window_id_for_surface(&self, surface_id: &ObjectId) -> Option<u64> {
+        self.windows
+            .iter()
+            .find(|(_, w)| w.surface.id() == *surface_id)
+            .map(|(&id, _)| id)
+    }
+
+    pub fn surface_pointer_lock_mode(&self, surface_id: &ObjectId) -> u32 {
+        if self
+            .locked_pointers
+            .iter()
+            .any(|lp| lp.active && lp.surface_id == *surface_id)
+        {
+            POINTER_LOCK_LOCKED
+        } else if self
+            .confined_pointers
+            .iter()
+            .any(|cp| cp.active && cp.surface_id == *surface_id)
+        {
+            POINTER_LOCK_CONFINED
+        } else {
+            POINTER_LOCK_UNLOCKED
+        }
+    }
+
+    pub fn emit_pointer_lock_state(&self, surface_id: &ObjectId) {
+        let Some(win_id) = self.window_id_for_surface(surface_id) else {
+            return;
+        };
+        let Some(win) = self.windows.get(&win_id) else {
+            return;
+        };
+        if !win.created || win.destroyed_sent || win.token == 0 {
+            return;
+        }
+        let msg = CtrlPointerLock {
+            window_token: win.token,
+            mode: self.surface_pointer_lock_mode(surface_id),
+            reserved: 0,
+        };
+        self.send_ctrl_msg(CTRL_POINTER_LOCK, as_bytes(&msg));
+    }
+
+    pub fn release_pointer_constraints_for_surface(&mut self, surface_id: &ObjectId) {
+        let mut changed = false;
+        for lp in &mut self.locked_pointers {
+            if lp.active && lp.surface_id == *surface_id {
+                lp.active = false;
+                lp.resource.unlocked();
+                changed = true;
+            }
+        }
+        for cp in &mut self.confined_pointers {
+            if cp.active && cp.surface_id == *surface_id {
+                cp.active = false;
+                cp.resource.unconfined();
+                changed = true;
+            }
+        }
+        if changed {
+            self.emit_pointer_lock_state(surface_id);
         }
     }
 
@@ -1002,7 +1092,7 @@ impl GlobalDispatch<zwp_pointer_constraints_v1::ZwpPointerConstraintsV1, ()> for
 
 impl Dispatch<zwp_pointer_constraints_v1::ZwpPointerConstraintsV1, ()> for CompState {
     fn request(
-        _state: &mut Self,
+        state: &mut Self,
         _client: &Client,
         _resource: &zwp_pointer_constraints_v1::ZwpPointerConstraintsV1,
         request: zwp_pointer_constraints_v1::Request,
@@ -1011,13 +1101,32 @@ impl Dispatch<zwp_pointer_constraints_v1::ZwpPointerConstraintsV1, ()> for CompS
         data_init: &mut DataInit<'_, Self>,
     ) {
         match request {
-            zwp_pointer_constraints_v1::Request::LockPointer { id, .. } => {
+            zwp_pointer_constraints_v1::Request::LockPointer { id, surface, .. } => {
+                let surface_id = surface.id();
                 let locked = data_init.init(id, ());
+                let obj_id = locked.id();
                 locked.locked();
+                state.locked_pointers.push(BoundLockedPointer {
+                    obj_id,
+                    surface_id: surface_id.clone(),
+                    resource: locked,
+                    hint: None,
+                    active: true,
+                });
+                state.emit_pointer_lock_state(&surface_id);
             }
-            zwp_pointer_constraints_v1::Request::ConfinePointer { id, .. } => {
+            zwp_pointer_constraints_v1::Request::ConfinePointer { id, surface, .. } => {
+                let surface_id = surface.id();
                 let confined = data_init.init(id, ());
+                let obj_id = confined.id();
                 confined.confined();
+                state.confined_pointers.push(BoundConfinedPointer {
+                    obj_id,
+                    surface_id: surface_id.clone(),
+                    resource: confined,
+                    active: true,
+                });
+                state.emit_pointer_lock_state(&surface_id);
             }
             _ => {}
         }
@@ -1026,14 +1135,51 @@ impl Dispatch<zwp_pointer_constraints_v1::ZwpPointerConstraintsV1, ()> for CompS
 
 impl Dispatch<zwp_locked_pointer_v1::ZwpLockedPointerV1, ()> for CompState {
     fn request(
-        _state: &mut Self,
+        state: &mut Self,
         _client: &Client,
-        _resource: &zwp_locked_pointer_v1::ZwpLockedPointerV1,
-        _request: zwp_locked_pointer_v1::Request,
+        resource: &zwp_locked_pointer_v1::ZwpLockedPointerV1,
+        request: zwp_locked_pointer_v1::Request,
         _data: &(),
         _dh: &DisplayHandle,
         _data_init: &mut DataInit<'_, Self>,
     ) {
+        if let zwp_locked_pointer_v1::Request::SetCursorPositionHint {
+            surface_x,
+            surface_y,
+        } = request
+        {
+            let oid = resource.id();
+            if let Some(lp) = state.locked_pointers.iter_mut().find(|l| l.obj_id == oid) {
+                lp.hint = Some((surface_x, surface_y));
+            }
+        }
+    }
+
+    fn destroyed(
+        state: &mut Self,
+        _client: ClientId,
+        resource: &zwp_locked_pointer_v1::ZwpLockedPointerV1,
+        _data: &(),
+    ) {
+        let oid = resource.id();
+        let mut released_surface: Option<ObjectId> = None;
+        let mut cursor_hint: Option<(f64, f64)> = None;
+        state.locked_pointers.retain(|lp| {
+            if lp.obj_id == oid {
+                released_surface = Some(lp.surface_id.clone());
+                cursor_hint = lp.hint;
+                false
+            } else {
+                true
+            }
+        });
+        if let Some((hx, hy)) = cursor_hint {
+            state.ptr_x = hx.round() as i32;
+            state.ptr_y = hy.round() as i32;
+        }
+        if let Some(sid) = released_surface {
+            state.emit_pointer_lock_state(&sid);
+        }
     }
 }
 
@@ -1047,6 +1193,27 @@ impl Dispatch<zwp_confined_pointer_v1::ZwpConfinedPointerV1, ()> for CompState {
         _dh: &DisplayHandle,
         _data_init: &mut DataInit<'_, Self>,
     ) {
+    }
+
+    fn destroyed(
+        state: &mut Self,
+        _client: ClientId,
+        resource: &zwp_confined_pointer_v1::ZwpConfinedPointerV1,
+        _data: &(),
+    ) {
+        let oid = resource.id();
+        let mut released_surface: Option<ObjectId> = None;
+        state.confined_pointers.retain(|cp| {
+            if cp.obj_id == oid {
+                released_surface = Some(cp.surface_id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if let Some(sid) = released_surface {
+            state.emit_pointer_lock_state(&sid);
+        }
     }
 }
 
@@ -1180,5 +1347,15 @@ mod tests {
             wire_name.len(),
             std::mem::size_of::<CtrlWindowIconHdr>() + "org.kde.kate".len()
         );
+    }
+
+    #[test]
+    fn pointer_constraint_coord_and_delta_helpers() {
+        assert_eq!(clamp_confined_coords(-12, 999, 640, 480), (0, 479));
+        assert_eq!(clamp_confined_coords(100, 200, 640, 480), (100, 200));
+        assert_eq!(clamp_confined_coords(5, 5, 0, 0), (0, 0));
+        let (dx, dy) = decode_fixed256_delta(384, -128);
+        assert!((dx - 1.5).abs() < 1e-9);
+        assert!((dy + 0.5).abs() < 1e-9);
     }
 }

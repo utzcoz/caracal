@@ -1,14 +1,15 @@
 use caracal_proto::{
     as_bytes, check_peercred, from_bytes_copy, send_with_fds, trailer_offset, trailer_read_lock,
     trailer_read_unlock, validate_hdr, CtrlClipboardHdr, CtrlDisplayMetrics, CtrlImeCommitHdr,
-    CtrlWindowCreate, CtrlWindowResize, InputMsg, MsgHdr, PresentFrame, PresentHello, PresentMeta,
-    PresentRelease, PresentTrailer, CTRL_CLIPBOARD_SET, CTRL_DISPLAY_METRICS, CTRL_IME_COMMIT,
-    CTRL_MAX_CLIP_BYTES, CTRL_WINDOW_CREATE, CTRL_WINDOW_RESIZE, INPUT_AXIS_FIXED256,
-    INPUT_BTN_TAP, INPUT_KEY, INPUT_KEY_HAS_MODS, INPUT_KEY_MOD_SHIFT, INPUT_PTR_AXIS,
-    INPUT_PTR_BUTTON, INPUT_READY, MAGIC_CTRL, MAGIC_INPUT, MAGIC_META, MAGIC_TRLR, PRESENT_ACK,
-    PRESENT_FMT_RGBA8888, PRESENT_FMT_SWAPCHAIN, PRESENT_FRAME_MAGIC, PRESENT_HELLO_SWAPCHAIN,
-    PRESENT_RELEASE_MAGIC, PRESENT_REL_UNUSABLE, PRESENT_SWAPCHAIN_SLOTS, PRESENT_TRAILER_BYTES,
-    PROTO_VERSION,
+    CtrlPointerLock, CtrlWindowCreate, CtrlWindowResize, InputMsg, MsgHdr, PresentFrame,
+    PresentHello, PresentMeta, PresentRelease, PresentTrailer, CTRL_CLIPBOARD_SET,
+    CTRL_DISPLAY_METRICS, CTRL_IME_COMMIT, CTRL_MAX_CLIP_BYTES, CTRL_POINTER_LOCK,
+    CTRL_WINDOW_CREATE, CTRL_WINDOW_RESIZE, INPUT_AXIS_FIXED256, INPUT_BTN_TAP, INPUT_KEY,
+    INPUT_KEY_HAS_MODS, INPUT_KEY_MOD_SHIFT, INPUT_PTR_AXIS, INPUT_PTR_BUTTON,
+    INPUT_PTR_REL_MOTION, INPUT_READY, MAGIC_CTRL, MAGIC_INPUT, MAGIC_META, MAGIC_TRLR,
+    POINTER_LOCK_LOCKED, POINTER_LOCK_UNLOCKED, PRESENT_ACK, PRESENT_FMT_RGBA8888,
+    PRESENT_FMT_SWAPCHAIN, PRESENT_FRAME_MAGIC, PRESENT_HELLO_SWAPCHAIN, PRESENT_RELEASE_MAGIC,
+    PRESENT_REL_UNUSABLE, PRESENT_SWAPCHAIN_SLOTS, PRESENT_TRAILER_BYTES, PROTO_VERSION,
 };
 use std::ffi::CString;
 use std::io::{self, Write};
@@ -809,6 +810,7 @@ fn main() {
         "CARACAL_DEMO_W=320".to_string(),
         "CARACAL_DEMO_H=240".to_string(),
         "CARACAL_DEMO_MAX_FRAMES=10".to_string(),
+        "CARACAL_DEMO_VERIFY_PTR_LOCK=1".to_string(),
     ];
     let client_pid = spawn_exec(client_bin_str, &client_envs, client_pipe[1]);
     unsafe { libc::close(client_pipe[1]) };
@@ -849,6 +851,10 @@ fn main() {
     let mut x11_ime_conn: RawFd = -1;
     let ime_sock_path = format!("{session_dir}/x11-ime.sock");
     let mut saw_x11_ime_commit = false;
+    let mut saw_ptr_lock_on = false;
+    let mut sent_rel_motion = false;
+    let mut saw_rel_motion = false;
+    let mut saw_ptr_lock_off = false;
 
     while elapsed_ms(start) < TEST_TIMEOUT_MS {
         if verified_pixel
@@ -863,6 +869,10 @@ fn main() {
             && saw_axis
             && sent_extended_ctrl
             && saw_x11_ime_commit
+            && saw_ptr_lock_on
+            && sent_rel_motion
+            && saw_rel_motion
+            && saw_ptr_lock_off
         {
             break;
         }
@@ -977,6 +987,40 @@ fn main() {
                         ) {
                             win_w = wr.width;
                             win_h = wr.height;
+                        }
+                    } else if hdr.msg_type == CTRL_POINTER_LOCK {
+                        if hdr.payload_len as usize != size_of::<CtrlPointerLock>() {
+                            fail("bad CTRL_POINTER_LOCK size");
+                        }
+                        let pl = from_bytes_copy::<CtrlPointerLock>(
+                            &ctrl_buf[off + size_of::<MsgHdr>()..],
+                        )
+                        .unwrap();
+                        if pl.window_token != win_token {
+                            fail("CTRL_POINTER_LOCK token mismatch");
+                        }
+                        if pl.mode == POINTER_LOCK_LOCKED {
+                            saw_ptr_lock_on = true;
+                            if !sent_rel_motion {
+                                let rel = InputMsg {
+                                    magic: MAGIC_INPUT,
+                                    version: PROTO_VERSION,
+                                    input_type: INPUT_PTR_REL_MOTION,
+                                    time_ms: 150,
+                                    code: 0,
+                                    value_x: 384,  // +1.5
+                                    value_y: -128, // -0.5
+                                    flags: 0,
+                                    aux0: 0,
+                                    aux1: 0,
+                                };
+                                send_all(input_conn, as_bytes(&rel));
+                                sent_rel_motion = true;
+                            }
+                        } else if pl.mode == POINTER_LOCK_UNLOCKED && saw_ptr_lock_on {
+                            saw_ptr_lock_off = true;
+                            println!("POINTER_LOCK_AND_REL_MOTION_PASS");
+                            let _ = io::stdout().flush();
                         }
                     }
                     off += total;
@@ -1393,6 +1437,9 @@ fn main() {
                 if log_buf.contains("WL_CLIENT_INPUT type=ptr_axis axis=0 val=15") {
                     saw_axis = true;
                 }
+                if log_buf.contains("WL_CLIENT_REL_MOTION dx=1.50 dy=-0.50") {
+                    saw_rel_motion = true;
+                }
             }
         }
     }
@@ -1437,6 +1484,10 @@ fn main() {
     }
     if !sent_extended_ctrl || !saw_x11_ime_commit {
         fail("extended ctrl/IME checks did not complete");
+    }
+    if !saw_ptr_lock_on || !sent_rel_motion || !saw_rel_motion || !saw_ptr_lock_off {
+        eprintln!("client log:\n{log_buf}");
+        fail("pointer lock / relative motion E2E check did not complete");
     }
 
     // Verify SIGKILL on compositor causes clean EOF on ctrl.sock without hanging

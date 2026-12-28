@@ -638,6 +638,7 @@ struct CallbackState {
     on_destroyed_mid: JMethodId,
     on_clipboard_mid: JMethodId,
     on_cursor_shape_mid: JMethodId,
+    on_pointer_lock_mid: JMethodId,
     on_window_icon_mid: JMethodId,
     on_drag_out_mid: JMethodId,
 }
@@ -653,6 +654,7 @@ impl CallbackState {
             on_destroyed_mid: ptr::null_mut(),
             on_clipboard_mid: ptr::null_mut(),
             on_cursor_shape_mid: ptr::null_mut(),
+            on_pointer_lock_mid: ptr::null_mut(),
             on_window_icon_mid: ptr::null_mut(),
             on_drag_out_mid: ptr::null_mut(),
         }
@@ -880,6 +882,30 @@ unsafe extern "C" fn on_cursor_shape_changed_trampoline(
     }
 }
 
+unsafe extern "C" fn on_pointer_lock_changed_trampoline(
+    token: u64,
+    mode: u32,
+    _user_data: *mut libc::c_void,
+) {
+    let (vm, cb, mid) = {
+        let st = lock_unpoison(&CB_STATE);
+        (st.vm, st.cb_obj, st.on_pointer_lock_mid)
+    };
+    if vm.is_null() || cb.is_null() || mid.is_null() {
+        return;
+    }
+    let Some(guard) = AttachedEnv::acquire(vm) else {
+        return;
+    };
+    let env = guard.env;
+    let args = [JValue { j: token as JLong }, JValue { i: mode as JInt }];
+    jni_call_void_method_a(env, cb, mid, args.as_ptr());
+    if jni_exception_check(env) {
+        jni_exception_clear(env);
+        log_warn("CaracalJNI: onPointerLockChanged threw an exception");
+    }
+}
+
 unsafe extern "C" fn on_window_icon_changed_trampoline(
     token: u64,
     width: u32,
@@ -1034,6 +1060,7 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeStart
     let mut new_clipboard_mid: JMethodId = ptr::null_mut();
 
     let mut new_cursor_shape_mid: JMethodId = ptr::null_mut();
+    let mut new_pointer_lock_mid: JMethodId = ptr::null_mut();
     let mut new_window_icon_mid: JMethodId = ptr::null_mut();
     let mut new_drag_out_mid: JMethodId = ptr::null_mut();
     if !callback.is_null() {
@@ -1078,6 +1105,15 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeStart
         if new_cursor_shape_mid.is_null() {
             jni_exception_clear(env);
         }
+        new_pointer_lock_mid = jni_get_method_id(
+            env,
+            cb_cls,
+            c"onPointerLockChanged".as_ptr(),
+            c"(JI)V".as_ptr(),
+        );
+        if new_pointer_lock_mid.is_null() {
+            jni_exception_clear(env);
+        }
         new_window_icon_mid = jni_get_method_id(
             env,
             cb_cls,
@@ -1110,6 +1146,7 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeStart
         prev_destroyed_mid,
         prev_clipboard_mid,
         prev_cursor_shape_mid,
+        prev_pointer_lock_mid,
         prev_window_icon_mid,
         prev_drag_out_mid,
     ) = {
@@ -1120,6 +1157,7 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeStart
             st.on_destroyed_mid,
             st.on_clipboard_mid,
             st.on_cursor_shape_mid,
+            st.on_pointer_lock_mid,
             st.on_window_icon_mid,
             st.on_drag_out_mid,
         );
@@ -1129,6 +1167,7 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeStart
         st.on_destroyed_mid = new_destroyed_mid;
         st.on_clipboard_mid = new_clipboard_mid;
         st.on_cursor_shape_mid = new_cursor_shape_mid;
+        st.on_pointer_lock_mid = new_pointer_lock_mid;
         st.on_window_icon_mid = new_window_icon_mid;
         st.on_drag_out_mid = new_drag_out_mid;
         prev
@@ -1139,6 +1178,7 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeStart
         on_window_destroyed: Some(on_window_destroyed_trampoline),
         on_clipboard_changed: Some(on_clipboard_changed_trampoline),
         on_cursor_shape_changed: Some(on_cursor_shape_changed_trampoline),
+        on_pointer_lock_changed: Some(on_pointer_lock_changed_trampoline),
         on_window_icon_changed: Some(on_window_icon_changed_trampoline),
         on_drag_out_requested: Some(on_drag_out_requested_trampoline),
         user_data: ptr::null_mut(),
@@ -1153,6 +1193,7 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeStart
             st.on_destroyed_mid = prev_destroyed_mid;
             st.on_clipboard_mid = prev_clipboard_mid;
             st.on_cursor_shape_mid = prev_cursor_shape_mid;
+            st.on_pointer_lock_mid = prev_pointer_lock_mid;
             st.on_window_icon_mid = prev_window_icon_mid;
             st.on_drag_out_mid = prev_drag_out_mid;
         }
@@ -1193,6 +1234,7 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalHostNative_nativeStopB
         st.on_destroyed_mid = ptr::null_mut();
         st.on_clipboard_mid = ptr::null_mut();
         st.on_cursor_shape_mid = ptr::null_mut();
+        st.on_pointer_lock_mid = ptr::null_mut();
         st.on_window_icon_mid = ptr::null_mut();
         st.on_drag_out_mid = ptr::null_mut();
         obj

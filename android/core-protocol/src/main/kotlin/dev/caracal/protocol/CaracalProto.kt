@@ -30,6 +30,10 @@ object CaracalProto {
     const val CTRL_WINDOW_ICON = 13
     const val CTRL_DND_DROP = 14
     const val CTRL_DND_OUT = 15
+    const val CTRL_POINTER_LOCK = 16
+    const val POINTER_LOCK_UNLOCKED = 0
+    const val POINTER_LOCK_LOCKED = 1
+    const val POINTER_LOCK_CONFINED = 2
     const val IME_PREEDIT_HAS_CURSOR = 1
     const val CTRL_MAX_CLIP_BYTES = 2 * 1024 * 1024
     const val CTRL_MAX_ICON_DIM = 128
@@ -42,6 +46,7 @@ object CaracalProto {
     const val CTRL_IME_COMMIT_HDR_BYTES = 16
     const val CTRL_IME_DELETE_SURROUNDING_BYTES = 16
     const val CTRL_CURSOR_SHAPE_BYTES = 16
+    const val CTRL_POINTER_LOCK_BYTES = 16
     const val CTRL_WINDOW_ICON_HDR_BYTES = 16
     const val CTRL_DND_DROP_HDR_BYTES = 24
     const val PRESENT_HELLO_BYTES = 16
@@ -66,6 +71,7 @@ object CaracalProto {
     const val INPUT_TABLET_UP = 17
     const val INPUT_TABLET_MOTION = 18
     const val INPUT_TABLET_BUTTON = 19
+    const val INPUT_PTR_REL_MOTION = 20
     const val TABLET_TOOL_PEN = 1
     const val TABLET_TOOL_ERASER = 2
 

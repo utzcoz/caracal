@@ -58,6 +58,7 @@ pub const INPUT_TABLET_DOWN: u16 = 16;
 pub const INPUT_TABLET_UP: u16 = 17;
 pub const INPUT_TABLET_MOTION: u16 = 18;
 pub const INPUT_TABLET_BUTTON: u16 = 19;
+pub const INPUT_PTR_REL_MOTION: u16 = 20;
 pub const TABLET_TOOL_PEN: u32 = 1;
 pub const TABLET_TOOL_ERASER: u32 = 2;
 
@@ -77,6 +78,10 @@ pub const CTRL_CURSOR_SHAPE: u16 = 12;
 pub const CTRL_WINDOW_ICON: u16 = 13;
 pub const CTRL_DND_DROP: u16 = 14;
 pub const CTRL_DND_OUT: u16 = 15;
+pub const CTRL_POINTER_LOCK: u16 = 16;
+pub const POINTER_LOCK_UNLOCKED: u32 = 0;
+pub const POINTER_LOCK_LOCKED: u32 = 1;
+pub const POINTER_LOCK_CONFINED: u32 = 2;
 pub const IME_PREEDIT_HAS_CURSOR: u32 = 1;
 
 // Present plane constants.
@@ -280,6 +285,14 @@ pub struct CtrlImeDeleteSurrounding {
 pub struct CtrlCursorShape {
     pub window_token: u64,
     pub shape: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct CtrlPointerLock {
+    pub window_token: u64,
+    pub mode: u32,
     pub reserved: u32,
 }
 
@@ -1485,6 +1498,9 @@ mod tests {
             );
             assert!(CTRL_DND_OUT == 15);
             assert!(size_of::<CtrlDndDropHdr>() == 24);
+            assert!(CTRL_POINTER_LOCK == 16);
+            assert!(INPUT_PTR_REL_MOTION == 20);
+            assert!(size_of::<CtrlPointerLock>() == 16);
         }
         let mut sv = [-1 as RawFd; 2];
         assert_eq!(

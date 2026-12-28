@@ -18,6 +18,12 @@ use wayland_client::{Connection, Dispatch, QueueHandle, WEnum};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
     zwp_linux_buffer_params_v1, zwp_linux_dmabuf_v1,
 };
+use wayland_protocols::wp::pointer_constraints::zv1::client::{
+    zwp_locked_pointer_v1, zwp_pointer_constraints_v1,
+};
+use wayland_protocols::wp::relative_pointer::zv1::client::{
+    zwp_relative_pointer_manager_v1, zwp_relative_pointer_v1,
+};
 use wayland_protocols::xdg::shell::client::{
     xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
 };
@@ -424,6 +430,12 @@ struct ClientState {
     popup_configured: bool,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<wl_pointer::WlPointer>,
+    rel_ptr_mgr: Option<zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1>,
+    ptr_constraints: Option<zwp_pointer_constraints_v1::ZwpPointerConstraintsV1>,
+    rel_ptr: Option<zwp_relative_pointer_v1::ZwpRelativePointerV1>,
+    locked_ptr: Option<zwp_locked_pointer_v1::ZwpLockedPointerV1>,
+    verify_ptr_lock: bool,
+    ptr_lock_tested: bool,
     touch: Option<wl_touch::WlTouch>,
 
     surface: Option<wl_surface::WlSurface>,
@@ -750,6 +762,21 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
                         "xdg_activation_v1" => 1 << 7,
                         _ => 0,
                     };
+                    if interface == "zwp_relative_pointer_manager_v1" {
+                        state.rel_ptr_mgr =
+                            Some(reg.bind::<zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1, _, _>(
+                                name, 1, qh, (),
+                            ));
+                    } else if interface == "zwp_pointer_constraints_v1" {
+                        state.ptr_constraints = Some(
+                            reg.bind::<zwp_pointer_constraints_v1::ZwpPointerConstraintsV1, _, _>(
+                                name,
+                                1,
+                                qh,
+                                (),
+                            ),
+                        );
+                    }
                 }
                 _ => {}
             }
@@ -1052,12 +1079,12 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for ClientState {
 
 impl Dispatch<wl_pointer::WlPointer, ()> for ClientState {
     fn event(
-        _: &mut Self,
-        _: &wl_pointer::WlPointer,
+        state: &mut Self,
+        pointer: &wl_pointer::WlPointer,
         event: wl_pointer::Event,
         _: &(),
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
         match event {
             wl_pointer::Event::Motion {
@@ -1070,8 +1097,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for ClientState {
                     surface_x as i32, surface_y as i32
                 ));
             }
-            wl_pointer::Event::Button { button, state, .. } => {
-                let s = match state {
+            wl_pointer::Event::Button {
+                button,
+                state: btn_state,
+                ..
+            } => {
+                let s = match btn_state {
                     WEnum::Value(wl_pointer::ButtonState::Pressed) => 1u32,
                     WEnum::Value(wl_pointer::ButtonState::Released) => 0u32,
                     WEnum::Unknown(v) => v,
@@ -1090,7 +1121,84 @@ impl Dispatch<wl_pointer::WlPointer, ()> for ClientState {
                     "WL_CLIENT_INPUT type=ptr_axis axis={a} val={}",
                     value as i32
                 ));
+                if state.verify_ptr_lock && !state.ptr_lock_tested {
+                    if let (Some(rpm), Some(pc), Some(surf)) = (
+                        state.rel_ptr_mgr.as_ref(),
+                        state.ptr_constraints.as_ref(),
+                        state.surface.as_ref(),
+                    ) {
+                        state.rel_ptr = Some(rpm.get_relative_pointer(pointer, qh, ()));
+                        state.locked_ptr = Some(pc.lock_pointer(
+                            surf,
+                            pointer,
+                            None,
+                            zwp_pointer_constraints_v1::Lifetime::Persistent,
+                            qh,
+                            (),
+                        ));
+                        state.ptr_lock_tested = true;
+                    }
+                }
             }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1, ()> for ClientState {
+    fn event(
+        _: &mut Self,
+        _: &zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
+        _: zwp_relative_pointer_manager_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<zwp_relative_pointer_v1::ZwpRelativePointerV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &zwp_relative_pointer_v1::ZwpRelativePointerV1,
+        event: zwp_relative_pointer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_relative_pointer_v1::Event::RelativeMotion { dx, dy, .. } = event {
+            log_line(&format!("WL_CLIENT_REL_MOTION dx={dx:.2} dy={dy:.2}"));
+            if let Some(lp) = state.locked_ptr.take() {
+                lp.destroy();
+            }
+        }
+    }
+}
+
+impl Dispatch<zwp_pointer_constraints_v1::ZwpPointerConstraintsV1, ()> for ClientState {
+    fn event(
+        _: &mut Self,
+        _: &zwp_pointer_constraints_v1::ZwpPointerConstraintsV1,
+        _: zwp_pointer_constraints_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<zwp_locked_pointer_v1::ZwpLockedPointerV1, ()> for ClientState {
+    fn event(
+        _: &mut Self,
+        _: &zwp_locked_pointer_v1::ZwpLockedPointerV1,
+        event: zwp_locked_pointer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_locked_pointer_v1::Event::Locked => log_line("WL_CLIENT_PTR_LOCKED"),
+            zwp_locked_pointer_v1::Event::Unlocked => log_line("WL_CLIENT_PTR_UNLOCKED"),
             _ => {}
         }
     }
@@ -1157,6 +1265,12 @@ fn main() {
         popup_configured: false,
         keyboard: None,
         pointer: None,
+        rel_ptr_mgr: None,
+        ptr_constraints: None,
+        rel_ptr: None,
+        locked_ptr: None,
+        verify_ptr_lock: std::env::var("CARACAL_DEMO_VERIFY_PTR_LOCK").is_ok_and(|v| v == "1"),
+        ptr_lock_tested: false,
         touch: None,
         surface: None,
         xdg_surface: None,

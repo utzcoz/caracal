@@ -32,6 +32,10 @@ class CaracalProtoTest {
         assertEquals(16, CaracalProto.CTRL_IME_COMMIT_HDR_BYTES)
         assertEquals(16, CaracalProto.CTRL_IME_DELETE_SURROUNDING_BYTES)
         assertEquals(16, CaracalProto.CTRL_CURSOR_SHAPE_BYTES)
+        assertEquals(16, CaracalProto.CTRL_POINTER_LOCK_BYTES)
+        assertEquals(0, CaracalProto.POINTER_LOCK_UNLOCKED)
+        assertEquals(1, CaracalProto.POINTER_LOCK_LOCKED)
+        assertEquals(2, CaracalProto.POINTER_LOCK_CONFINED)
         assertEquals(16, CaracalProto.CTRL_WINDOW_ICON_HDR_BYTES)
         assertEquals(24, CaracalProto.CTRL_DND_DROP_HDR_BYTES)
         assertEquals(2 * 1024 * 1024, CaracalProto.CTRL_MAX_CLIP_BYTES)
@@ -42,6 +46,7 @@ class CaracalProtoTest {
         assertEquals(13, CaracalProto.INPUT_PTR_LEAVE)
         assertEquals(14, CaracalProto.INPUT_TABLET_PROXIMITY_IN)
         assertEquals(19, CaracalProto.INPUT_TABLET_BUTTON)
+        assertEquals(20, CaracalProto.INPUT_PTR_REL_MOTION)
         assertEquals(1, CaracalProto.INPUT_KEY_HAS_MODS)
         assertEquals(1, CaracalProto.INPUT_KEY_MOD_SHIFT)
         assertEquals(2, CaracalProto.INPUT_KEY_MOD_LOCK)
@@ -92,8 +97,9 @@ class CaracalProtoTest {
                 CaracalProto.CTRL_WINDOW_ICON,
                 CaracalProto.CTRL_DND_DROP,
                 CaracalProto.CTRL_DND_OUT,
+                CaracalProto.CTRL_POINTER_LOCK,
             )
-        assertEquals((1..15).toList(), ctrlOps)
+        assertEquals((1..16).toList(), ctrlOps)
 
         val usbOps =
             listOf(

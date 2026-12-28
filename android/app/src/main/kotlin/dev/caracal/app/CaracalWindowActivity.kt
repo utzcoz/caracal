@@ -119,6 +119,7 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onDestroy() {
         inputDispatcher.releaseHeldMouseButtons()
+        runCatching { surfaceView.releasePointerCapture() }
         if (windowToken != 0L) {
             trackedSurfaceViews.remove(windowToken)
             trackedActivities.remove(windowToken)
@@ -139,6 +140,7 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
             if (ForegroundActivityTracker.get() === this) {
                 ForegroundActivityTracker.set(null)
             }
+            runCatching { surfaceView.releasePointerCapture() }
             inputDispatcher.releaseHeldMouseButtons()
         }
     }
@@ -515,6 +517,17 @@ internal fun startAndroidDragOut(
 internal fun applyWindowCursorShape(activity: CaracalWindowActivity, waylandShape: Int) {
     val ptrType = CursorShapeMapper.toAndroidPointerType(waylandShape)
     runCatching { activity.surfaceView.pointerIcon = PointerIcon.getSystemIcon(activity, ptrType) }
+}
+
+internal fun applyWindowPointerLock(activity: CaracalWindowActivity, mode: Int) {
+    runCatching {
+        if (mode == CaracalProto.POINTER_LOCK_LOCKED && activity.hasWindowFocus()) {
+            activity.surfaceView.requestFocus()
+            activity.surfaceView.requestPointerCapture()
+        } else if (mode == CaracalProto.POINTER_LOCK_UNLOCKED) {
+            activity.surfaceView.releasePointerCapture()
+        }
+    }
 }
 
 internal fun applyWindowTaskIcon(

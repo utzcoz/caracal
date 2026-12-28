@@ -32,6 +32,10 @@ object CaracalHostNative {
             // Optional callback for hardware mouse cursor shapes.
         }
 
+        fun onPointerLockChanged(token: Long, mode: Int) {
+            // Optional callback for zwp_pointer_constraints_v1 lock/confine updates.
+        }
+
         fun onWindowIconChanged(
             token: Long,
             width: Int,

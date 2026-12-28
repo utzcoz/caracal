@@ -412,7 +412,7 @@ internal class CaracalInputDispatcher(
             MotionEvent.ACTION_BUTTON_RELEASE -> {
                 activateWindow()
                 CaracalHostNative.nativeSendInput(CaracalWindowActivity.INPUT_PTR_MOTION, 0, sx, sy, 0, 0, 0)
-                syncMouseButtons(event.buttonState)
+                syncMouseButtonsFor(mouseButtons, event.buttonState)
                 true
             }
             MotionEvent.ACTION_HOVER_EXIT -> {
@@ -443,6 +443,9 @@ internal class CaracalInputDispatcher(
         }
     }
 
+    override fun onSurfaceCapturedPointerEvent(event: MotionEvent): Boolean =
+        RelativePointerInput.dispatch(event, mouseButtons) { releaseHeldMouseButtons() }
+
     private val stylusDispatcher =
         StylusEventDispatcher(
             activateWindow = ::activateWindow,
@@ -467,14 +470,14 @@ internal class CaracalInputDispatcher(
             MotionEvent.ACTION_BUTTON_PRESS -> {
                 activateWindow()
                 CaracalHostNative.nativeSendInput(CaracalWindowActivity.INPUT_PTR_MOTION, 0, sx, sy, 0, 0, 0)
-                syncMouseButtons(event.buttonState)
+                syncMouseButtonsFor(mouseButtons, event.buttonState)
                 true
             }
             MotionEvent.ACTION_MOVE,
             MotionEvent.ACTION_UP,
             MotionEvent.ACTION_BUTTON_RELEASE -> {
                 CaracalHostNative.nativeSendInput(CaracalWindowActivity.INPUT_PTR_MOTION, 0, sx, sy, 0, 0, 0)
-                syncMouseButtons(event.buttonState)
+                syncMouseButtonsFor(mouseButtons, event.buttonState)
                 true
             }
             MotionEvent.ACTION_CANCEL -> {
@@ -539,19 +542,86 @@ internal class CaracalInputDispatcher(
             else -> false
         }
     }
+}
 
-    private fun syncMouseButtons(buttonState: Int) {
-        for (change in mouseButtons.update(buttonState)) {
-            CaracalHostNative.nativeSendInput(
-                CaracalWindowActivity.INPUT_PTR_BUTTON,
-                change.evdevButton,
-                if (change.pressed) 1 else 0,
-                0,
-                0,
-                0,
-                0,
-            )
+internal object RelativePointerInput {
+    private const val REL_PTR_FIXED_SCALE = 256f
+    private const val MAX_REL_FIXED_DELTA = 32767 * 256
+
+    fun encodeDelta(dx: Float, dy: Float): Pair<Int, Int> {
+        val fx =
+            if (dx.isFinite()) {
+                (dx * REL_PTR_FIXED_SCALE).roundToInt().coerceIn(-MAX_REL_FIXED_DELTA, MAX_REL_FIXED_DELTA)
+            } else {
+                0
+            }
+        val fy =
+            if (dy.isFinite()) {
+                (dy * REL_PTR_FIXED_SCALE).roundToInt().coerceIn(-MAX_REL_FIXED_DELTA, MAX_REL_FIXED_DELTA)
+            } else {
+                0
+            }
+        return fx to fy
+    }
+
+    fun dispatch(
+        event: MotionEvent,
+        mouseButtons: MouseButtonTracker,
+        onCancel: () -> Unit,
+    ): Boolean =
+        when (event.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                val (fx, fy) = encodeDelta(event.x, event.y)
+                if (fx != 0 || fy != 0) {
+                    CaracalHostNative.nativeSendInput(CaracalProto.INPUT_PTR_REL_MOTION, 0, fx, fy, 0, 0, 0)
+                }
+                true
+            }
+            MotionEvent.ACTION_DOWN,
+            MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_BUTTON_PRESS,
+            MotionEvent.ACTION_BUTTON_RELEASE -> {
+                syncMouseButtonsFor(mouseButtons, event.buttonState)
+                true
+            }
+            MotionEvent.ACTION_SCROLL -> {
+                val encoded =
+                    InputEventMapper.encodeScrollAxes(
+                        event.getAxisValue(MotionEvent.AXIS_VSCROLL),
+                        event.getAxisValue(MotionEvent.AXIS_HSCROLL),
+                    )
+                if (encoded != null) {
+                    CaracalHostNative.nativeSendInput(
+                        CaracalWindowActivity.INPUT_PTR_AXIS,
+                        0,
+                        encoded.valueXFixed256,
+                        encoded.valueYFixed256,
+                        CaracalProto.INPUT_AXIS_FIXED256,
+                        encoded.discreteX,
+                        encoded.discreteY,
+                    )
+                }
+                true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                onCancel()
+                true
+            }
+            else -> false
         }
+}
+
+private fun syncMouseButtonsFor(mouseButtons: MouseButtonTracker, buttonState: Int) {
+    for (change in mouseButtons.update(buttonState)) {
+        CaracalHostNative.nativeSendInput(
+            CaracalWindowActivity.INPUT_PTR_BUTTON,
+            change.evdevButton,
+            if (change.pressed) 1 else 0,
+            0,
+            0,
+            0,
+            0,
+        )
     }
 }
 
