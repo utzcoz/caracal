@@ -24,6 +24,10 @@ private val CHROMIUM_QUIRK_PROFILES = setOf("chromium-ozone", "electron-ozone")
 // process._linkedBinding("major"); passing --no-zygote leaves the login window blank.
 private val ZYGOTE_REQUIRED_EXECUTABLES = setOf("qq")
 
+// LinuxQQ's out-of-process software GPU process intermittently deadlocks startup
+// before mapping the first window under tracebox; --in-process-gpu avoids the race.
+private val IN_PROCESS_GPU_EXECUTABLES = setOf("qq")
+
 private val WINE_EXECUTABLES = setOf("wine", "winecfg")
 
 internal const val QTWEBENGINE_CHROMIUM_FLAGS_DEFAULT = "--no-sandbox --no-zygote --disable-gpu-sandbox"
@@ -66,6 +70,7 @@ private fun buildEffectiveExecForApp(
                 execWithArgs,
                 hasHardwareVulkanIcd,
                 omitNoZygote = basename in ZYGOTE_REQUIRED_EXECUTABLES,
+                inProcessGpu = basename in IN_PROCESS_GPU_EXECUTABLES,
             )
         trimmed.startsWith("foot -e ") && (trimmed.contains(" --version") || trimmed.contains(" --help")) ->
             "foot --hold -e " + execWithArgs.removePrefix("foot -e ")
@@ -101,6 +106,7 @@ private fun buildChromiumLaunchExec(
     trimmed: String,
     hasHardwareVulkanIcd: Boolean,
     omitNoZygote: Boolean = false,
+    inProcessGpu: Boolean = false,
 ): String {
     val extras = buildList {
         if ("--ozone-platform" !in trimmed) add("--ozone-platform=wayland")
@@ -108,6 +114,7 @@ private fun buildChromiumLaunchExec(
         if (!omitNoZygote && "--no-zygote" !in trimmed) add("--no-zygote")
         if ("--disable-gpu-sandbox" !in trimmed) add("--disable-gpu-sandbox")
         if ("--password-store" !in trimmed) add("--password-store=basic")
+        if (inProcessGpu && "--in-process-gpu" !in trimmed) add("--in-process-gpu")
         if (!hasHardwareVulkanIcd && "--disable-gpu" !in trimmed) {
             add("--disable-gpu")
             add("--disable-gpu-compositing")
