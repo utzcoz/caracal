@@ -419,6 +419,10 @@ fn is_android_selinux_blocked_stat_norm_path(norm: &[u8]) -> bool {
         || norm.starts_with(b"/sys/bus/pci/")
         || norm == b"/sys/bus/usb"
         || norm.starts_with(b"/sys/bus/usb/")
+        || norm == b"/sys/class/net"
+        || norm.starts_with(b"/sys/class/net/")
+        || norm == b"/sys/devices/virtual/net"
+        || norm.starts_with(b"/sys/devices/virtual/net/")
         || norm == b"/dev/snd"
         || norm.starts_with(b"/dev/snd/")
 }
@@ -5033,6 +5037,20 @@ mod tests {
         ));
         assert!(is_android_selinux_blocked_stat_norm_path(
             b"/proc/1234/net/tcp"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(b"/sys/class/net"));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/sys/class/net/lo"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/sys/devices/virtual/net"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/sys/devices/virtual/net/lo"
+        ));
+        assert!(is_android_selinux_blocked_static_path(b"/sys/class/net"));
+        assert!(is_android_selinux_blocked_static_path(
+            b"/sys/devices/virtual/net/lo"
         ));
         assert!(is_android_selinux_blocked_stat_norm_path(
             b"/proc/asound/cards"
