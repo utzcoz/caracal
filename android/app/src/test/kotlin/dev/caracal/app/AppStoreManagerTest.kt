@@ -97,4 +97,41 @@ class AppStoreManagerTest {
         assertEquals("proc-inotify-max-watches", inotify.first)
         assertEquals("65536\n", inotify.third())
     }
+
+    @Test
+    fun debUrlResolverHandlesFragmentsJsonAndQqSigning() {
+        assertEquals(
+            "https://example.com/pcConfig.json" to "Linux.x64DownloadUrl.deb",
+            DebUrlResolver.splitUrlFragment("https://example.com/pcConfig.json#Linux.x64DownloadUrl.deb"),
+        )
+        assertEquals(
+            "https://example.com/app.deb" to null,
+            DebUrlResolver.splitUrlFragment("https://example.com/app.deb"),
+        )
+
+        val larkJson = """{"code":0,"data":{"download_link":"https://sf-tb.larksuite.com/Lark.deb"}}"""
+        assertEquals(
+            "https://sf-tb.larksuite.com/Lark.deb",
+            DebUrlResolver.extractDownloadUrlFromJson(larkJson, null),
+        )
+
+        val qqJson = """{"Linux":{"x64DownloadUrl":{"deb":"https://qqdl.gtimg.cn/qqfile/QQ_amd64.deb"}}}"""
+        assertEquals(
+            "https://qqdl.gtimg.cn/qqfile/QQ_amd64.deb",
+            DebUrlResolver.extractDownloadUrlFromJson(qqJson, "Linux.x64DownloadUrl.deb"),
+        )
+
+        val badScheme = """{"data":{"download_link":"file:///etc/passwd"}}"""
+        assertEquals(null, DebUrlResolver.extractDownloadUrlFromJson(badScheme, null))
+        assertEquals(null, DebUrlResolver.extractDownloadUrlFromJson("not json", null))
+
+        assertTrue(DebUrlResolver.needsQqUrlSign("https://qqdl.gtimg.cn/qqfile/QQ_amd64.deb"))
+        assertFalse(DebUrlResolver.needsQqUrlSign("https://qqdl.gtimg.cn/qqfile/QQ_amd64.deb?sign=abc&t=1"))
+        assertFalse(DebUrlResolver.needsQqUrlSign("https://dldir1v6.qq.com/weixin/WeChatLinux_x86_64.deb"))
+
+        val validMagic = "!<arch>\n".toByteArray(Charsets.US_ASCII)
+        assertTrue(DebUrlResolver.isDebArchiveHeader(validMagic, validMagic.size))
+        assertFalse(DebUrlResolver.isDebArchiveHeader("{\"data\":".toByteArray(Charsets.US_ASCII), 8))
+        assertFalse(DebUrlResolver.isDebArchiveHeader(validMagic, 4))
+    }
 }

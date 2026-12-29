@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "updatedAt": "2026-12-27T09:17:18Z",
+  "updatedAt": "2026-12-29T15:28:10Z",
   "apps": [
     {
       "id": "kde-plasma-desktop",
@@ -1816,6 +1816,84 @@
       "architectures": [
         "x86_64"
       ]
+    },
+    {
+      "id": "lark",
+      "name": "Lark",
+      "summary": "All-in-one collaboration suite with messaging, docs, calendar, and video meetings.",
+      "packages": [
+        "bytedance-lark-stable"
+      ],
+      "exec": "bytedance-lark-stable --ozone-platform=wayland --no-sandbox",
+      "quirkProfile": "electron-ozone",
+      "categories": [
+        "Office",
+        "Communication"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ],
+      "archOverrides": {
+        "arm64": {
+          "debUrl": "https://www.larksuite.com/api/package_info?platform=12"
+        },
+        "x86_64": {
+          "debUrl": "https://www.larksuite.com/api/package_info?platform=10"
+        }
+      }
+    },
+    {
+      "id": "wechat",
+      "name": "WeChat",
+      "summary": "Official Tencent WeChat desktop client for messaging, calls, and file sharing.",
+      "packages": [
+        "wechat"
+      ],
+      "exec": "wechat",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Communication",
+        "Internet"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ],
+      "archOverrides": {
+        "arm64": {
+          "debUrl": "https://dldir1v6.qq.com/weixin/Universal/Linux/WeChatLinux_arm64.deb"
+        },
+        "x86_64": {
+          "debUrl": "https://dldir1v6.qq.com/weixin/Universal/Linux/WeChatLinux_x86_64.deb"
+        }
+      }
+    },
+    {
+      "id": "qq",
+      "name": "QQ",
+      "summary": "Official Tencent QQ desktop messenger with chat, channels, and file transfer.",
+      "packages": [
+        "linuxqq"
+      ],
+      "exec": "qq --ozone-platform=wayland --no-sandbox",
+      "quirkProfile": "electron-ozone",
+      "categories": [
+        "Communication",
+        "Internet"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ],
+      "archOverrides": {
+        "arm64": {
+          "debUrl": "https://qq-web.cdn-go.cn/im.qq.com_new/latest/rainbow/pcConfig.json#Linux.armDownloadUrl.deb"
+        },
+        "x86_64": {
+          "debUrl": "https://qq-web.cdn-go.cn/im.qq.com_new/latest/rainbow/pcConfig.json#Linux.x64DownloadUrl.deb"
+        }
+      }
     }
   ]
 }

@@ -29,7 +29,7 @@ class CatalogManagerTest {
         val rawJson = File(resolveCatalogDir(), "catalog.json").readBytes()
         val catalog = CatalogManager.parseCatalog(rawJson)
         assertEquals(2, catalog.version)
-        assertEquals(102, catalog.apps.size)
+        assertEquals(105, catalog.apps.size)
         assertTrue(catalog.apps.none { it.quirkProfile.startsWith("gtk") })
 
         val arm64Apps = catalog.compatibleApps(HostArchitecture.ARM64)
@@ -46,6 +46,18 @@ class CatalogManagerTest {
         val vscode = catalog.apps.first { it.id == "vscode" }
         assertTrue(vscode.resolveFor(HostArchitecture.ARM64).debUrl.orEmpty().contains("linux-deb-arm64"))
         assertTrue(vscode.resolveFor(HostArchitecture.X86_64).debUrl.orEmpty().contains("linux-deb-x64"))
+
+        val lark = catalog.apps.first { it.id == "lark" }
+        assertTrue(lark.resolveFor(HostArchitecture.ARM64).debUrl.orEmpty().contains("platform=12"))
+        assertTrue(lark.resolveFor(HostArchitecture.X86_64).debUrl.orEmpty().contains("platform=10"))
+
+        val wechat = catalog.apps.first { it.id == "wechat" }
+        assertTrue(wechat.resolveFor(HostArchitecture.ARM64).debUrl.orEmpty().contains("WeChatLinux_arm64"))
+        assertTrue(wechat.resolveFor(HostArchitecture.X86_64).debUrl.orEmpty().contains("WeChatLinux_x86_64"))
+
+        val qq = catalog.apps.first { it.id == "qq" }
+        assertTrue(qq.resolveFor(HostArchitecture.ARM64).debUrl.orEmpty().contains("armDownloadUrl.deb"))
+        assertTrue(qq.resolveFor(HostArchitecture.X86_64).debUrl.orEmpty().contains("x64DownloadUrl.deb"))
     }
 
     @Test(expected = IllegalArgumentException::class)

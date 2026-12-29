@@ -222,6 +222,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import urllib.request
 from datetime import datetime, timezone
 
 (
@@ -250,6 +251,65 @@ timeout_s = int(timeout_s_raw)
 timeout_ms = timeout_s * 1000
 adb_proxy = adb_proxy_raw == "1"
 PROXY_PORT = 18080
+QQ_DL_HOST = "qqdl.gtimg.cn"
+QQ_SIGN_ENDPOINT = "https://im.qq.com/http2rpc/gotrpc/noauth/trpc.qqntv2.urlsign.UrlSign/GetSign"
+QQ_OIDB_HEADER = '{"uint32_command":"0x9b8e","uint32_service_type":1}'
+
+def _walk_json_path(obj, path):
+    cur = obj
+    for seg in path.split("."):
+        if not seg or not isinstance(cur, dict):
+            return None
+        cur = cur.get(seg)
+    return cur if isinstance(cur, str) else None
+
+def _sign_qq_url(raw_url):
+    body = json.dumps({"url": raw_url}).encode("utf-8")
+    req = urllib.request.Request(
+        QQ_SIGN_ENDPOINT,
+        data=body,
+        headers={"Content-Type": "application/json", "x-oidb": QQ_OIDB_HEADER},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    signed = _walk_json_path(data, "data.url")
+    if not signed:
+        raise RuntimeError(f"QQ UrlSign response missing data.url: {data}")
+    return signed
+
+def resolve_deb_url(deb_url):
+    current = deb_url
+    for _ in range(3):
+        base, frag = urllib.parse.urldefrag(current)
+        parsed = urllib.parse.urlsplit(base)
+        if parsed.hostname and parsed.hostname.lower() == QQ_DL_HOST and "sign=" not in parsed.query:
+            return _sign_qq_url(base)
+        req = urllib.request.Request(base, method="GET")
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            head = resp.read(8)
+            is_json = bool(frag) or "application/json" in ctype or "text/json" in ctype or head.lstrip().startswith(b"{")
+            if not is_json:
+                if not head.startswith(b"!<arch>\n"):
+                    raise RuntimeError(f"debUrl did not return a Debian archive: {base}")
+                return base
+            raw = head + resp.read(2 * 1024 * 1024)
+        obj = json.loads(raw.decode("utf-8"))
+        if frag:
+            nxt = _walk_json_path(obj, frag)
+        else:
+            nxt = (
+                _walk_json_path(obj, "data.download_link")
+                or _walk_json_path(obj, "data.url")
+                or _walk_json_path(obj, "download_link")
+                or _walk_json_path(obj, "url")
+            )
+        if not nxt or not nxt.startswith(("https://", "http://")):
+            raise RuntimeError(f"No valid download URL in JSON metadata from {base}")
+        current = nxt
+    raise RuntimeError(f"Exceeded JSON resolution depth for {deb_url}")
+
 only_ids = {x.strip() for x in only_ids_raw.split(",") if x.strip()} if only_ids_raw else None
 
 with open(catalog_file, "r", encoding="utf-8") as f:
@@ -551,7 +611,29 @@ try:
         if "elisa" in install_pkgs and "vlc-plugin-base" not in install_pkgs:
             install_pkgs.append("vlc-plugin-base")
 
+        APP_EXTRA_OPT = {
+            "bytedance-lark-stable": [
+                "libgtk-3-0t64", "libatk-bridge2.0-0t64", "libcups2t64", "libgbm1",
+                "libasound2t64", "libxkbcommon0", "libxcomposite1", "libxdamage1",
+                "libxrandr2", "libdbus-1-3", "libudev1", "libgnutls30t64",
+                "libpixman-1-0", "fonts-noto-cjk",
+            ],
+            "wechat": [
+                "libwayland-client0", "libwayland-cursor0", "libwayland-egl1",
+                "libegl1", "libgl1", "libdbus-1-3", "libfontconfig1",
+                "libglib2.0-0t64", "libatomic1", "libudev1", "libxkbcommon0",
+            ],
+            "linuxqq": [
+                "libasound2t64", "libgbm1", "libcups2t64", "libxkbcommon0",
+                "libxcomposite1", "libxdamage1", "libxrandr2", "fonts-noto-cjk",
+            ],
+        }
         optional_pkgs = []
+        for ep, elist in APP_EXTRA_OPT.items():
+            if ep in install_pkgs:
+                for op in elist:
+                    if op not in optional_pkgs and op not in install_pkgs:
+                        optional_pkgs.append(op)
         if quirk == "qt-wayland":
             optional_pkgs.extend(["qt6-wayland", "qtwayland5"])
         if quirk.endswith("xwayland") or quirk == "gl-wayland":
@@ -577,12 +659,19 @@ try:
                 for p in install_pkgs
             )
             if deb_url:
+                try:
+                    resolved_deb_url = resolve_deb_url(deb_url)
+                except Exception as exc:
+                    print(f"  -> failed to resolve debUrl for {app_id}: {exc}", flush=True)
+                    resolved_deb_url = deb_url
                 deb_tmp = f"/tmp/caracal-{app_id}.deb"
                 inst_step = (
                     f"if ! ({dpkg_checks}); then "
                     f"  apt-get install -y --no-install-recommends {apt_proxy_args}curl ca-certificates >/dev/null 2>&1 || true; "
-                    f"  curl -fsSL -L --retry 3 {curl_proxy_args}-o {shlex.quote(deb_tmp)} {shlex.quote(deb_url)}; "
-                    f"  dpkg -i {shlex.quote(deb_tmp)} || apt-get install -f -y --no-install-recommends {apt_proxy_args}; "
+                    f"  if ! curl -fsSL -L --retry 3 {curl_proxy_args}-o {shlex.quote(deb_tmp)} {shlex.quote(resolved_deb_url)}; then "
+                    f"    rm -f {shlex.quote(deb_tmp)}; exit 1; "
+                    f"  fi; "
+                    f"  dpkg -i {shlex.quote(deb_tmp)} || apt-get install -f -y --no-install-recommends {apt_proxy_args} || (rm -f {shlex.quote(deb_tmp)}; exit 1); "
                     f"  rm -f {shlex.quote(deb_tmp)}; "
                     f"fi"
                 )
@@ -810,7 +899,7 @@ try:
         if not skip_install and app_id not in KEEP_IDS and 0 <= free_mb < prune_below_mb:
             prune_pkgs = " ".join(shlex.quote(p) for p in pkgs)
             print(f"  -> free {free_mb}MB < {prune_below_mb}MB; pruning {app_id}", flush=True)
-            run_guest(f"apt-get purge -y {prune_pkgs} && apt-get autoremove -y && apt-get clean", timeout=300)
+            run_guest(f"apt-get purge -y {prune_pkgs} && apt-get autoremove --purge -y && apt-get clean", timeout=300)
 
     save_report()
     print(f"\nReport written to {report_json} and {report_md}", flush=True)

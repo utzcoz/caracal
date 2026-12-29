@@ -120,6 +120,14 @@ class RenderAndLaunchConfigTest {
         assertEquals("code $flags", resolveEffectiveLaunchExec("code"))
         assertEquals("code $flags", resolveEffectiveLaunchExec("code", quirkProfile = "electron-ozone"))
         assertEquals(
+            "bytedance-lark-stable $flags",
+            resolveEffectiveLaunchExec("bytedance-lark-stable", quirkProfile = "electron-ozone"),
+        )
+        assertEquals(
+            "qq --ozone-platform=wayland --no-sandbox --disable-gpu-sandbox --password-store=basic",
+            resolveEffectiveLaunchExec("qq", quirkProfile = "electron-ozone"),
+        )
+        assertEquals(
             "my-browser $flags",
             resolveEffectiveLaunchExec("my-browser", quirkProfile = "chromium-ozone"),
         )
@@ -304,5 +312,53 @@ class RenderAndLaunchConfigTest {
             listOf("qt6-wayland", "qtwayland5", "cantor-backend-python3"),
             resolveExtraRuntimePackages(labplotApp.resolveFor(HostArchitecture.X86_64)),
         )
+    }
+
+    @Test
+    fun resolveExtraRuntimePackagesIncludesThirdPartyDebDeps() {
+        val larkApp =
+            CatalogManager.CatalogApp(
+                id = "lark",
+                name = "Lark",
+                summary = "Suite",
+                packageName = "bytedance-lark-stable",
+                version = "",
+                exec = "bytedance-lark-stable",
+                packages = listOf("bytedance-lark-stable"),
+                quirkProfile = "electron-ozone",
+            )
+        val larkExtras = resolveExtraRuntimePackages(larkApp.resolveFor(HostArchitecture.X86_64))
+        assertTrue("libgtk-3-0t64" in larkExtras)
+        assertTrue("fonts-noto-cjk" in larkExtras)
+
+        val wechatApp =
+            CatalogManager.CatalogApp(
+                id = "wechat",
+                name = "WeChat",
+                summary = "Chat",
+                packageName = "wechat",
+                version = "",
+                exec = "wechat",
+                packages = listOf("wechat"),
+                quirkProfile = "qt-wayland",
+            )
+        val wechatExtras = resolveExtraRuntimePackages(wechatApp.resolveFor(HostArchitecture.X86_64))
+        assertTrue("libwayland-client0" in wechatExtras)
+        assertTrue("qt6-wayland" in wechatExtras)
+
+        val qqApp =
+            CatalogManager.CatalogApp(
+                id = "qq",
+                name = "QQ",
+                summary = "Messenger",
+                packageName = "linuxqq",
+                version = "",
+                exec = "qq",
+                packages = listOf("linuxqq"),
+                quirkProfile = "electron-ozone",
+            )
+        val qqExtras = resolveExtraRuntimePackages(qqApp.resolveFor(HostArchitecture.X86_64))
+        assertTrue("libasound2t64" in qqExtras)
+        assertTrue("fonts-noto-cjk" in qqExtras)
     }
 }

@@ -13,9 +13,16 @@ private val CHROMIUM_FAMILY_EXECUTABLES =
         "chrome",
         "code",
         "code-insiders",
+        "bytedance-lark-stable",
+        "bytedance-lark",
+        "qq",
     )
 
 private val CHROMIUM_QUIRK_PROFILES = setOf("chromium-ozone", "electron-ozone")
+
+// LinuxQQ preloads major.node inside Chromium's zygote so renderers expose
+// process._linkedBinding("major"); passing --no-zygote leaves the login window blank.
+private val ZYGOTE_REQUIRED_EXECUTABLES = setOf("qq")
 
 private val WINE_EXECUTABLES = setOf("wine", "winecfg")
 
@@ -55,7 +62,11 @@ private fun buildEffectiveExecForApp(
     val basename = trimmed.substringBefore(' ').substringAfterLast('/')
     return when {
         basename in CHROMIUM_FAMILY_EXECUTABLES || quirkProfile in CHROMIUM_QUIRK_PROFILES ->
-            buildChromiumLaunchExec(execWithArgs, hasHardwareVulkanIcd)
+            buildChromiumLaunchExec(
+                execWithArgs,
+                hasHardwareVulkanIcd,
+                omitNoZygote = basename in ZYGOTE_REQUIRED_EXECUTABLES,
+            )
         trimmed.startsWith("foot -e ") && (trimmed.contains(" --version") || trimmed.contains(" --help")) ->
             "foot --hold -e " + execWithArgs.removePrefix("foot -e ")
         basename in WINE_EXECUTABLES -> buildWineLaunchExec(execWithArgs)
@@ -86,11 +97,15 @@ private fun buildYakuakeLaunchExec(execWithArgs: String): String =
         "> \"\$CFG\"; " +
         "fi; exec $execWithArgs"
 
-private fun buildChromiumLaunchExec(trimmed: String, hasHardwareVulkanIcd: Boolean): String {
+private fun buildChromiumLaunchExec(
+    trimmed: String,
+    hasHardwareVulkanIcd: Boolean,
+    omitNoZygote: Boolean = false,
+): String {
     val extras = buildList {
         if ("--ozone-platform" !in trimmed) add("--ozone-platform=wayland")
         if ("--no-sandbox" !in trimmed) add("--no-sandbox")
-        if ("--no-zygote" !in trimmed) add("--no-zygote")
+        if (!omitNoZygote && "--no-zygote" !in trimmed) add("--no-zygote")
         if ("--disable-gpu-sandbox" !in trimmed) add("--disable-gpu-sandbox")
         if ("--password-store" !in trimmed) add("--password-store=basic")
         if (!hasHardwareVulkanIcd && "--disable-gpu" !in trimmed) {
@@ -153,9 +168,51 @@ internal fun resolveQuirkLaunchEnv(
 
 private val APP_EXTRA_PACKAGES =
     mapOf(
-        "labplot" to "cantor-backend-python3",
-        "plasma-systemmonitor" to "qml6-module-org-kde-coreaddons",
-        "elisa" to "vlc-plugin-base",
+        "labplot" to listOf("cantor-backend-python3"),
+        "plasma-systemmonitor" to listOf("qml6-module-org-kde-coreaddons"),
+        "elisa" to listOf("vlc-plugin-base"),
+        "bytedance-lark-stable" to
+            listOf(
+                "libgtk-3-0t64",
+                "libatk-bridge2.0-0t64",
+                "libcups2t64",
+                "libgbm1",
+                "libasound2t64",
+                "libxkbcommon0",
+                "libxcomposite1",
+                "libxdamage1",
+                "libxrandr2",
+                "libdbus-1-3",
+                "libudev1",
+                "libgnutls30t64",
+                "libpixman-1-0",
+                "fonts-noto-cjk",
+            ),
+        "wechat" to
+            listOf(
+                "libwayland-client0",
+                "libwayland-cursor0",
+                "libwayland-egl1",
+                "libegl1",
+                "libgl1",
+                "libdbus-1-3",
+                "libfontconfig1",
+                "libglib2.0-0t64",
+                "libatomic1",
+                "libudev1",
+                "libxkbcommon0",
+            ),
+        "linuxqq" to
+            listOf(
+                "libasound2t64",
+                "libgbm1",
+                "libcups2t64",
+                "libxkbcommon0",
+                "libxcomposite1",
+                "libxdamage1",
+                "libxrandr2",
+                "fonts-noto-cjk",
+            ),
     )
 
 internal fun resolveExtraRuntimePackages(spec: CatalogManager.ResolvedAppSpec): List<String> {
@@ -172,8 +229,12 @@ internal fun resolveExtraRuntimePackages(spec: CatalogManager.ResolvedAppSpec): 
     if (spec.app.quirkProfile in setOf("gtk-xwayland", "x11-xwayland", "gl-wayland")) {
         if ("xwayland" !in existing) extras.add("xwayland")
     }
-    for ((pkg, extra) in APP_EXTRA_PACKAGES) {
-        if (pkg in existing && extra !in existing) extras.add(extra)
+    for ((pkg, extraList) in APP_EXTRA_PACKAGES) {
+        if (pkg in existing) {
+            for (extra in extraList) {
+                if (extra !in existing) extras.add(extra)
+            }
+        }
     }
     return extras.toList()
 }

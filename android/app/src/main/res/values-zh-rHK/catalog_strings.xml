@@ -102,4 +102,7 @@
     <string name="catalog_summary_scummvm">用於執行經典圖像冒險遊戲的解譯器引擎。</string>
     <string name="catalog_summary_box64">針對 ARM64 宿主最佳化的用戶空間 x86_64 Linux 二進位模擬器。</string>
     <string name="catalog_summary_wine">用於在 x86_64 Linux 上執行 Windows 桌面應用程式的兼容層。</string>
+    <string name="catalog_summary_lark">整合即時通訊、雲端文件、行事曆與視訊會議的一體化協作辦公套件。</string>
+    <string name="catalog_summary_wechat">騰訊微信官方桌面用戶端，支援即時聊天、通話與檔案傳輸。</string>
+    <string name="catalog_summary_qq">騰訊 QQ 官方桌面用戶端，支援聊天、頻道與檔案傳輸。</string>
 </resources>

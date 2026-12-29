@@ -12,10 +12,7 @@ import dev.caracal.backend.tracebox.SubsystemMigrator
 import dev.caracal.backend.tracebox.TraceboxBackend
 import dev.caracal.protocol.CaracalHostNative
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.TimeUnit
 
 data class StoreOpResult(
@@ -789,7 +786,12 @@ private object StoreProcessBuilder {
     private const val USER_GROUPS = "1000,27,29,44,46"
 
     fun build(env: StoreEnvironment, spec: ShellLaunchSpec): ProcessBuilder {
-        val allBinds = spec.binds + resolveDnsBinds(env) + resolveHostFontBinds() + resolveProcBinds(env)
+        val allBinds =
+            spec.binds +
+                resolveDnsBinds(env) +
+                resolveHostFontBinds() +
+                resolveProcBinds(env) +
+                resolveSysPciBinds(env)
         val args =
             ArrayList<String>().apply {
                 add(env.backend.traceboxFile.absolutePath)
@@ -857,6 +859,12 @@ private object StoreProcessBuilder {
         return listOf(procDir.absolutePath to "/run/caracal-host/proc:ro") + fileBinds
     }
 
+    private fun resolveSysPciBinds(env: StoreEnvironment): List<Pair<String, String>> {
+        val sysPciDir = File(env.appContext.filesDir, "run/sys-pci")
+        File(sysPciDir, "devices").mkdirs()
+        return listOf(sysPciDir.absolutePath to "/sys/bus/pci:ro")
+    }
+
     private const val MS_PER_SEC = 1000L
 
     private fun personaFlags(persona: TraceboxPersona): List<String> =
@@ -915,8 +923,6 @@ private object StoreProcessBuilder {
 private object StorePackages {
     private const val CONNECT_TIMEOUT_MS = 20_000
     private const val READ_TIMEOUT_MS = 120_000
-    private const val HTTP_OK_START = 200
-    private const val HTTP_OK_END = 299
 
     fun updateIndex(env: StoreEnvironment, onOutput: (String) -> Unit): StoreOpResult {
         onOutput("Updating APT package index...")
@@ -1086,17 +1092,7 @@ private object StorePackages {
         val installPackages = (spec.packages + directExtras).distinct()
         val pkgArgs = installPackages.joinToString(" ") { AppStoreManager.shellQuote(it) }
         val archOpt = AppStoreManager.shellQuote("APT::Architecture=${spec.hostArch.debianArch}")
-        val optionalCmd =
-            if (optionalExtras.isEmpty()) {
-                ""
-            } else {
-                val optArgs = optionalExtras.joinToString(" ") { AppStoreManager.shellQuote(it) }
-                " && (for p in $optArgs; do " +
-                    "if apt-cache show \"\$p\" >/dev/null 2>&1; then " +
-                    "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get install -y " +
-                    "--no-install-recommends -o $archOpt -- \"\$p\" || true; " +
-                    "fi; done)"
-            }
+        val optionalCmd = buildOptionalExtrasCommand(optionalExtras, archOpt)
         val cmd =
             "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get update && " +
                 "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get install -y " +
@@ -1133,10 +1129,11 @@ private object StorePackages {
             downloadDeb(debUrl, debFile)
             val guestDeb = "${AppStoreManager.GUEST_STAGE_DIR}/${debFile.name}"
             val archOpt = AppStoreManager.shellQuote("APT::Architecture=${spec.hostArch.debianArch}")
+            val optionalCmd = buildOptionalExtrasCommand(resolveExtraRuntimePackages(spec), archOpt)
             val cmd =
                 "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get update && " +
                     "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get install -y " +
-                    "--no-install-recommends -o $archOpt ${AppStoreManager.shellQuote(guestDeb)}"
+                    "--no-install-recommends -o $archOpt ${AppStoreManager.shellQuote(guestDeb)}$optionalCmd"
             val binds = listOf(stageDir.absolutePath to AppStoreManager.GUEST_STAGE_DIR)
             onOutput("Installing ${debFile.name} via apt-get...")
             val exitCode = StoreRuntime.runRootfsShell(env, ShellLaunchSpec(cmd, binds), onOutput)
@@ -1156,23 +1153,24 @@ private object StorePackages {
         }
     }
 
-    private fun downloadDeb(urlString: String, target: File) {
-        val conn =
-            (URL(urlString).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = true
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-            }
-        try {
-            val code = conn.responseCode
-            if (code !in HTTP_OK_START..HTTP_OK_END) {
-                throw IOException("HTTP $code downloading $urlString")
-            }
-            conn.inputStream.use { input ->
-                FileOutputStream(target).use { output -> input.copyTo(output) }
-            }
-        } finally {
-            conn.disconnect()
+    private fun buildOptionalExtrasCommand(optionalExtras: List<String>, archOpt: String): String =
+        if (optionalExtras.isEmpty()) {
+            ""
+        } else {
+            val optArgs = optionalExtras.joinToString(" ") { AppStoreManager.shellQuote(it) }
+            " && (for p in $optArgs; do " +
+                "if apt-cache show \"\$p\" >/dev/null 2>&1; then " +
+                "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get install -y " +
+                "--no-install-recommends -o $archOpt -- \"\$p\" || true; " +
+                "fi; done)"
         }
+
+    private fun downloadDeb(urlString: String, target: File) {
+        DebUrlResolver.resolveAndDownloadDeb(
+            urlString = urlString,
+            target = target,
+            connectTimeoutMs = CONNECT_TIMEOUT_MS,
+            readTimeoutMs = READ_TIMEOUT_MS,
+        )
     }
 }

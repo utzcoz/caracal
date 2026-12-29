@@ -130,6 +130,9 @@ internal val CATALOG_SUMMARY_RES: Map<String, Int> =
         "scummvm" to R.string.catalog_summary_scummvm,
         "box64" to R.string.catalog_summary_box64,
         "wine" to R.string.catalog_summary_wine,
+        "lark" to R.string.catalog_summary_lark,
+        "wechat" to R.string.catalog_summary_wechat,
+        "qq" to R.string.catalog_summary_qq,
     )
 
 internal val LICENSE_SUMMARY_RES: Map<String, Int> =

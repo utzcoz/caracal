@@ -102,4 +102,7 @@
     <string name="catalog_summary_scummvm">Interpreter engine for running classic graphical adventure games.</string>
     <string name="catalog_summary_box64">Userspace x86_64 Linux binary emulator optimized for ARM64 hosts.</string>
     <string name="catalog_summary_wine">Compatibility layer for running Windows desktop applications on x86_64 Linux.</string>
+    <string name="catalog_summary_lark">All-in-one collaboration suite with messaging, docs, calendar, and video meetings.</string>
+    <string name="catalog_summary_wechat">Official Tencent WeChat desktop client for messaging, calls, and file sharing.</string>
+    <string name="catalog_summary_qq">Official Tencent QQ desktop messenger with chat, channels, and file transfer.</string>
 </resources>
