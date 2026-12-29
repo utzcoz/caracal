@@ -157,14 +157,18 @@ const PROTECTED_SYSTEM_PREFIXES: &[&[u8]] = &[
     b"/root",
 ];
 
-fn is_protected_system_path(guest_path: &[u8]) -> bool {
-    let Ok(norm) = path_translate::path_normalize(guest_path) else {
-        return false;
-    };
+fn is_protected_normalized_system_path(norm: &[u8]) -> bool {
     PROTECTED_SYSTEM_PREFIXES.iter().any(|prefix| {
         norm.starts_with(prefix)
             && (norm.len() == prefix.len() || norm.get(prefix.len()) == Some(&b'/'))
     })
+}
+
+fn is_protected_system_path(guest_path: &[u8]) -> bool {
+    let Ok(norm) = path_translate::path_normalize(guest_path) else {
+        return false;
+    };
+    is_protected_normalized_system_path(&norm)
 }
 
 #[derive(Default)]
@@ -560,9 +564,9 @@ fn is_android_selinux_blocked_open(
     false
 }
 
-const MAX_EXEC_MMAP_ENTRIES: usize = 64;
-const MAX_EXEC_MMAP_TOTAL_BYTES: usize = 96 * 1024 * 1024;
-const MAX_EXEC_MMAP_SINGLE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_EXEC_MMAP_ENTRIES: usize = 128;
+const MAX_EXEC_MMAP_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+const MAX_EXEC_MMAP_SINGLE_BYTES: usize = 64 * 1024 * 1024;
 const STATX_UID: u64 = 0x0000_0008;
 const STATX_GID: u64 = 0x0000_0010;
 
@@ -1401,37 +1405,45 @@ fn rewrite_guest_path_arg_resolved_into(
         return Ok((None, false));
     }
     let check_protected = deny_readonly && cfg.cred.is_virt_user();
-    let mut local_rg = Vec::new();
-    let want_rg = resolved_guest_out.is_some() || check_protected;
     let is_ro = {
         let paths = cfg.lock_paths();
-        let res = if let Some(rg_out) = resolved_guest_out {
-            paths.guest_to_host_with_resolved_into(
-                pid,
-                dirfd,
-                guest_path,
-                follow_last,
-                host_out,
-                Some(rg_out),
-            )
-        } else if want_rg {
-            paths.guest_to_host_with_resolved_into(
-                pid,
-                dirfd,
-                guest_path,
-                follow_last,
-                host_out,
-                Some(&mut local_rg),
-            )
-        } else {
-            paths.guest_to_host_into(pid, dirfd, guest_path, follow_last, host_out)
-        };
+        let mut local_rg = Vec::new();
+        let (res, checked_rg): (Result<bool, i32>, Option<&[u8]>) =
+            if let Some(rg_out) = resolved_guest_out {
+                let r = paths.guest_to_host_with_resolved_into(
+                    pid,
+                    dirfd,
+                    guest_path,
+                    follow_last,
+                    host_out,
+                    Some(rg_out),
+                );
+                let sl = check_protected.then_some(rg_out.as_slice());
+                (r, sl)
+            } else if check_protected {
+                let r = paths.guest_to_host_with_resolved_into(
+                    pid,
+                    dirfd,
+                    guest_path,
+                    follow_last,
+                    host_out,
+                    Some(&mut local_rg),
+                );
+                (r, Some(local_rg.as_slice()))
+            } else {
+                (
+                    paths.guest_to_host_into(pid, dirfd, guest_path, follow_last, host_out),
+                    None,
+                )
+            };
         let Ok(ro) = res else {
             host_out.clear();
             return Ok((None, false));
         };
-        if check_protected && !local_rg.is_empty() && is_protected_system_path(&local_rg) {
-            return Err(-libc::EACCES);
+        if let Some(rg) = checked_rg {
+            if !rg.is_empty() && is_protected_normalized_system_path(rg) {
+                return Err(-libc::EACCES);
+            }
         }
         ro
     };
@@ -1621,46 +1633,68 @@ fn handle_execve(cfg: &RunnerCfg, ps: &mut ProcState, cr: &mut CaracalRegs, is_e
     };
 
     let follow = (flags & libc::AT_SYMLINK_NOFOLLOW) == 0;
-    let host_exec = match cfg
-        .lock_paths()
-        .guest_to_host(ps.pid, dirfd, &guest_path, follow)
-    {
-        Ok(p) => p,
-        Err(e) => {
-            handle_emulate_ret(ps, cr, e as i64);
-            return;
-        }
-    };
+    let mut host_exec = Vec::new();
+    let mut resolved_exec = Vec::new();
+    if let Err(e) = cfg.lock_paths().guest_to_host_with_resolved_into(
+        ps.pid,
+        dirfd,
+        &guest_path,
+        follow,
+        &mut host_exec,
+        Some(&mut resolved_exec),
+    ) {
+        handle_emulate_ret(ps, cr, e as i64);
+        return;
+    }
 
     if let Err(e) = access_exists(&host_exec) {
         handle_emulate_ret(ps, cr, e as i64);
         return;
     }
 
-    // Read original argv pointers/strings.
+    // Read original argv pointers/strings in page-clamped batches.
     let mut orig_argv: Vec<Vec<u8>> = Vec::new();
     if argv_ptr != 0 {
-        for i in 0..(MAX_EXEC_ARGS - 8) {
-            let mut ap_bytes = [0u8; 8];
-            if let Err(e) = mem_read(ps.pid, argv_ptr + (i as u64) * 8, &mut ap_bytes) {
-                handle_emulate_ret(ps, cr, e as i64);
-                return;
-            }
-            let ap = u64::from_ne_bytes(ap_bytes);
-            if ap == 0 {
-                break;
-            }
-            match mem_read_cstr(ps.pid, ap, MAX_EXEC_SCRATCH) {
-                Ok(s) => orig_argv.push(s),
-                Err(e) => {
-                    let ret = if e == -libc::ENAMETOOLONG {
-                        -(libc::E2BIG as i64)
-                    } else {
-                        e as i64
-                    };
-                    handle_emulate_ret(ps, cr, ret);
+        const ARGV_BATCH_WORDS: usize = 32;
+        let max_args = MAX_EXEC_ARGS - 8;
+        let mut ptr_buf = [0u8; ARGV_BATCH_WORDS * 8];
+        let mut idx = 0usize;
+        'argv_loop: while idx < max_args {
+            let cur_addr = argv_ptr + (idx as u64) * 8;
+            let page_rem = 4096usize - (cur_addr as usize & 4095usize);
+            let max_words = (max_args - idx).min(ARGV_BATCH_WORDS).min(page_rem / 8);
+            let batch_bytes = max_words.max(1) * 8;
+            let n_words = if max_words >= 1
+                && mem_read(ps.pid, cur_addr, &mut ptr_buf[..batch_bytes]).is_ok()
+            {
+                max_words
+            } else {
+                if let Err(e) = mem_read(ps.pid, cur_addr, &mut ptr_buf[..8]) {
+                    handle_emulate_ret(ps, cr, e as i64);
                     return;
                 }
+                1
+            };
+            for w in 0..n_words {
+                let off = w * 8;
+                let ap =
+                    u64::from_ne_bytes(ptr_buf[off..off + 8].try_into().expect("8-byte argv slot"));
+                if ap == 0 {
+                    break 'argv_loop;
+                }
+                match mem_read_cstr(ps.pid, ap, MAX_EXEC_SCRATCH) {
+                    Ok(s) => orig_argv.push(s),
+                    Err(e) => {
+                        let ret = if e == -libc::ENAMETOOLONG {
+                            -(libc::E2BIG as i64)
+                        } else {
+                            e as i64
+                        };
+                        handle_emulate_ret(ps, cr, ret);
+                        return;
+                    }
+                }
+                idx += 1;
             }
         }
     }
@@ -1668,6 +1702,7 @@ fn handle_execve(cfg: &RunnerCfg, ps: &mut ProcState, cr: &mut CaracalRegs, is_e
     // Handle #! scripts up to MAX_SHEBANG_DEPTH levels and read ELF PT_INTERP in one pass.
     let mut cur_guest = guest_path;
     let mut cur_host = host_exec;
+    let mut cur_resolved = resolved_exec;
     let mut extra_args: Vec<Vec<u8>> = Vec::new();
     let mut depth = 0usize;
     let mut guest_interp = Vec::new();
@@ -1681,17 +1716,23 @@ fn handle_execve(cfg: &RunnerCfg, ps: &mut ProcState, cr: &mut CaracalRegs, is_e
             Ok(ExecTarget::Shebang(interp, opt))
                 if depth < MAX_SHEBANG_DEPTH && extra_args.len() + 3 < MAX_SHEBANG_DEPTH * 2 =>
             {
-                let interp_host =
-                    match cfg
-                        .lock_paths()
-                        .guest_to_host(ps.pid, libc::AT_FDCWD, &interp, true)
-                    {
-                        Ok(p) => p,
-                        Err(_) => {
-                            handle_emulate_ret(ps, cr, -(libc::ENOENT as i64));
-                            return;
-                        }
-                    };
+                let mut interp_host = Vec::new();
+                let mut interp_resolved = Vec::new();
+                if cfg
+                    .lock_paths()
+                    .guest_to_host_with_resolved_into(
+                        ps.pid,
+                        libc::AT_FDCWD,
+                        &interp,
+                        true,
+                        &mut interp_host,
+                        Some(&mut interp_resolved),
+                    )
+                    .is_err()
+                {
+                    handle_emulate_ret(ps, cr, -(libc::ENOENT as i64));
+                    return;
+                }
                 // Keep script path as the last argument before original argv[1..].
                 extra_args.push(interp.clone());
                 if let Some(o) = opt {
@@ -1700,6 +1741,7 @@ fn handle_execve(cfg: &RunnerCfg, ps: &mut ProcState, cr: &mut CaracalRegs, is_e
                 extra_args.push(cur_guest);
                 cur_guest = interp;
                 cur_host = interp_host;
+                cur_resolved = interp_resolved;
                 depth += 1;
             }
             Ok(ExecTarget::Shebang(_, _)) => {
@@ -1736,7 +1778,7 @@ fn handle_execve(cfg: &RunnerCfg, ps: &mut ProcState, cr: &mut CaracalRegs, is_e
     // Construct new argv: [CARACAL_LOAD, abs_guest_exec, guest_interp, ...final_argv...].
     // Passing guest paths lets libcaracal_loader.so open them cleanly through
     // our own seccomp path translator without double-prefixing rootfs.
-    let abs_guest_exec = cfg.lock_paths().host_to_guest(&cur_host);
+    let abs_guest_exec = cur_resolved;
     let mut final_argv: Vec<&[u8]> = Vec::with_capacity(MAX_EXEC_ARGS);
     final_argv.push(b"CARACAL_LOAD");
     final_argv.push(&abs_guest_exec);
@@ -2660,7 +2702,8 @@ fn handle_seccomp_stop_inner(
         if nr == libc::SYS_unlinkat {
             cfg.lock_paths().invalidate_symlink_cache();
         }
-        let mut resolved_guest_buf = Vec::new();
+        let mut resolved_guest_buf = std::mem::take(&mut ps.resolved_guest_buf);
+        resolved_guest_buf.clear();
         let want_resolved = need_owner && !cfg.cred.is_fake_root();
         let rw_res = rewrite_guest_path_arg_resolved_into(
             cfg,
@@ -2692,6 +2735,7 @@ fn handle_seccomp_stop_inner(
                         handle_emulate_ret(ps, &mut cr, -(libc::EACCES as i64));
                         ps.guest_path_buf = guest_buf;
                         ps.host_path_buf = host_buf;
+                        ps.resolved_guest_buf = resolved_guest_buf;
                         return;
                     }
                     if matches!(
@@ -2702,6 +2746,7 @@ fn handle_seccomp_stop_inner(
                         handle_emulate_ret(ps, &mut cr, -(libc::ENOENT as i64));
                         ps.guest_path_buf = guest_buf;
                         ps.host_path_buf = host_buf;
+                        ps.resolved_guest_buf = resolved_guest_buf;
                         return;
                     }
                 }
@@ -2758,6 +2803,7 @@ fn handle_seccomp_stop_inner(
         }
         ps.guest_path_buf = guest_buf;
         ps.host_path_buf = host_buf;
+        ps.resolved_guest_buf = resolved_guest_buf;
         return;
     }
 
@@ -5447,5 +5493,24 @@ mod tests {
         assert_eq!(effective_stat_owner(&cfg, (0, 0)), Some((0, 0)));
         assert_eq!(effective_stat_owner(&cfg, (1000, 0)), Some((1000, 0)));
         assert_eq!(effective_stat_owner(&cfg, (0, 1000)), Some((0, 1000)));
+    }
+
+    #[test]
+    fn protected_normalized_system_path_and_exec_mmap_limits() {
+        assert!(is_protected_normalized_system_path(b"/usr"));
+        assert!(is_protected_normalized_system_path(b"/usr/bin/ls"));
+        assert!(is_protected_normalized_system_path(b"/var/lib/dpkg/status"));
+        assert!(!is_protected_normalized_system_path(b"/usrlocal/bin"));
+        assert!(!is_protected_normalized_system_path(b"/home/user/file"));
+        assert!(!is_protected_normalized_system_path(b"/tmp/scratch"));
+        assert_eq!(
+            is_protected_system_path(b"/usr/share/../bin/ls"),
+            is_protected_normalized_system_path(b"/usr/bin/ls")
+        );
+
+        let cache = ExecMmapCache::new();
+        assert_eq!(cache.max_entries, 128);
+        assert_eq!(cache.max_total_bytes, 256 * 1024 * 1024);
+        assert_eq!(MAX_EXEC_MMAP_SINGLE_BYTES, 64 * 1024 * 1024);
     }
 }

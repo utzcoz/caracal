@@ -104,59 +104,81 @@ pub fn mem_read(pid: libc::pid_t, addr: u64, buf: &mut [u8]) -> Result<(), i32> 
     if buf.is_empty() {
         return Ok(());
     }
+    let mut done = 0usize;
     if !USE_PTRACE_FALLBACK.load(Ordering::Relaxed) {
-        let local = libc::iovec {
-            iov_base: buf.as_mut_ptr().cast(),
-            iov_len: buf.len(),
-        };
-        let remote = libc::iovec {
-            iov_base: addr as usize as *mut libc::c_void,
-            iov_len: buf.len(),
-        };
-        let n = unsafe { libc::process_vm_readv(pid, &local, 1, &remote, 1, 0) };
-        if n == buf.len() as isize {
-            return Ok(());
-        }
-        if n < 0 {
+        while done < buf.len() {
+            let rem = buf.len() - done;
+            let local = libc::iovec {
+                iov_base: unsafe { buf.as_mut_ptr().add(done).cast() },
+                iov_len: rem,
+            };
+            let remote = libc::iovec {
+                iov_base: (addr + done as u64) as usize as *mut libc::c_void,
+                iov_len: rem,
+            };
+            let n = unsafe { libc::process_vm_readv(pid, &local, 1, &remote, 1, 0) };
+            if n > 0 {
+                done += n as usize;
+                continue;
+            }
+            if n == 0 {
+                break;
+            }
             let err = errno();
+            if err == libc::EINTR {
+                continue;
+            }
             if err == libc::EPERM || err == libc::ENOSYS || err == libc::EACCES {
                 USE_PTRACE_FALLBACK.store(true, Ordering::Relaxed);
-            } else {
-                return Err(-err);
+                break;
             }
-        } else {
-            return ptrace_read(pid, addr, buf);
+            return Err(-err);
+        }
+        if done == buf.len() {
+            return Ok(());
         }
     }
-    ptrace_read(pid, addr, buf)
+    ptrace_read(pid, addr + done as u64, &mut buf[done..])
 }
 
 pub fn mem_write(pid: libc::pid_t, addr: u64, buf: &[u8]) -> Result<(), i32> {
     if buf.is_empty() {
         return Ok(());
     }
+    let mut done = 0usize;
     if !USE_PTRACE_FALLBACK.load(Ordering::Relaxed) {
-        let local = libc::iovec {
-            iov_base: buf.as_ptr().cast_mut().cast(),
-            iov_len: buf.len(),
-        };
-        let remote = libc::iovec {
-            iov_base: addr as usize as *mut libc::c_void,
-            iov_len: buf.len(),
-        };
-        let n = unsafe { libc::process_vm_writev(pid, &local, 1, &remote, 1, 0) };
-        if n == buf.len() as isize {
-            return Ok(());
-        }
-        if n < 0 {
+        while done < buf.len() {
+            let rem = buf.len() - done;
+            let local = libc::iovec {
+                iov_base: unsafe { buf.as_ptr().add(done).cast_mut().cast() },
+                iov_len: rem,
+            };
+            let remote = libc::iovec {
+                iov_base: (addr + done as u64) as usize as *mut libc::c_void,
+                iov_len: rem,
+            };
+            let n = unsafe { libc::process_vm_writev(pid, &local, 1, &remote, 1, 0) };
+            if n > 0 {
+                done += n as usize;
+                continue;
+            }
+            if n == 0 {
+                break;
+            }
             let err = errno();
+            if err == libc::EINTR {
+                continue;
+            }
             if err == libc::EPERM || err == libc::ENOSYS || err == libc::EACCES {
                 USE_PTRACE_FALLBACK.store(true, Ordering::Relaxed);
             }
+            break;
         }
-        return ptrace_write(pid, addr, buf);
+        if done == buf.len() {
+            return Ok(());
+        }
     }
-    ptrace_write(pid, addr, buf)
+    ptrace_write(pid, addr + done as u64, &buf[done..])
 }
 
 pub fn mem_read_cstr_into(
@@ -218,4 +240,25 @@ pub fn mem_write_cstr(pid: libc::pid_t, addr: u64, s: &[u8]) -> Result<(), i32> 
     buf.extend_from_slice(s);
     buf.push(0);
     mem_write(pid, addr, &buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mem_read_write_empty_and_multipage_self() {
+        let pid = unsafe { libc::getpid() };
+        assert_eq!(mem_read(pid, 0, &mut []), Ok(()));
+        assert_eq!(mem_write(pid, 0, &[]), Ok(()));
+
+        let mut src: Vec<u8> = (0..(12 * 1024)).map(|i| (i & 0xff) as u8).collect();
+        let mut dst = vec![0u8; src.len()];
+        assert_eq!(mem_read(pid, src.as_ptr() as u64, &mut dst), Ok(()));
+        assert_eq!(dst, src);
+
+        let patch: Vec<u8> = (0..(12 * 1024)).map(|i| ((i * 7) & 0xff) as u8).collect();
+        assert_eq!(mem_write(pid, src.as_mut_ptr() as u64, &patch), Ok(()));
+        assert_eq!(src, patch);
+    }
 }

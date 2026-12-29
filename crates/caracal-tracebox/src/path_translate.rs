@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
 use std::time::{Duration, Instant};
 
@@ -8,6 +8,7 @@ pub const PATH_MAX: usize = 4096;
 const NAME_MAX: usize = 255;
 const MAX_SYMLINK_DEPTH: usize = 40;
 const SYMLINK_CACHE_MAX_ENTRIES: usize = 2048;
+const DIR_CACHE_MAX_ENTRIES: usize = 1024;
 const SYMLINK_CACHE_TTL: Duration = Duration::from_millis(500);
 const SYMLINK_CACHE_TTL_CHECK_STRIDE: u32 = 64;
 
@@ -19,6 +20,7 @@ struct BindEntry {
 
 struct SymlinkCache {
     entries: HashMap<Vec<u8>, Option<Vec<u8>>>,
+    dir_cache: HashSet<Vec<u8>>,
     last_refresh: Instant,
     checks: u32,
 }
@@ -27,6 +29,7 @@ impl SymlinkCache {
     fn new() -> Self {
         Self {
             entries: HashMap::new(),
+            dir_cache: HashSet::new(),
             last_refresh: Instant::now(),
             checks: 0,
         }
@@ -35,31 +38,68 @@ impl SymlinkCache {
     fn maybe_expire(&mut self) {
         self.checks = self.checks.wrapping_add(1);
         if self.checks & (SYMLINK_CACHE_TTL_CHECK_STRIDE - 1) == 0
-            && !self.entries.is_empty()
+            && (!self.entries.is_empty() || !self.dir_cache.is_empty())
             && self.last_refresh.elapsed() >= SYMLINK_CACHE_TTL
         {
             self.entries.clear();
+            self.dir_cache.clear();
             self.last_refresh = Instant::now();
         }
     }
 
     fn clear(&mut self) {
         self.entries.clear();
+        self.dir_cache.clear();
         self.last_refresh = Instant::now();
     }
 
-    fn get(&mut self, key: &[u8]) -> Option<Option<&[u8]>> {
-        self.maybe_expire();
+    fn get_no_expire(&self, key: &[u8]) -> Option<Option<&[u8]>> {
         self.entries.get(key).map(|v| v.as_deref())
+    }
+
+    fn contains_dir(&self, dir: &[u8]) -> bool {
+        self.dir_cache.contains(dir)
+    }
+
+    fn insert_dir(&mut self, dir: &[u8]) {
+        if self.dir_cache.contains(dir) {
+            return;
+        }
+        if self.dir_cache.len() >= DIR_CACHE_MAX_ENTRIES {
+            self.dir_cache.clear();
+        }
+        self.dir_cache.insert(dir.to_vec());
     }
 
     fn insert(&mut self, key: &[u8], val: Option<Vec<u8>>) {
         if self.entries.len() >= SYMLINK_CACHE_MAX_ENTRIES {
             self.entries.clear();
+            self.dir_cache.clear();
             self.last_refresh = Instant::now();
         }
         self.entries.insert(key.to_vec(), val);
     }
+}
+
+fn is_clean_abs_guest_path(path: &[u8]) -> bool {
+    if path.len() <= 1 || path[0] != b'/' || path[path.len() - 1] == b'/' {
+        return false;
+    }
+    let mut i = 1usize;
+    while i < path.len() {
+        let start = i;
+        while i < path.len() && path[i] != b'/' {
+            i += 1;
+        }
+        let seg = &path[start..i];
+        if seg.is_empty() || seg == b"." || seg == b".." || seg.len() > NAME_MAX {
+            return false;
+        }
+        if i < path.len() {
+            i += 1;
+        }
+    }
+    true
 }
 
 struct PathScratch {
@@ -389,6 +429,21 @@ impl PathCtx {
             .any(|b| b.host != b.guest && starts_with_dir(norm_guest, &b.guest))
     }
 
+    fn is_bind_match(&self, norm_guest: &[u8]) -> Option<bool> {
+        let may_match_bind = self.has_root_bind
+            || norm_guest
+                .get(1)
+                .is_some_and(|&fb| self.bind_first_bytes[usize::from(fb)]);
+        if !may_match_bind {
+            return None;
+        }
+        // `binds` is sorted by `guest.len()` descending, so the first match is the longest.
+        self.binds
+            .iter()
+            .find(|b| starts_with_dir(norm_guest, &b.guest))
+            .map(|b| b.readonly)
+    }
+
     fn has_bind_under(&self, norm_guest: &[u8]) -> bool {
         if norm_guest == b"/" {
             return !self.binds.is_empty();
@@ -617,6 +672,40 @@ impl PathCtx {
             return Err(-libc::ENOENT);
         }
 
+        let mut cache = self.symlink_cache.borrow_mut();
+        cache.maybe_expire();
+
+        // Fast path for clean absolute paths whose parent directory is known symlink-free and
+        // bind-free. Avoids per-component splitting, scratch borrowing, and bind-table scans.
+        if is_clean_abs_guest_path(guest_path) {
+            if let Some(sl) = guest_path.iter().rposition(|&b| b == b'/') {
+                if sl > 0 {
+                    let parent = &guest_path[..sl];
+                    if cache.contains_dir(parent)
+                        && self.is_bind_match(parent).is_none()
+                        && !self.has_bind_under(parent)
+                        && self.is_bind_match(guest_path).is_none()
+                    {
+                        let leaf_safe = !follow_last_symlink
+                            || matches!(cache.get_no_expire(guest_path), Some(None));
+                        if leaf_safe {
+                            if self.rootfs.len() + guest_path.len() >= PATH_MAX {
+                                return Err(-libc::ENAMETOOLONG);
+                            }
+                            out.clear();
+                            out.extend_from_slice(&self.rootfs);
+                            out.extend_from_slice(guest_path);
+                            if let Some(rg_out) = resolved_guest_out {
+                                rg_out.clear();
+                                rg_out.extend_from_slice(guest_path);
+                            }
+                            return Ok(false);
+                        }
+                    }
+                }
+            }
+        }
+
         let mut sc = self.scratch.borrow_mut();
         let PathScratch {
             pending,
@@ -651,6 +740,7 @@ impl PathCtx {
         let mut sym_depth = 0usize;
         let mut pos = 0usize;
         let mut ancestor_missing = false;
+        let mut dir_cacheable = true;
 
         while pos < pending.len() {
             while pos < pending.len() && pending[pos] == b'/' {
@@ -675,6 +765,7 @@ impl PathCtx {
                 continue;
             }
             if comp == b".." {
+                dir_cacheable = false;
                 if resolved_guest.as_slice() != b"/" {
                     if let Some(sl) = resolved_guest.iter().rposition(|&b| b == b'/') {
                         if sl == 0 {
@@ -703,14 +794,11 @@ impl PathCtx {
                 resolved_guest.extend_from_slice(comp);
             }
 
-            let (is_bind, readonly) =
-                self.map_abs_guest_to_host_into(resolved_guest, candidate_host)?;
-
             // Do not rewrite symlinks inside bind mounts (/proc, /dev, /sys).
-            if is_bind {
+            if let Some(readonly) = self.is_bind_match(resolved_guest) {
+                dir_cacheable = false;
                 if is_last {
-                    out.clear();
-                    out.extend_from_slice(candidate_host);
+                    self.map_abs_guest_to_host_into(resolved_guest, out)?;
                     if let Some(rg_out) = resolved_guest_out {
                         rg_out.clear();
                         rg_out.extend_from_slice(resolved_guest);
@@ -722,9 +810,9 @@ impl PathCtx {
             }
 
             if (!is_last || follow_last_symlink) && !ancestor_missing {
-                let mut cache = self.symlink_cache.borrow_mut();
-                let link_hit = match cache.get(resolved_guest) {
+                let link_hit = match cache.get_no_expire(resolved_guest) {
                     Some(Some(target)) => {
+                        dir_cacheable = false;
                         next_pending.clear();
                         let rem = &pending[pos..];
                         if target.len() + rem.len() >= PATH_MAX {
@@ -743,16 +831,21 @@ impl PathCtx {
                     Some(None) => Some(false),
                     None => None,
                 };
-                drop(cache);
 
                 let followed = match link_hit {
                     Some(v) => v,
                     None => {
+                        if self.rootfs.len() + resolved_guest.len() >= PATH_MAX {
+                            return Err(-libc::ENAMETOOLONG);
+                        }
+                        candidate_host.clear();
+                        candidate_host.extend_from_slice(&self.rootfs);
+                        candidate_host.extend_from_slice(resolved_guest);
                         candidate_host.push(0);
                         let res = readlink_host_cstr(candidate_host);
-                        candidate_host.pop();
                         match res {
                             ReadlinkRes::Link(target) => {
+                                dir_cacheable = false;
                                 let rem = &pending[pos..];
                                 if target.len() + rem.len() >= PATH_MAX {
                                     return Err(-libc::ENAMETOOLONG);
@@ -760,9 +853,7 @@ impl PathCtx {
                                 next_pending.clear();
                                 next_pending.extend_from_slice(&target);
                                 next_pending.extend_from_slice(rem);
-                                self.symlink_cache
-                                    .borrow_mut()
-                                    .insert(resolved_guest, Some(target));
+                                cache.insert(resolved_guest, Some(target));
                                 if next_pending.first() == Some(&b'/') {
                                     resolved_guest.clear();
                                     resolved_guest.push(b'/');
@@ -772,10 +863,13 @@ impl PathCtx {
                                 true
                             }
                             ReadlinkRes::NotLink => {
-                                self.symlink_cache.borrow_mut().insert(resolved_guest, None);
+                                cache.insert(resolved_guest, None);
                                 false
                             }
                             ReadlinkRes::Missing => {
+                                if !is_last {
+                                    dir_cacheable = false;
+                                }
                                 if !self.has_bind_under(resolved_guest) {
                                     ancestor_missing = true;
                                 }
@@ -797,9 +891,18 @@ impl PathCtx {
             }
         }
 
-        let (_, readonly) = self.map_abs_guest_to_host_into(resolved_guest, candidate_host)?;
-        out.clear();
-        out.extend_from_slice(candidate_host);
+        if dir_cacheable {
+            if let Some(sl) = resolved_guest.iter().rposition(|&b| b == b'/') {
+                if sl > 0 {
+                    let parent = &resolved_guest[..sl];
+                    if self.is_bind_match(parent).is_none() && !self.has_bind_under(parent) {
+                        cache.insert_dir(parent);
+                    }
+                }
+            }
+        }
+
+        let (_, readonly) = self.map_abs_guest_to_host_into(resolved_guest, out)?;
         if let Some(rg_out) = resolved_guest_out {
             rg_out.clear();
             rg_out.extend_from_slice(resolved_guest);
@@ -1219,5 +1322,128 @@ mod tests {
         assert!(!ro_proc);
         assert_eq!(resolved, b"/proc/self/status");
         assert_eq!(host, b"/proc/self/status");
+    }
+
+    #[test]
+    fn dir_cache_fast_path_bind_safety_and_invalidation() {
+        let uniq = format!(
+            "caracal-dircache-{}-{}",
+            unsafe { libc::getpid() },
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let root = std::env::temp_dir().join(uniq);
+        std::fs::create_dir_all(root.join("usr/bin")).unwrap();
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::write(root.join("usr/bin/tool"), b"ok").unwrap();
+        std::fs::write(root.join("etc/hosts"), b"127.0.0.1 localhost").unwrap();
+        std::fs::write(root.join("etc/resolv.conf"), b"nameserver 1.1.1.1").unwrap();
+        let host_resolv = root.join("host_resolv.conf");
+        std::fs::write(&host_resolv, b"nameserver 8.8.8.8").unwrap();
+
+        let mut ctx = PathCtx::new(root.to_str().unwrap().as_bytes()).unwrap();
+        let pid = unsafe { libc::getpid() };
+        let canon = root.canonicalize().unwrap();
+        let expected_tool = canon
+            .join("usr/bin/tool")
+            .to_str()
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+
+        assert!(is_clean_abs_guest_path(b"/usr/bin/tool"));
+        assert!(!is_clean_abs_guest_path(b"/"));
+        assert!(!is_clean_abs_guest_path(b"usr/bin/tool"));
+        assert!(!is_clean_abs_guest_path(b"/usr//bin/tool"));
+        assert!(!is_clean_abs_guest_path(b"/usr/./bin/tool"));
+        assert!(!is_clean_abs_guest_path(b"/usr/../bin/tool"));
+        assert!(!is_clean_abs_guest_path(b"/usr/bin/"));
+
+        // First lookup populates dir_cache for /usr/bin and leaf entry for /usr/bin/tool.
+        let mut host = Vec::new();
+        let mut resolved = Vec::new();
+        assert_eq!(
+            ctx.guest_to_host_with_resolved_into(
+                pid,
+                libc::AT_FDCWD,
+                b"/usr/bin/tool",
+                true,
+                &mut host,
+                Some(&mut resolved),
+            ),
+            Ok(false)
+        );
+        assert_eq!(host, expected_tool);
+        assert_eq!(resolved, b"/usr/bin/tool");
+        assert!(ctx.symlink_cache.borrow().contains_dir(b"/usr/bin"));
+
+        // Second lookup hits the dir_cache fast path for both follow=false and follow=true.
+        assert_eq!(
+            ctx.guest_to_host_with_resolved_into(
+                pid,
+                libc::AT_FDCWD,
+                b"/usr/bin/missing",
+                false,
+                &mut host,
+                Some(&mut resolved),
+            ),
+            Ok(false)
+        );
+        assert_eq!(resolved, b"/usr/bin/missing");
+        assert_eq!(
+            ctx.guest_to_host_with_resolved_into(
+                pid,
+                libc::AT_FDCWD,
+                b"/usr/bin/tool",
+                true,
+                &mut host,
+                Some(&mut resolved),
+            ),
+            Ok(false)
+        );
+        assert_eq!(host, expected_tool);
+
+        // Bind under /etc must prevent /etc from entering dir_cache and keep /etc/resolv.conf mapped.
+        ctx.add_bind(
+            host_resolv.to_str().unwrap().as_bytes(),
+            b"/etc/resolv.conf",
+        )
+        .unwrap();
+        assert_eq!(
+            ctx.guest_to_host_ex(pid, libc::AT_FDCWD, b"/etc/hosts", true),
+            Ok((
+                canon
+                    .join("etc/hosts")
+                    .to_str()
+                    .unwrap()
+                    .as_bytes()
+                    .to_vec(),
+                false
+            ))
+        );
+        assert!(!ctx.symlink_cache.borrow().contains_dir(b"/etc"));
+        assert_eq!(
+            ctx.guest_to_host_ex(pid, libc::AT_FDCWD, b"/etc/resolv.conf", true),
+            Ok((
+                canon
+                    .join("host_resolv.conf")
+                    .to_str()
+                    .unwrap()
+                    .as_bytes()
+                    .to_vec(),
+                false
+            ))
+        );
+
+        // invalidate_symlink_cache clears dir_cache too.
+        ctx.guest_to_host_ex(pid, libc::AT_FDCWD, b"/usr/bin/tool", true)
+            .unwrap();
+        assert!(ctx.symlink_cache.borrow().contains_dir(b"/usr/bin"));
+        ctx.invalidate_symlink_cache();
+        assert!(!ctx.symlink_cache.borrow().contains_dir(b"/usr/bin"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
