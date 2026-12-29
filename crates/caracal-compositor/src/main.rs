@@ -293,6 +293,53 @@ fn raw_damage_to_rect(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn raw_surface_damage_to_rect(
+    raw: (i64, i64, i64, i64),
+    scale: i32,
+    buf_w: u32,
+    buf_h: u32,
+    viewport_dst: Option<(u32, u32)>,
+    crop_x: u32,
+    crop_y: u32,
+    eff_w: u32,
+    eff_h: u32,
+) -> DamageRect {
+    if eff_w == 0 || eff_h == 0 {
+        return DamageRect::default();
+    }
+    let Some((dst_w, dst_h)) = viewport_dst.filter(|&(dw, dh)| dw > 0 && dh > 0) else {
+        return raw_damage_to_rect(raw, scale, crop_x, crop_y, eff_w, eff_h);
+    };
+    if buf_w == 0 || buf_h == 0 {
+        return raw_damage_to_rect(raw, scale, crop_x, crop_y, eff_w, eff_h);
+    }
+    let sx = f64::from(buf_w) / f64::from(dst_w);
+    let sy = f64::from(buf_h) / f64::from(dst_h);
+    let bx0 = (raw.0 as f64 * sx).floor() as i64;
+    let by0 = (raw.1 as f64 * sy).floor() as i64;
+    let bx1 = (raw.2 as f64 * sx).ceil() as i64;
+    let by1 = (raw.3 as f64 * sy).ceil() as i64;
+    let cx = i64::from(crop_x);
+    let cy = i64::from(crop_y);
+    let ew = i64::from(eff_w);
+    let eh = i64::from(eff_h);
+    let rx0 = bx0.saturating_sub(cx).clamp(0, ew) as u32;
+    let ry0 = by0.saturating_sub(cy).clamp(0, eh) as u32;
+    let rx1 = bx1.saturating_sub(cx).clamp(0, ew) as u32;
+    let ry1 = by1.saturating_sub(cy).clamp(0, eh) as u32;
+    if rx0 >= rx1 || ry0 >= ry1 {
+        DamageRect::default()
+    } else {
+        DamageRect {
+            x0: rx0,
+            y0: ry0,
+            x1: rx1,
+            y1: ry1,
+        }
+    }
+}
+
 fn plan_slot_update(
     slot_initialized: bool,
     slot_last_fmt: u16,
@@ -1093,7 +1140,15 @@ impl WindowState {
         });
     }
 
-    fn compute_commit_damage(&mut self, cx: u32, cy: u32, eff_w: u32, eff_h: u32) -> DamageRect {
+    fn compute_commit_damage(
+        &mut self,
+        buf_w: u32,
+        buf_h: u32,
+        cx: u32,
+        cy: u32,
+        eff_w: u32,
+        eff_h: u32,
+    ) -> DamageRect {
         let surf_raw = self.pending_surface_damage.take();
         let buf_raw = self.pending_buffer_damage.take();
         let seen = std::mem::replace(&mut self.pending_damage_seen, false);
@@ -1104,9 +1159,12 @@ impl WindowState {
         }
         let mut rect = DamageRect::default();
         if let Some(sr) = surf_raw {
-            rect = rect.union(raw_damage_to_rect(
+            rect = rect.union(raw_surface_damage_to_rect(
                 sr,
                 self.buffer_scale,
+                buf_w,
+                buf_h,
+                self.viewport_dst,
                 cx,
                 cy,
                 eff_w,
@@ -1467,6 +1525,7 @@ fn compute_crop_rect(
     buf_h: u32,
     geom: Option<(i32, i32, i32, i32)>,
     scale: i32,
+    viewport_dst: Option<(u32, u32)>,
 ) -> (u32, u32, u32, u32) {
     let Some((gx, gy, gw, gh)) = geom else {
         return (0, 0, buf_w, buf_h);
@@ -1474,13 +1533,27 @@ fn compute_crop_rect(
     if gw <= 0 || gh <= 0 || buf_w == 0 || buf_h == 0 {
         return (0, 0, buf_w, buf_h);
     }
-    let s = scale.max(1) as i64;
-    let cx = ((gx as i64) * s).clamp(0, buf_w as i64) as u32;
-    let cy = ((gy as i64) * s).clamp(0, buf_h as i64) as u32;
-    let max_w = buf_w.saturating_sub(cx);
-    let max_h = buf_h.saturating_sub(cy);
-    let cw = ((gw as i64) * s).clamp(0, max_w as i64) as u32;
-    let ch = ((gh as i64) * s).clamp(0, max_h as i64) as u32;
+    let (cx, cy, cw, ch) =
+        if let Some((dst_w, dst_h)) = viewport_dst.filter(|&(dw, dh)| dw > 0 && dh > 0) {
+            let sx = f64::from(buf_w) / f64::from(dst_w);
+            let sy = f64::from(buf_h) / f64::from(dst_h);
+            let cx = (f64::from(gx) * sx).round().clamp(0.0, f64::from(buf_w)) as u32;
+            let cy = (f64::from(gy) * sy).round().clamp(0.0, f64::from(buf_h)) as u32;
+            let max_w = buf_w.saturating_sub(cx);
+            let max_h = buf_h.saturating_sub(cy);
+            let cw = (f64::from(gw) * sx).round().clamp(0.0, f64::from(max_w)) as u32;
+            let ch = (f64::from(gh) * sy).round().clamp(0.0, f64::from(max_h)) as u32;
+            (cx, cy, cw, ch)
+        } else {
+            let s = scale.max(1) as i64;
+            let cx = ((gx as i64) * s).clamp(0, buf_w as i64) as u32;
+            let cy = ((gy as i64) * s).clamp(0, buf_h as i64) as u32;
+            let max_w = buf_w.saturating_sub(cx);
+            let max_h = buf_h.saturating_sub(cy);
+            let cw = ((gw as i64) * s).clamp(0, max_w as i64) as u32;
+            let ch = ((gh as i64) * s).clamp(0, max_h as i64) as u32;
+            (cx, cy, cw, ch)
+        };
     if cw == 0 || ch == 0 {
         (0, 0, buf_w, buf_h)
     } else {
@@ -1845,16 +1918,23 @@ impl CompState {
     }
 
     fn composite_and_present_window(&mut self, root_id: u64) {
-        let Some((bw, bh, scale, has_base)) = self.windows.get(&root_id).map(|w| {
+        let Some((bw, bh, scale, viewport_dst, has_base)) = self.windows.get(&root_id).map(|w| {
             let w_px = if w.base_w > 0 { w.base_w } else { w.width };
             let h_px = if w.base_h > 0 { w.base_h } else { w.height };
             let ok = w.base_w == w_px
                 && w.base_h == h_px
                 && !w.base_rgba.is_empty()
                 && w.base_rgba.len() >= (w_px as usize) * (h_px as usize) * 4;
-            (w_px, h_px, w.buffer_scale.max(1), ok)
+            (w_px, h_px, w.buffer_scale.max(1), w.viewport_dst, ok)
         }) else {
             return;
+        };
+        let scale_offset = |off: i32, buf_dim: u32, dst_dim: Option<u32>| -> i32 {
+            if let Some(d) = dst_dim.filter(|&d| d > 0) {
+                ((f64::from(off) * f64::from(buf_dim)) / f64::from(d)).round() as i32
+            } else {
+                off.saturating_mul(scale)
+            }
         };
         if bw == 0 || bh == 0 {
             return;
@@ -1925,8 +2005,8 @@ impl CompState {
                     &child.base_rgba,
                     child.base_w,
                     child.base_h,
-                    ox.saturating_mul(scale),
-                    oy.saturating_mul(scale),
+                    scale_offset(ox, bw, viewport_dst.map(|(dw, _)| dw)),
+                    scale_offset(oy, bh, viewport_dst.map(|(_, dh)| dh)),
                 );
             }
             if let Some(root) = self.windows.get_mut(&root_id) {
@@ -1967,8 +2047,8 @@ impl CompState {
                 &child.base_rgba,
                 child.base_w,
                 child.base_h,
-                ox.saturating_mul(scale),
-                oy.saturating_mul(scale),
+                scale_offset(ox, bw, viewport_dst.map(|(dw, _)| dw)),
+                scale_offset(oy, bh, viewport_dst.map(|(_, dh)| dh)),
             );
         }
 
@@ -3867,7 +3947,7 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                     if let Some(g) = win.pending_geom.take() {
                         win.geom = Some(g);
                     }
-                    compute_crop_rect(w, h, win.geom, win.buffer_scale)
+                    compute_crop_rect(w, h, win.geom, win.buffer_scale, win.viewport_dst)
                 };
                 let (need_create, is_rootless_xw_create) = match state.windows.get(&win_id) {
                     Some(win) if !win.created && win.is_presentable(eff_w, eff_h) => {
@@ -3918,7 +3998,7 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                 let mut need_composite = false;
                 if let Some(dmabuf) = dmabuf_opt {
                     if let Some(win) = state.windows.get_mut(&win_id) {
-                        let commit_damage = win.compute_commit_damage(cx, cy, eff_w, eff_h);
+                        let commit_damage = win.compute_commit_damage(w, h, cx, cy, eff_w, eff_h);
                         let need_resize = win.created
                             && (win.present_ready || win.present_fd >= 0)
                             && (eff_w != win.width
@@ -4098,7 +4178,7 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                 } else if let (Some(shm_data), Some(win)) =
                     (shm_opt, state.windows.get_mut(&win_id))
                 {
-                    let commit_damage = win.compute_commit_damage(cx, cy, eff_w, eff_h);
+                    let commit_damage = win.compute_commit_damage(w, h, cx, cy, eff_w, eff_h);
                     let has_subsurfaces = !win.subsurfaces.is_empty();
                     let pool_guard = shm_data.pool.lock().unwrap();
                     let src_off = shm_data
@@ -5787,26 +5867,59 @@ mod tests {
 
     #[test]
     fn crop_rect_handles_none_scale_and_clamping() {
-        assert_eq!(compute_crop_rect(800, 600, None, 1), (0, 0, 800, 600));
+        assert_eq!(compute_crop_rect(800, 600, None, 1, None), (0, 0, 800, 600));
         assert_eq!(
-            compute_crop_rect(1000, 800, Some((26, 23, 948, 750)), 1),
+            compute_crop_rect(1000, 800, Some((26, 23, 948, 750)), 1, None),
             (26, 23, 948, 750)
         );
         assert_eq!(
-            compute_crop_rect(1600, 1200, Some((10, 20, 780, 560)), 2),
+            compute_crop_rect(1600, 1200, Some((10, 20, 780, 560)), 2, None),
             (20, 40, 1560, 1120)
         );
         assert_eq!(
-            compute_crop_rect(500, 400, Some((400, 300, 300, 250)), 1),
+            compute_crop_rect(500, 400, Some((400, 300, 300, 250)), 1, None),
             (400, 300, 100, 100)
         );
         assert_eq!(
-            compute_crop_rect(500, 400, Some((600, 500, 100, 100)), 1),
+            compute_crop_rect(500, 400, Some((600, 500, 100, 100)), 1, None),
             (0, 0, 500, 400)
         );
         assert_eq!(
-            compute_crop_rect(500, 400, Some((0, 0, 0, 100)), 1),
+            compute_crop_rect(500, 400, Some((0, 0, 0, 100)), 1, None),
             (0, 0, 500, 400)
+        );
+        // wp_viewport destination scaling (fractional scale 1.5x with buffer_scale=1).
+        assert_eq!(
+            compute_crop_rect(480, 690, Some((0, 0, 320, 460)), 1, Some((320, 460))),
+            (0, 0, 480, 690)
+        );
+        assert_eq!(
+            compute_crop_rect(1440, 888, Some((0, 0, 960, 592)), 1, Some((960, 592))),
+            (0, 0, 1440, 888)
+        );
+        assert_eq!(
+            compute_crop_rect(510, 720, Some((10, 10, 320, 460)), 1, Some((340, 480))),
+            (15, 15, 480, 690)
+        );
+        // Surface damage mapped through wp_viewport destination.
+        assert_eq!(
+            raw_surface_damage_to_rect(
+                (10, 20, 110, 120),
+                1,
+                480,
+                690,
+                Some((320, 460)),
+                0,
+                0,
+                480,
+                690,
+            ),
+            DamageRect {
+                x0: 15,
+                y0: 30,
+                x1: 165,
+                y1: 180,
+            }
         );
     }
 
