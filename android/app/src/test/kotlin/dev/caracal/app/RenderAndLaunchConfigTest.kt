@@ -123,17 +123,9 @@ class RenderAndLaunchConfigTest {
             "bytedance-lark-stable $flags",
             resolveEffectiveLaunchExec("bytedance-lark-stable", quirkProfile = "electron-ozone"),
         )
-        val expectedQq =
-            "qq --ozone-platform=wayland --no-sandbox --disable-gpu-sandbox " +
-                "--password-store=basic --in-process-gpu"
         assertEquals(
-            expectedQq,
+            "qq --ozone-platform=wayland --no-sandbox --disable-gpu-sandbox --password-store=basic",
             resolveEffectiveLaunchExec("qq", quirkProfile = "electron-ozone"),
-        )
-        assertEquals(
-            "qq --in-process-gpu --ozone-platform=wayland --no-sandbox " +
-                "--disable-gpu-sandbox --password-store=basic",
-            resolveEffectiveLaunchExec("qq --in-process-gpu", quirkProfile = "electron-ozone"),
         )
         assertEquals(
             "my-browser $flags",
