@@ -1,10 +1,13 @@
 package dev.caracal.app
 
+import android.content.Context
+import dev.caracal.backend.tracebox.ChunkedDownloadSpec
 import dev.caracal.backend.tracebox.DebianMirrorPreset
 import dev.caracal.backend.tracebox.DebianMirrorSelection
-import java.io.BufferedInputStream
+import dev.caracal.backend.tracebox.ResumableChunkedDownloader
+import dev.caracal.backend.tracebox.RootfsManifest
+import dev.caracal.protocol.Ed25519SignatureVerifier
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -25,7 +28,6 @@ internal object MesaPackDownloader {
     private const val READ_TIMEOUT_MS = 120_000
     private const val HTTP_OK_START = 200
     private const val HTTP_OK_END = 299
-    private const val COPY_BUF_BYTES = 16 * 1024
     private const val SHA256_LEN = 64
     private val SHA256_REGEX = Regex("^[0-9a-fA-F]{$SHA256_LEN}$")
 
@@ -74,16 +76,40 @@ internal object MesaPackDownloader {
     }
 
     fun downloadAndInstall(
+        context: Context,
         manifestUrl: String,
         rootfsDir: File,
         mirrorSelection: DebianMirrorSelection,
         onProgress: (Long, Long) -> Unit = { _, _ -> },
     ): Result<MesaPackStatus> = runCatching {
-        val manifest = parseMesaManifest(fetchManifestText(manifestUrl, mirrorSelection))
+        val pubkeyBase64 = RootfsManifest.readBundledPubkey(context)
+        downloadAndInstall(manifestUrl, pubkeyBase64, rootfsDir, mirrorSelection, onProgress).getOrThrow()
+    }
+
+    fun downloadAndInstall(
+        manifestUrl: String,
+        pubkeyBase64: String,
+        rootfsDir: File,
+        mirrorSelection: DebianMirrorSelection,
+        onProgress: (Long, Long) -> Unit = { _, _ -> },
+    ): Result<MesaPackStatus> = runCatching {
+        val manifestBytes = fetchBoundedBytes(manifestUrl, mirrorSelection)
+        val sigBase64 = fetchBoundedBytes("$manifestUrl.sig", mirrorSelection).toString(Charsets.UTF_8)
+        if (!Ed25519SignatureVerifier.verifyBase64(manifestBytes, sigBase64, pubkeyBase64)) {
+            throw SecurityException("Mesa manifest Ed25519 signature verification failed")
+        }
+        val manifest = parseMesaManifest(manifestBytes.toString(Charsets.UTF_8))
         val archiveUrl = "${manifestUrl.substringBeforeLast('/')}/${manifest.archive}"
-        val tempFile = File(rootfsDir.parentFile ?: rootfsDir, "mesa-download-${manifest.arch}.tar.gz.part")
+        val tempFile = File(rootfsDir.parentFile ?: rootfsDir, "mesa-download-${manifest.arch}.tar.gz")
         try {
-            downloadArchiveWithFallback(archiveUrl, mirrorSelection, tempFile, manifest.sizeBytes, onProgress)
+            val spec =
+                ChunkedDownloadSpec(
+                    urls = resolveCandidateUrls(archiveUrl, mirrorSelection),
+                    expectedSha256 = manifest.sha256,
+                    expectedSizeBytes = manifest.sizeBytes,
+                    maxBytes = MAX_MESA_ARCHIVE_BYTES,
+                )
+            ResumableChunkedDownloader.downloadVerified(spec, tempFile, onProgress)
             tempFile.inputStream().use { stream ->
                 MesaPackManager.installFromTarGz(
                         inputStream = stream,
@@ -98,102 +124,37 @@ internal object MesaPackDownloader {
         }
     }
 
-    private fun fetchManifestText(manifestUrl: String, mirrorSelection: DebianMirrorSelection): String {
+    private fun fetchBoundedBytes(url: String, mirrorSelection: DebianMirrorSelection): ByteArray {
         val errors = mutableListOf<String>()
-        for (url in resolveCandidateUrls(manifestUrl, mirrorSelection)) {
+        for (candidate in resolveCandidateUrls(url, mirrorSelection)) {
             try {
-                return readBoundedText(url, MAX_MANIFEST_BYTES)
+                return readBoundedBytes(candidate, MAX_MANIFEST_BYTES)
             } catch (e: IOException) {
-                errors.add("$url: ${e.message}")
+                errors.add("$candidate: ${e.message}")
             }
         }
-        throw IOException("Failed to fetch Mesa manifest: ${errors.joinToString("; ")}")
+        throw IOException("Failed to fetch $url: ${errors.joinToString("; ")}")
     }
 
-    private fun downloadArchiveWithFallback(
-        archiveUrl: String,
-        mirrorSelection: DebianMirrorSelection,
-        dest: File,
-        expectedBytes: Long,
-        onProgress: (Long, Long) -> Unit,
-    ) {
-        val errors = mutableListOf<String>()
-        var downloaded = false
-        for (url in resolveCandidateUrls(archiveUrl, mirrorSelection)) {
-            try {
-                streamUrlToFile(url, dest, expectedBytes, onProgress)
-                downloaded = true
-                break
-            } catch (e: IOException) {
-                dest.delete()
-                errors.add("$url: ${e.message}")
+    private fun readBoundedBytes(urlStr: String, maxBytes: Int): ByteArray {
+        val conn =
+            (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
             }
-        }
-        if (!downloaded) {
-            throw IOException("Failed to download Mesa archive: ${errors.joinToString("; ")}")
-        }
-    }
-
-    private fun readBoundedText(urlStr: String, maxBytes: Int): String {
-        val conn = openConnection(urlStr)
         return try {
             val code = conn.responseCode
             if (code !in HTTP_OK_START..HTTP_OK_END) throw IOException("HTTP $code")
             conn.inputStream.use { input ->
                 val raw = input.readNBytes(maxBytes + 1)
-                if (raw.size > maxBytes) throw IOException("Manifest exceeds $maxBytes bytes")
-                raw.toString(Charsets.UTF_8)
+                if (raw.size > maxBytes) throw IOException("Response exceeds $maxBytes bytes")
+                raw
             }
         } finally {
             conn.disconnect()
         }
     }
-
-    private fun streamUrlToFile(
-        urlStr: String,
-        dest: File,
-        expectedBytes: Long,
-        onProgress: (Long, Long) -> Unit,
-    ) {
-        val conn = openConnection(urlStr)
-        try {
-            val code = conn.responseCode
-            if (code !in HTTP_OK_START..HTTP_OK_END) throw IOException("HTTP $code")
-            dest.parentFile?.mkdirs()
-            BufferedInputStream(conn.inputStream).use { input ->
-                FileOutputStream(dest).use { out -> copyBounded(input, out, expectedBytes, onProgress) }
-            }
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    private fun copyBounded(
-        input: BufferedInputStream,
-        out: FileOutputStream,
-        expectedBytes: Long,
-        onProgress: (Long, Long) -> Unit,
-    ) {
-        val buf = ByteArray(COPY_BUF_BYTES)
-        var total = 0L
-        var n = input.read(buf)
-        while (n > 0) {
-            total += n
-            if (total > MAX_MESA_ARCHIVE_BYTES) {
-                throw IOException("Mesa archive exceeds $MAX_MESA_ARCHIVE_BYTES bytes")
-            }
-            out.write(buf, 0, n)
-            onProgress(total, expectedBytes)
-            n = input.read(buf)
-        }
-    }
-
-    private fun openConnection(urlStr: String): HttpURLConnection =
-        (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            instanceFollowRedirects = true
-            connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
-        }
 
     private fun extractString(json: String, key: String): String =
         Regex(""""$key"\s*:\s*"([^"]*)"""").find(json)?.groupValues?.get(1).orEmpty()

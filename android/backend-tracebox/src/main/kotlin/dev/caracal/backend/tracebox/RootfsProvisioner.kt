@@ -7,10 +7,7 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.io.IOException
 import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 
@@ -92,38 +89,54 @@ object RootfsProvisioner {
         return artifact
     }
 
+    fun downloadFromSignedManifest(
+        context: Context,
+        destFile: File,
+        arch: String = hostDebianArch(),
+        mirrorSelection: DebianMirrorSelection = DebianMirrorSelection.DEFAULT,
+        imageId: String = RootfsManifest.DEFAULT_BASE_IMAGE_ID,
+        onProgress: (Long, Long) -> Unit = { _, _ -> },
+    ): RootfsArtifact {
+        val manifest = RootfsManifest.loadBundled(context)
+        val (_, entry) = RootfsManifest.resolveBaseImageArtifact(manifest, arch, imageId)
+        val expandedUrls = LinkedHashSet<String>()
+        for (rawUrl in entry.urls) {
+            val baseArtifact = RootfsArtifact(arch, rawUrl, entry.sha256, entry.sizeBytes)
+            expandedUrls.addAll(DebianMirrorConfig.resolveRootfsUrls(baseArtifact, mirrorSelection))
+        }
+        downloadVerifiedFromUrls(
+            urls = expandedUrls.toList(),
+            expectedSha256 = entry.sha256,
+            expectedSizeBytes = entry.sizeBytes,
+            destFile = destFile,
+            chunkSizeBytes = entry.chunkSizeBytes,
+            chunkSha256 = entry.chunkSha256,
+            onProgress = onProgress,
+        )
+        return RootfsArtifact(arch, entry.urls.first(), entry.sha256, entry.sizeBytes)
+    }
+
     internal fun downloadVerifiedFromUrls(
         urls: List<String>,
         expectedSha256: String,
         expectedSizeBytes: Long,
         destFile: File,
+        chunkSizeBytes: Long = ResumableChunkedDownloader.DEFAULT_CHUNK_SIZE_BYTES,
+        chunkSha256: List<String> = emptyList(),
         onProgress: (Long, Long) -> Unit = { _, _ -> },
-    ): String {
-        require(urls.isNotEmpty()) { "At least one download URL is required" }
-        destFile.parentFile?.mkdirs()
-        val tmp = File(destFile.parentFile, "${destFile.name}.part")
-        val failures = ArrayList<String>()
-        for (url in urls) {
-            try {
-                RootfsDownloader.streamUrlToFile(url, expectedSizeBytes, tmp, onProgress)
-                val actual = sha256Hex(tmp)
-                if (actual != expectedSha256) {
-                    tmp.delete()
-                    failures.add("$url (SHA-256 mismatch: expected $expectedSha256, got $actual)")
-                    continue
-                }
-                if (destFile.exists()) destFile.delete()
-                check(tmp.renameTo(destFile)) {
-                    "Failed to move ${tmp.absolutePath} to ${destFile.absolutePath}"
-                }
-                return url
-            } catch (e: IOException) {
-                tmp.delete()
-                failures.add("$url (${e.message ?: "I/O error"})")
-            }
-        }
-        error("Failed to download verified Debian 13 rootfs from all mirrors: ${failures.joinToString("; ")}")
-    }
+    ): String =
+        ResumableChunkedDownloader.downloadVerified(
+            spec =
+                ChunkedDownloadSpec(
+                    urls = urls,
+                    expectedSha256 = expectedSha256,
+                    expectedSizeBytes = expectedSizeBytes,
+                    chunkSizeBytes = chunkSizeBytes,
+                    chunkSha256 = chunkSha256,
+                ),
+            destFile = destFile,
+            onProgress = onProgress,
+        )
 
     data class ExtractStats(
         val files: Int,
@@ -293,57 +306,6 @@ object RootfsProvisioner {
             }
             else -> false
         }
-}
-
-private object RootfsDownloader {
-    private const val IO_BUF_BYTES = 64 * 1024
-    private const val CONNECT_TIMEOUT_MS = 20_000
-    private const val READ_TIMEOUT_MS = 60_000
-    private const val HTTP_OK_START = 200
-    private const val HTTP_OK_END = 299
-
-    fun streamUrlToFile(
-        url: String,
-        totalBytes: Long,
-        dest: File,
-        onProgress: (Long, Long) -> Unit,
-    ) {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        conn.connectTimeout = CONNECT_TIMEOUT_MS
-        conn.readTimeout = READ_TIMEOUT_MS
-        conn.instanceFollowRedirects = true
-        try {
-            val code = conn.responseCode
-            if (code !in HTTP_OK_START..HTTP_OK_END) {
-                throw IOException("HTTP $code")
-            }
-            val expectedLen = conn.contentLengthLong.takeIf { it > 0L } ?: totalBytes
-            copyStreamWithProgress(conn.inputStream, dest, expectedLen, onProgress)
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    private fun copyStreamWithProgress(
-        source: InputStream,
-        dest: File,
-        totalBytes: Long,
-        onProgress: (Long, Long) -> Unit,
-    ) {
-        source.use { input ->
-            FileOutputStream(dest).use { output ->
-                val buf = ByteArray(IO_BUF_BYTES)
-                var total = 0L
-                while (true) {
-                    val n = input.read(buf)
-                    if (n <= 0) break
-                    output.write(buf, 0, n)
-                    total += n
-                    onProgress(total, totalBytes)
-                }
-            }
-        }
-    }
 }
 
 private object GuestOverlayInstaller {

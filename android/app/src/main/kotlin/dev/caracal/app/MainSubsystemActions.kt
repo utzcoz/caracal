@@ -375,7 +375,12 @@ internal object MainStoreOps {
         val url = MesaPackDownloader.defaultManifestUrl(hostArch)
         executor.execute {
             val result =
-                MesaPackDownloader.downloadAndInstall(url, rootfs, mirrorSelection) { done, total ->
+                MesaPackDownloader.downloadAndInstall(
+                    activity.applicationContext,
+                    url,
+                    rootfs,
+                    mirrorSelection,
+                ) { done, total ->
                     activity.runOnUiThread { onProgress(done, total) }
                 }
             activity.runOnUiThread { onDone(result) }

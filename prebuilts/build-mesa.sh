@@ -10,6 +10,7 @@ set -euo pipefail
 #   MESA_SRC_DIR   Use an existing unpacked Mesa source tree instead of downloading.
 #   CROSS_FILE     Path to a Meson cross file when cross-compiling.
 #   OUT_DIR        Output artifact directory (default: prebuilts/out/mesa-<arch>).
+#   MESA_SIGN_KEY  Optional path to an Ed25519 private key PEM to emit mesa-manifest.json.sig.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ARCH="${1:-arm64}"
@@ -151,4 +152,14 @@ cat > "${OUT_DIR}/mesa-manifest.json" <<EOF
   ]
 }
 EOF
+if [[ -n "${MESA_SIGN_KEY:-}" ]]; then
+    if [[ ! -f "${MESA_SIGN_KEY}" ]]; then
+        echo "error: MESA_SIGN_KEY file not found: ${MESA_SIGN_KEY}" >&2
+        exit 1
+    fi
+    openssl pkeyutl -sign -inkey "${MESA_SIGN_KEY}" -rawin \
+        -in "${OUT_DIR}/mesa-manifest.json" | openssl base64 -A > "${OUT_DIR}/mesa-manifest.json.sig"
+    printf '\n' >> "${OUT_DIR}/mesa-manifest.json.sig"
+    echo "Signed: ${OUT_DIR}/mesa-manifest.json.sig"
+fi
 echo "Done: ${ARCHIVE_XZ} and ${ARCHIVE_GZ}"

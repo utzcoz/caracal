@@ -1,22 +1,14 @@
 package dev.caracal.app
 
 import android.content.Context
-import android.util.Log
+import dev.caracal.protocol.Ed25519SignatureVerifier
 import java.io.IOException
-import java.security.GeneralSecurityException
-import java.security.KeyFactory
-import java.security.NoSuchAlgorithmException
-import java.security.Signature
-import java.security.spec.X509EncodedKeySpec
-import java.util.Base64
 import org.json.JSONException
 
 object CatalogManager {
-    private const val TAG = "CaracalCatalog"
     const val ASSET_CATALOG_JSON = "catalog/catalog.json"
     const val ASSET_CATALOG_SIG = "catalog/catalog.sig"
     const val ASSET_PUBKEY = "catalog/pubkey.ed25519"
-    private const val SIGNATURE_ALGO = "Ed25519"
     private const val HASH_PRIME = 31
 
     data class ArchPackageSpec(
@@ -107,29 +99,8 @@ object CatalogManager {
         arch: HostArchitecture = HostArchitecture.detect(),
     ): List<CatalogApp> = apps.filter { it.supports(arch) }
 
-    fun verifyRaw(data: ByteArray, sigBase64: String, pubkeyBase64: String): Boolean {
-        val (sigBytes, keyBytes) =
-            try {
-                Base64.getMimeDecoder().decode(sigBase64.trim()) to
-                    Base64.getMimeDecoder().decode(pubkeyBase64.trim())
-            } catch (e: IllegalArgumentException) {
-                Log.d(TAG, "Ed25519 base64 decode failed: ${e.message}")
-                return false
-            }
-        return try {
-            val pubKey = KeyFactory.getInstance(SIGNATURE_ALGO).generatePublic(X509EncodedKeySpec(keyBytes))
-            val verifier = Signature.getInstance(SIGNATURE_ALGO)
-            verifier.initVerify(pubKey)
-            verifier.update(data)
-            verifier.verify(sigBytes)
-        } catch (e: NoSuchAlgorithmException) {
-            Log.d(TAG, "JCA Ed25519 unavailable (${e.message}), using pure-Kotlin verifier")
-            Ed25519Verifier.verifySpki(data, sigBytes, keyBytes)
-        } catch (e: GeneralSecurityException) {
-            Log.d(TAG, "Ed25519 verify failed: ${e.message}")
-            false
-        }
-    }
+    fun verifyRaw(data: ByteArray, sigBase64: String, pubkeyBase64: String): Boolean =
+        Ed25519SignatureVerifier.verifyBase64(data, sigBase64, pubkeyBase64)
 
     internal fun readAssetBytes(context: Context, assetPath: String): ByteArray =
         context.assets.open(assetPath).use { it.readBytes() }

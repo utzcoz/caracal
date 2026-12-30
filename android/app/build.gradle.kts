@@ -164,6 +164,15 @@ val copyCatalogAssets =
         into(catalogAssetsOut.map { it.dir("catalog") })
     }
 
+val rootfsManifestAssetsOut = layout.buildDirectory.dir("generated/rootfsManifestAssets")
+val copyRootfsManifestAssets =
+    tasks.register<Copy>("copyRootfsManifestAssets") {
+        from(rootProject.file("../prebuilts")) {
+            include("rootfs-manifest.json", "rootfs-manifest.sig", "rootfs-pubkey.ed25519")
+        }
+        into(rootfsManifestAssetsOut.map { it.dir("rootfs") })
+    }
+
 val guestBinsSrc = rootProject.file("../build/guest")
 val guestBinsDebugOut = layout.buildDirectory.dir("generated/guestBinAssetsDebug")
 val copyGuestBinsDebug =
@@ -198,6 +207,7 @@ val copyLicenseAsset =
 android.sourceSets.named("main") {
     assets.directories.add(guestOverlayOut.get().asFile.absolutePath)
     assets.directories.add(catalogAssetsOut.get().asFile.absolutePath)
+    assets.directories.add(rootfsManifestAssetsOut.get().asFile.absolutePath)
     assets.directories.add(licenseAssetsOut.get().asFile.absolutePath)
 }
 
@@ -215,6 +225,7 @@ tasks
     .configureEach {
         dependsOn(copyGuestOverlay)
         dependsOn(copyCatalogAssets)
+        dependsOn(copyRootfsManifestAssets)
         dependsOn(copyGuestBinsDebug)
         dependsOn(copyGuestBinsRelease)
         dependsOn(copyLicenseAsset)

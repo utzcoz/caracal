@@ -6,7 +6,11 @@ import java.io.ByteArrayOutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.nio.file.Files
+import java.security.KeyPairGenerator
 import java.security.MessageDigest
+import java.security.PrivateKey
+import java.security.Signature
+import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.GZIPOutputStream
 import kotlin.concurrent.thread
@@ -78,55 +82,101 @@ class MesaPackDownloaderTest {
     }
 
     @Test
-    fun downloadAndInstallVerifiesSha256OverLoopbackHttp() {
-        val rootfs = Files.createTempDirectory("caracal-mesa-dl-").toFile()
+    fun downloadAndInstallVerifiesEd25519SignatureAndSha256() {
+        val kp = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
+        val pubB64 = Base64.getEncoder().encodeToString(kp.public.encoded)
         val archive = buildTinyMesaArchive()
         val goodSha = sha256Hex(archive)
-        try {
-            val goodManifest =
-                """{"version":"25.0.1","arch":"arm64","archive":"mesa.tar.gz",""" +
-                    """"sha256":"$goodSha","sizeBytes":${archive.size}}"""
-            serveHttp(
-                mapOf("/mesa-manifest-arm64.json" to goodManifest.toByteArray(), "/mesa.tar.gz" to archive),
-            ) { baseUrl ->
-                val status =
-                    MesaPackDownloader.downloadAndInstall(
-                            "$baseUrl/mesa-manifest-arm64.json",
-                            rootfs,
-                            DebianMirrorSelection.DEFAULT,
-                        )
-                        .getOrThrow()
-                assertTrue(status.installed)
-                assertEquals("25.0.1", status.version)
-                assertTrue(status.hasVirtioIcd)
-            }
+        val goodManifest =
+            ("""{"version":"25.0.1","arch":"arm64","archive":"mesa.tar.gz",""" +
+                    """"sha256":"$goodSha","sizeBytes":${archive.size}}""")
+                .toByteArray(Charsets.UTF_8)
+        val goodSig = signBase64(kp.private, goodManifest)
+        val badManifest =
+            ("""{"version":"25.0.1","arch":"arm64","archive":"mesa.tar.gz",""" +
+                    """"sha256":"${"0".repeat(64)}","sizeBytes":${archive.size}}""")
+                .toByteArray(Charsets.UTF_8)
+        val badSig = signBase64(kp.private, badManifest)
 
-            val badRootfs = Files.createTempDirectory("caracal-mesa-dl-bad-").toFile()
-            try {
-                val badManifest =
-                    """{"version":"25.0.1","arch":"arm64","archive":"mesa.tar.gz",""" +
-                        """"sha256":"${"0".repeat(64)}","sizeBytes":${archive.size}}"""
-                serveHttp(
+        val okStatus =
+            runDownloadCase(
+                    pubB64,
                     mapOf(
-                        "/mesa-manifest-arm64.json" to badManifest.toByteArray(),
+                        "/mesa-manifest-arm64.json" to goodManifest,
+                        "/mesa-manifest-arm64.json.sig" to goodSig,
                         "/mesa.tar.gz" to archive,
                     ),
-                ) { baseUrl ->
-                    val res =
-                        MesaPackDownloader.downloadAndInstall(
-                            "$baseUrl/mesa-manifest-arm64.json",
-                            badRootfs,
-                            DebianMirrorSelection.DEFAULT,
-                        )
-                    assertTrue(res.isFailure)
-                    assertFalse(MesaPackManager.inspect(badRootfs).installed)
+                )
+                .getOrThrow()
+        assertTrue(okStatus.installed)
+        assertEquals("25.0.1", okStatus.version)
+        assertTrue(okStatus.hasVirtioIcd)
+
+        val tamperedRes =
+            runDownloadCase(
+                pubB64,
+                mapOf(
+                    "/mesa-manifest-arm64.json" to goodManifest.copyOf().also { it[0] = ' '.code.toByte() },
+                    "/mesa-manifest-arm64.json.sig" to goodSig,
+                    "/mesa.tar.gz" to archive,
+                ),
+            )
+        assertTrue(tamperedRes.isFailure)
+        assertTrue(tamperedRes.exceptionOrNull() is SecurityException)
+
+        val noSigRes =
+            runDownloadCase(
+                pubB64,
+                mapOf("/mesa-manifest-arm64.json" to goodManifest, "/mesa.tar.gz" to archive),
+            )
+        assertTrue(noSigRes.isFailure)
+
+        val badShaRes =
+            runDownloadCase(
+                pubB64,
+                mapOf(
+                    "/mesa-manifest-arm64.json" to badManifest,
+                    "/mesa-manifest-arm64.json.sig" to badSig,
+                    "/mesa.tar.gz" to archive,
+                ),
+            )
+        assertTrue(badShaRes.isFailure)
+    }
+
+    private fun runDownloadCase(
+        pubB64: String,
+        routes: Map<String, ByteArray>,
+    ): Result<MesaPackStatus> {
+        val rootfs = Files.createTempDirectory("caracal-mesa-dl-").toFile()
+        return try {
+            var res: Result<MesaPackStatus> = Result.failure(IllegalStateException("not run"))
+            serveHttp(routes) { baseUrl ->
+                res =
+                    MesaPackDownloader.downloadAndInstall(
+                        "$baseUrl/mesa-manifest-arm64.json",
+                        pubB64,
+                        rootfs,
+                        DebianMirrorSelection.DEFAULT,
+                    )
+                if (res.isFailure) {
+                    assertFalse(MesaPackManager.inspect(rootfs).installed)
                 }
-            } finally {
-                badRootfs.deleteRecursively()
             }
+            res
         } finally {
             rootfs.deleteRecursively()
         }
+    }
+
+    private fun signBase64(privateKey: PrivateKey, payload: ByteArray): ByteArray {
+        val sig =
+            Signature.getInstance("Ed25519")
+                .apply {
+                    initSign(privateKey)
+                    update(payload)
+                }
+                .sign()
+        return Base64.getEncoder().encodeToString(sig).toByteArray(Charsets.UTF_8)
     }
 
     private fun serveHttp(routes: Map<String, ByteArray>, block: (String) -> Unit) {

@@ -28,6 +28,7 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   bash -n "${ROOT}"/scripts/*.sh "${ROOT}"/prebuilts/*.sh
   sh -n "${ROOT}"/guest-overlay/usr/local/bin/caracal-*
   "${ROOT}/catalog/verify-catalog.sh"
+"${ROOT}/prebuilts/verify-rootfs-manifest.sh"
   if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     echo "=== Running Linux host runtime suite in Docker ==="
     docker run --rm --cap-add=SYS_PTRACE --security-opt seccomp=unconfined \
@@ -192,6 +193,7 @@ rm -rf "${v4l2_dir}"
 "${TRACEBOX[@]}" -- /usr/bin/env CARACAL_CAPS_DIR=/tmp /usr/local/bin/test_v4l2_bridge
 sh -n "${ROOT}"/guest-overlay/usr/local/bin/caracal-*
 "${ROOT}/catalog/verify-catalog.sh"
+"${ROOT}/prebuilts/verify-rootfs-manifest.sh"
 
 echo "=== 16. Pack emulator bundle tarball ==="
 tar -czf "${BUNDLE_TAR}" -C "${ROOTFS}" .

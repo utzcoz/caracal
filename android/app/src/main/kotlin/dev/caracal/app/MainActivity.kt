@@ -765,7 +765,12 @@ private fun executeSetupPipeline(
     val tar = File(activity.filesDir, "rootfs.tar.gz")
     val rootfs = File(activity.filesDir, "rootfs")
     if (!tar.isFile) {
-        RootfsProvisioner.downloadPinnedRootfs(tar, hostArch.debianArch, mirrorSelection) { done, total ->
+        RootfsProvisioner.downloadFromSignedManifest(
+            activity.applicationContext,
+            tar,
+            hostArch.debianArch,
+            mirrorSelection,
+        ) { done, total ->
             val frac =
                 if (total > 0L) {
                     PROGRESS_START + (done.toFloat() / total.toFloat()) * PROGRESS_DOWNLOAD_SPAN

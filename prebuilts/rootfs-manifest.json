@@ -1,0 +1,44 @@
+{
+  "manifestVersion": 1,
+  "generatedAt": "2026-05-01T00:00:00Z",
+  "minApkVersionCode": 1,
+  "protoVersion": 1,
+  "baseImages": {
+    "debian-13-trixie": {
+      "codename": "trixie",
+      "debianMajor": 13,
+      "snapshotId": "20260415T000000Z",
+      "artifacts": {
+        "amd64": {
+          "format": "tar.gz",
+          "urls": [
+            "https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/69faaf492e77aff83e4c7fc401017c9d25ecde24/trixie/slim/oci/blobs/rootfs.tar.gz"
+          ],
+          "sha256": "6fc242d221a673263eabd14a9ad9584d3177c96e5cb504c891497338e2f912f5",
+          "sizeBytes": 29855236,
+          "chunkSizeBytes": 4194304,
+          "chunkSha256": []
+        },
+        "arm64": {
+          "format": "tar.gz",
+          "urls": [
+            "https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/e36653f9967231373aeba7cff2102fd004ac4f4a/trixie/slim/oci/blobs/rootfs.tar.gz"
+          ],
+          "sha256": "2b70e040f7d132c8d366ee0223462552686510fb372ea5a83822973c30f19e36",
+          "sizeBytes": 30213496,
+          "chunkSizeBytes": 4194304,
+          "chunkSha256": []
+        }
+      }
+    }
+  },
+  "runtimePacks": {
+    "mesa-zink-venus": {
+      "version": "25.0.0",
+      "installPrefix": "/usr/local/lib/caracal/mesa",
+      "minProtoVersion": 1,
+      "maxProtoVersion": 1,
+      "artifacts": {}
+    }
+  }
+}

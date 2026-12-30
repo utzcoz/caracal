@@ -52,6 +52,8 @@ jobs:
         run: ./scripts/check-licenses.sh --rust --elf
       - name: Verify signed app catalog
         run: ./catalog/verify-catalog.sh
+      - name: Verify signed rootfs manifest
+        run: ./prebuilts/verify-rootfs-manifest.sh
 
   release:
     needs: verify
@@ -113,6 +115,8 @@ jobs:
         run: ./scripts/build-native.sh --android
       - name: Verify signed app catalog
         run: ./catalog/verify-catalog.sh
+      - name: Verify signed rootfs manifest
+        run: ./prebuilts/verify-rootfs-manifest.sh
       - name: Run Android formatting, static analysis, and unit tests
         working-directory: android
         run: |
