@@ -17,6 +17,7 @@ internal enum class LicenseTextId {
     BSD_3_CLAUSE,
     APACHE_OR_MIT,
     UNLICENSE_OR_MIT,
+    UNICODE_3_0,
     DEBIAN_NOTICE,
     LGPL_2_1_NOTICE,
 }
@@ -149,6 +150,28 @@ internal object LicenseRepository {
                 licenseTextId = LicenseTextId.UNLICENSE_OR_MIT,
             ),
             LicenseEntry(
+                id = "unicode-ident",
+                name = "unicode-ident",
+                componentSummary =
+                    "Unicode identifier classification tables used during procedural macro compilation.",
+                category = LicenseCategory.RUST,
+                spdxId = "(MIT OR Apache-2.0) AND Unicode-3.0",
+                copyright = "David Tolnay & Unicode, Inc.",
+                homepageUrl = "https://github.com/dtolnay/unicode-ident",
+                licenseTextId = LicenseTextId.UNICODE_3_0,
+            ),
+            LicenseEntry(
+                id = "musl-libc",
+                name = "musl libc",
+                componentSummary =
+                    "Lightweight C standard library statically linked into standalone Linux guest helpers.",
+                category = LicenseCategory.RUST,
+                spdxId = "MIT",
+                copyright = "Rich Felker and musl contributors",
+                homepageUrl = "https://musl.libc.org",
+                licenseTextId = LicenseTextId.MIT,
+            ),
+            LicenseEntry(
                 id = "debian-base",
                 name = "Debian 13 (trixie) Base System",
                 componentSummary =
@@ -223,6 +246,7 @@ internal object LicenseRepository {
                     "--- MIT LICENSE ---\n\n$MIT_LICENSE_TEXT\n\n" +
                     "--- APACHE LICENSE 2.0 ---\n\n${readApacheLicense(context)}"
             LicenseTextId.UNLICENSE_OR_MIT -> UNLICENSE_AND_MIT_TEXT
+            LicenseTextId.UNICODE_3_0 -> UNICODE_3_0_NOTICE_TEXT
             LicenseTextId.DEBIAN_NOTICE -> DEBIAN_NOTICE_TEXT
             LicenseTextId.LGPL_2_1_NOTICE -> LGPL_2_1_NOTICE_TEXT
         }
@@ -308,6 +332,18 @@ internal object LicenseRepository {
         --- MIT LICENSE ---
 
         $MIT_LICENSE_TEXT
+        """
+            .trimIndent()
+
+    private val UNICODE_3_0_NOTICE_TEXT =
+        """
+        Unicode License v3 (SPDX: Unicode-3.0)
+
+        The unicode-ident crate is dual-licensed under MIT OR Apache-2.0 for code,
+        and its generated Unicode property tables are licensed under Unicode-3.0.
+
+        Full text: https://www.unicode.org/license.txt
+        Repository: https://github.com/dtolnay/unicode-ident
         """
             .trimIndent()
 

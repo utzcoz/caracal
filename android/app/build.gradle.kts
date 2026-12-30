@@ -1,3 +1,11 @@
+import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.result.ResolvedArtifactResult
+import org.gradle.maven.MavenModule
+import org.gradle.maven.MavenPomArtifact
+import org.w3c.dom.Element
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -195,3 +203,109 @@ tasks
         dependsOn(copyGuestBins)
         dependsOn(copyLicenseAsset)
     }
+
+tasks.register("checkReleaseLicenses") {
+    group = "verification"
+    description = "Verifies playRelease and fossRelease runtime dependencies use permissive licenses."
+    doLast {
+        val copyleftRegex = Regex("""(?i)\b(?:A?GPL|LGPL|MPL|CDDL|EPL|CPL|SSPL|BUSL)\b""")
+        val permissiveRegex =
+            Regex(
+                """(?i)(?:apache(?:\s+(?:software\s+)?license)?(?:,?\s*version)?[\s,-]*2\.0|""" +
+                    """apache\.org/licenses/license-2\.0|mit\b|bsd\b|isc\b|""" +
+                    """unlicense|public\s+domain|unicode|bouncy\s*castle|cc0)""",
+            )
+        val docFactory =
+            DocumentBuilderFactory.newInstance().apply {
+                isNamespaceAware = false
+                setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+            }
+
+        fun fetchPomFile(group: String, artifact: String, version: String): File? {
+            val result =
+                dependencies
+                    .createArtifactResolutionQuery()
+                    .forModule(group, artifact, version)
+                    .withArtifacts(MavenModule::class.java, MavenPomArtifact::class.java)
+                    .execute()
+            return result.resolvedComponents
+                .flatMap { it.getArtifacts(MavenPomArtifact::class.java) }
+                .filterIsInstance<ResolvedArtifactResult>()
+                .firstOrNull()
+                ?.file
+        }
+
+        fun extractLicenses(pomFile: File, depth: Int = 0): List<String> {
+            if (depth > 5) return emptyList()
+            val root = docFactory.newDocumentBuilder().parse(pomFile).documentElement
+            val licenseNodes = root.getElementsByTagName("license")
+            val found = mutableListOf<String>()
+            for (i in 0 until licenseNodes.length) {
+                val node = licenseNodes.item(i) as? Element ?: continue
+                if (node.parentNode?.parentNode != root) continue
+                val name = node.getElementsByTagName("name").item(0)?.textContent?.trim().orEmpty()
+                val url = node.getElementsByTagName("url").item(0)?.textContent?.trim().orEmpty()
+                if (name.isNotEmpty() || url.isNotEmpty()) {
+                    found.add("$name ($url)")
+                }
+            }
+            if (found.isNotEmpty()) return found
+            val parentNodes = root.getElementsByTagName("parent")
+            for (i in 0 until parentNodes.length) {
+                val p = parentNodes.item(i) as? Element ?: continue
+                if (p.parentNode != root) continue
+                val pg = p.getElementsByTagName("groupId").item(0)?.textContent?.trim().orEmpty()
+                val pa = p.getElementsByTagName("artifactId").item(0)?.textContent?.trim().orEmpty()
+                val pv = p.getElementsByTagName("version").item(0)?.textContent?.trim().orEmpty()
+                if (pg.isNotEmpty() && pa.isNotEmpty() && pv.isNotEmpty()) {
+                    val parentPom = fetchPomFile(pg, pa, pv) ?: return emptyList()
+                    return extractLicenses(parentPom, depth + 1)
+                }
+            }
+            return emptyList()
+        }
+
+        val coords = linkedSetOf<Triple<String, String, String>>()
+        for (cfgName in listOf("playReleaseRuntimeClasspath", "fossReleaseRuntimeClasspath")) {
+            val cfg = configurations.getByName(cfgName)
+            cfg.incoming.resolutionResult.allComponents.forEach { comp ->
+                val id = comp.id
+                if (id is ModuleComponentIdentifier) {
+                    coords.add(Triple(id.group, id.module, id.version))
+                }
+            }
+        }
+
+        val failures = mutableListOf<String>()
+        for ((g, a, v) in coords.sortedWith(compareBy({ it.first }, { it.second }, { it.third }))) {
+            val pom = fetchPomFile(g, a, v)
+            if (pom == null) {
+                failures.add("$g:$a:$v -> missing POM metadata")
+                continue
+            }
+            val licenses = extractLicenses(pom)
+            if (licenses.isEmpty()) {
+                // Google Maven POMs (androidx.*, com.google.*) occasionally omit <licenses> in
+                // parentless marker artifacts; allow only known Apache-2.0 namespaces with notice.
+                if (g.startsWith("androidx.") || g.startsWith("com.google.ai.edge.litert")) {
+                    continue
+                }
+                failures.add("$g:$a:$v -> no <license> metadata in POM")
+                continue
+            }
+            val hasPermissive = licenses.any { permissiveRegex.containsMatchIn(it) }
+            val hasCopyleftOnly = !hasPermissive && licenses.any { copyleftRegex.containsMatchIn(it) }
+            if (hasCopyleftOnly || !hasPermissive) {
+                failures.add("$g:$a:$v -> non-permissive license(s): ${licenses.joinToString("; ")}")
+            }
+        }
+
+        if (failures.isNotEmpty()) {
+            throw GradleException(
+                "Release dependency license check failed (${failures.size} issue(s)):\n" +
+                    failures.joinToString("\n") { "  - $it" },
+            )
+        }
+        logger.lifecycle("Release license check PASS (${coords.size} external artifact(s) verified)")
+    }
+}

@@ -1,0 +1,42 @@
+Caracal Desktop Runtime
+Copyright Caracal Contributors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This project bundles or depends on the following third-party components:
+
+1. AndroidX, Jetpack Compose, Material Components, Kotlin, and Google AI Edge LiteRT
+   License: Apache-2.0
+   Source: https://developer.android.com/jetpack, https://kotlinlang.org,
+           https://ai.google.dev/edge/litert
+
+2. QuickSRNetSmall Super-Resolution Model
+   License: BSD-3-Clause
+   Copyright: Qualcomm Innovation Center / AIMET Model Zoo Contributors
+   Source: https://github.com/quic/aimet-model-zoo
+
+3. Rust Runtime & Build Dependencies
+   - libc, bitflags, cc, downcast-rs, errno, find-msvc-tools, pkg-config,
+     proc-macro2, quote, shlex, smallvec, windows-link, windows-sys:
+     MIT OR Apache-2.0
+   - linux-raw-sys, rustix:
+     Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+   - memchr:
+     Unlicense OR MIT
+   - quick-xml, wayland-backend, wayland-client, wayland-protocols,
+     wayland-scanner, wayland-server, wayland-sys:
+     MIT
+   - unicode-ident:
+     (MIT OR Apache-2.0) AND Unicode-3.0
+     Copyright: David Tolnay & Unicode, Inc.
+     Source: https://github.com/dtolnay/unicode-ident
+
+4. musl libc (statically linked into standalone Linux guest helpers)
+   License: MIT
+   Copyright: Rich Felker and musl contributors
+   Source: https://musl.libc.org
+
+5. Debian 13 (trixie/slim) Base Root Filesystem (downloaded separately at first run)
+   Debian is NOT redistributed inside Caracal APKs. Packages downloaded into the
+   guest rootfs remain governed by their own licenses under
+   /usr/share/doc/<package>/copyright (see https://packages.debian.org/trixie/).

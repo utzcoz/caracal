@@ -17,6 +17,7 @@ jobs:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
+          targets: x86_64-unknown-linux-musl
           components: rustfmt, clippy
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
@@ -45,6 +46,8 @@ jobs:
           V4L2_DIR="$(mktemp -d)"
           trap 'rm -rf "${V4L2_DIR}"' EXIT
           CARACAL_CAPS_DIR="${V4L2_DIR}" ./build/host/libcaracal_tracebox.so -r / -l ./build/host/libcaracal_loader.so -- ./build/host/test_v4l2_bridge
+      - name: Verify permissive licenses and ELF dependencies
+        run: ./scripts/check-licenses.sh --rust --elf
       - name: Verify signed app catalog
         run: ./catalog/verify-catalog.sh
 
@@ -83,7 +86,7 @@ jobs:
             gcc-aarch64-linux-gnu libc6-dev-arm64-cross binutils-aarch64-linux-gnu
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-linux-android, aarch64-linux-android, aarch64-unknown-linux-gnu
+          targets: x86_64-linux-android, aarch64-linux-android, aarch64-unknown-linux-gnu, x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
           components: clippy
       - uses: actions/setup-java@v5
         with:
@@ -109,7 +112,7 @@ jobs:
       - name: Run Android formatting, static analysis, and unit tests
         working-directory: android
         run: |
-          gradle spotlessCheck detekt \
+          gradle spotlessCheck detekt :app:checkReleaseLicenses \
             :core-protocol:testDebugUnitTest :backend-tracebox:testDebugUnitTest \
             :bridge-template:testDebugUnitTest :backend-shizuku:testDebugUnitTest \
             :backend-avf:testDebugUnitTest :backend-root:testDebugUnitTest \

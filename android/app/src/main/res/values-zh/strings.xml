@@ -292,6 +292,8 @@
     <string name="license_desc_wayland_rs">纯 Rust Wayland 库：wayland-server、wayland-client、wayland-backend、wayland-protocols、wayland-scanner 与 wayland-sys。</string>
     <string name="license_desc_rust_core_crates">辅助原生库：rustix、bitflags、smallvec、errno、downcast-rs 与 linux-raw-sys。</string>
     <string name="license_desc_rust_parsing_crates">构建与运行时使用的高速字节检索与 XML 协议解析库。</string>
+    <string name="license_desc_unicode_ident">过程宏编译期间使用的 Unicode 标识符分类表。</string>
+    <string name="license_desc_musl_libc">静态链接至独立 Linux 客体辅助程序的轻量级 C 标准库。</string>
     <string name="license_desc_debian_base">首次配置时下载的根文件系统，提供标准 GNU/Linux 用户空间与 APT 软件生态。</string>
     <string name="license_desc_mesa_3d">面向 Linux 桌面渲染的开源 Vulkan 与 OpenGL 驱动栈。</string>
     <string name="license_desc_wayland_xwayland">显示协议定义与 X11 兼容服务器。</string>

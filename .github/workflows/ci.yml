@@ -27,6 +27,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
+          targets: x86_64-unknown-linux-musl
           components: rustfmt, clippy
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
@@ -67,6 +68,8 @@ jobs:
           V4L2_DIR="$(mktemp -d)"
           trap 'rm -rf "${V4L2_DIR}"' EXIT
           CARACAL_CAPS_DIR="${V4L2_DIR}" ./build/host/libcaracal_tracebox.so -r / -l ./build/host/libcaracal_loader.so -- ./build/host/test_v4l2_bridge
+      - name: Verify permissive licenses and ELF dependencies
+        run: ./scripts/check-licenses.sh --rust --elf
       - name: Verify signed app catalog
         run: ./catalog/verify-catalog.sh
 
@@ -101,6 +104,9 @@ jobs:
       - name: Run Detekt static analysis
         working-directory: android
         run: gradle detekt --no-daemon
+      - name: Check Android release dependency licenses
+        working-directory: android
+        run: gradle :app:checkReleaseLicenses --no-daemon
       - name: Run Android lint (debug and release vital)
         working-directory: android
         run: gradle :app:lintPlayDebug :app:lintFossDebug :app:lintVitalPlayRelease :app:lintVitalFossRelease --no-daemon

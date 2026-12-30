@@ -147,6 +147,8 @@ internal val LICENSE_SUMMARY_RES: Map<String, Int> =
         "wayland-rs" to R.string.license_desc_wayland_rs,
         "rust-core-crates" to R.string.license_desc_rust_core_crates,
         "rust-parsing-crates" to R.string.license_desc_rust_parsing_crates,
+        "unicode-ident" to R.string.license_desc_unicode_ident,
+        "musl-libc" to R.string.license_desc_musl_libc,
         "debian-base" to R.string.license_desc_debian_base,
         "mesa-3d" to R.string.license_desc_mesa_3d,
         "wayland-xwayland" to R.string.license_desc_wayland_xwayland,

@@ -70,5 +70,12 @@ class AdaptiveLayoutAndLicenseTest {
         val waylandMatches = LicenseRepository.filterEntries(entries, LicenseCategory.ALL, "wayland")
         assertTrue(waylandMatches.any { it.id == "wayland-rs" })
         assertTrue(waylandMatches.any { it.id == "wayland-xwayland" })
+
+        val musl = entries.firstOrNull { it.id == "musl-libc" }
+        assertEquals("MIT", musl?.spdxId)
+
+        val unicodeIdent = entries.firstOrNull { it.id == "unicode-ident" }
+        assertEquals("(MIT OR Apache-2.0) AND Unicode-3.0", unicodeIdent?.spdxId)
+        assertEquals(LicenseTextId.UNICODE_3_0, unicodeIdent?.licenseTextId)
     }
 }

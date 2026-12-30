@@ -292,6 +292,8 @@
     <string name="license_desc_wayland_rs">純 Rust Wayland 程式庫：wayland-server、wayland-client、wayland-backend、wayland-protocols、wayland-scanner 與 wayland-sys。</string>
     <string name="license_desc_rust_core_crates">輔助原生程式庫：rustix、bitflags、smallvec、errno、downcast-rs 與 linux-raw-sys。</string>
     <string name="license_desc_rust_parsing_crates">建置與執行期間使用的高速位元組搜尋與 XML 通訊協定解析程式庫。</string>
+    <string name="license_desc_unicode_ident">程序巨集編譯期間使用的 Unicode 識別碼分類表。</string>
+    <string name="license_desc_musl_libc">靜態連結至獨立 Linux 客體輔助程式的輕量級 C 標準函式庫。</string>
     <string name="license_desc_debian_base">首次設定時下載的根檔案系統，提供標準 GNU/Linux 使用者空間與 APT 軟體生態。</string>
     <string name="license_desc_mesa_3d">面向 Linux 桌面算繪的開放原始碼 Vulkan 與 OpenGL 驅動堆疊。</string>
     <string name="license_desc_wayland_xwayland">顯示通訊協定定義與 X11 相容伺服器。</string>
