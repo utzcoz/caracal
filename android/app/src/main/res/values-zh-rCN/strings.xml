@@ -283,6 +283,7 @@
 
     <!-- Open-Source License Component Summaries -->
     <string name="license_desc_caracal">Android 工作区宿主、Wayland 合成器、系统调用运行时与 GPU 隔离层。</string>
+    <string name="license_desc_caracal_shim">用于 SysV IPC、SCM_CREDENTIALS 与虚拟 UID/GID 查询的精简 no_std LD_PRELOAD 垫片。</string>
     <string name="license_desc_androidx_jetpack">AndroidX 核心运行时、生命周期、Activity 与 Compose UI 基础库。</string>
     <string name="license_desc_material3_compose">Material 3 Expressive 组件、图标与自适应窗口布局工具。</string>
     <string name="license_desc_google_litert">用于可选神经网络窗口超分的端侧机器学习运行时。</string>

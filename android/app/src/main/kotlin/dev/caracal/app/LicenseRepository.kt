@@ -53,6 +53,18 @@ internal object LicenseRepository {
                 licenseTextId = LicenseTextId.CARACAL_APACHE_WITH_NOTICE,
             ),
             LicenseEntry(
+                id = "caracal-shim",
+                name = "Caracal Guest IPC Shim",
+                componentSummary =
+                    "Minimal no_std LD_PRELOAD shim for SysV IPC, SCM_CREDENTIALS, " +
+                        "and virtual UID/GID lookup.",
+                category = LicenseCategory.CARACAL,
+                spdxId = "MIT OR Apache-2.0",
+                copyright = "Caracal Contributors",
+                homepageUrl = "https://github.com/utzcoz/caracal/tree/main/crates/caracal-shim",
+                licenseTextId = LicenseTextId.APACHE_OR_MIT,
+            ),
+            LicenseEntry(
                 id = "androidx-jetpack",
                 name = "AndroidX & Jetpack Compose",
                 componentSummary =

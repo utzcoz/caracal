@@ -138,6 +138,7 @@ internal val CATALOG_SUMMARY_RES: Map<String, Int> =
 internal val LICENSE_SUMMARY_RES: Map<String, Int> =
     mapOf(
         "caracal" to R.string.license_desc_caracal,
+        "caracal-shim" to R.string.license_desc_caracal_shim,
         "androidx-jetpack" to R.string.license_desc_androidx_jetpack,
         "material3-compose" to R.string.license_desc_material3_compose,
         "google-litert" to R.string.license_desc_google_litert,

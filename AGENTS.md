@@ -15,7 +15,7 @@ Caracal is a clean-room, open-source Linux desktop runtime that runs GPU-acceler
   - `caracal-proto`: shared wire protocol, layout asserts, RW-lock, `SCM_RIGHTS`, fuzzer
   - `caracal-loader`: `#![no_std]` static-PIE ELF loader (zero `DT_NEEDED`, `x86_64` + `aarch64`)
   - `caracal-tracebox`: `ptrace` + `seccomp-BPF` + Landlock + `SIGSYS` + `--anon-exec` + `CRLB` late-binds + virtual `/dev/video0` V4L2 bridge
-  - `caracal-shim`: minimal `#![no_std]` `Apache-2.0` `LD_PRELOAD` `cdylib` (`libcaracal_shim.so`: SysV IPC, `SCM_CREDENTIALS`, `CARACAL_VIRT_UID`/`GID` fast path, zero `libgcc_s.so.1`)
+  - `caracal-shim`: minimal `#![no_std]` `MIT OR Apache-2.0` `LD_PRELOAD` `cdylib` (`libcaracal_shim.so`: SysV IPC, `SCM_CREDENTIALS`, `CARACAL_VIRT_UID`/`GID` fast path, zero `libgcc_s.so.1`)
   - `caracal-host`: Android JNI `cdylib` (broker, swapchain, `ANativeWindow`, AAudio, bridges)
   - `caracal-gpu`: isolated `:gpu` `CRGS` Vulkan/`AHardwareBuffer` RPC server and probe
   - `caracal-compositor`: pure-Rust Wayland compositor, quirks, XWayland/IME, clipboard, `caracal-xdg-portal`, `caracal-audio-fwd` (static `musl` guest helpers)

@@ -14,7 +14,7 @@ templates for the three guest/host artifacts shipped with Caracal:
 - Standalone guest helpers (`caracal-compositor`, `caracal-audio-fwd`, etc.) are
   pure Rust linked statically against `musl` (zero `DT_NEEDED`, zero
   `libc.so.6`, zero `libgcc_s.so.1`, zero `libwayland-*`/`libpixman-*`/`libffi`).
-- `libcaracal_shim.so` is a minimal `#![no_std]` `Apache-2.0` `cdylib` with zero
+- `libcaracal_shim.so` is a minimal `#![no_std]` `MIT OR Apache-2.0` `cdylib` with zero
   `libgcc_s.so.1` dependency (only `libc.so.6` for `LD_PRELOAD` compatibility).
 - `build-rootfs.sh` defaults to `--overlay-only` (`caracal-overlay-<arch>.tar.zst`)
   so Debian GPL/LGPL binaries are never bundled by accident; combined Debian

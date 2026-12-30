@@ -2,6 +2,8 @@ Caracal Desktop Runtime
 Copyright Caracal Contributors
 
 Licensed under the Apache License, Version 2.0 (see LICENSE).
+Exception: crates/caracal-shim (libcaracal_shim.so) is dual-licensed under
+MIT OR Apache-2.0 (see crates/caracal-shim/LICENSE-MIT).
 
 This project bundles or depends on the following third-party components:
 

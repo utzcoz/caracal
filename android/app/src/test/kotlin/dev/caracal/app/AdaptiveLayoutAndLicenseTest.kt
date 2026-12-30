@@ -77,5 +77,9 @@ class AdaptiveLayoutAndLicenseTest {
         val unicodeIdent = entries.firstOrNull { it.id == "unicode-ident" }
         assertEquals("(MIT OR Apache-2.0) AND Unicode-3.0", unicodeIdent?.spdxId)
         assertEquals(LicenseTextId.UNICODE_3_0, unicodeIdent?.licenseTextId)
+
+        val shim = entries.firstOrNull { it.id == "caracal-shim" }
+        assertEquals("MIT OR Apache-2.0", shim?.spdxId)
+        assertEquals(LicenseTextId.APACHE_OR_MIT, shim?.licenseTextId)
     }
 }

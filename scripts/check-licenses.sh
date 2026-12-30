@@ -198,8 +198,9 @@ for pkg in sorted(meta["packages"], key=lambda p: (p["name"], p["version"])):
     ver = pkg["version"]
     lic = pkg.get("license")
     if pkg["id"] in ws_ids:
-        if lic != "Apache-2.0":
-            failures.append(f"workspace crate {name} {ver} has license {lic!r} (expected Apache-2.0)")
+        expected = "MIT OR Apache-2.0" if name == "caracal-shim" else "Apache-2.0"
+        if lic != expected:
+            failures.append(f"workspace crate {name} {ver} has license {lic!r} (expected {expected})")
         continue
     if not lic:
         failures.append(f"{name} {ver}: missing SPDX license field")
@@ -222,6 +223,11 @@ count = len(meta["packages"])
 print(f"  -> OK ({count} crate(s) verified against permissive allowlist)")
 '
   )
+
+  if [[ ! -f "${ROOT}/crates/caracal-shim/LICENSE-MIT" ]]; then
+    echo "error: missing ${ROOT}/crates/caracal-shim/LICENSE-MIT" >&2
+    exit 1
+  fi
 
   echo "=== Checking guest-overlay scripts use POSIX /bin/sh ==="
   for f in "${ROOT}"/guest-overlay/usr/local/bin/*; do

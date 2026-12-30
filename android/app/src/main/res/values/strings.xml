@@ -290,6 +290,7 @@
 
     <!-- Open-Source License Component Summaries -->
     <string name="license_desc_caracal">Android workspace host, Wayland compositor, syscall runtime, and GPU isolation layer.</string>
+    <string name="license_desc_caracal_shim">Minimal no_std LD_PRELOAD shim for SysV IPC, SCM_CREDENTIALS, and virtual UID/GID lookup.</string>
     <string name="license_desc_androidx_jetpack">Core AndroidX runtime, lifecycle, activity, and Compose UI foundation libraries.</string>
     <string name="license_desc_material3_compose">Material 3 Expressive components, icons, and adaptive window layout utilities.</string>
     <string name="license_desc_google_litert">On-device machine learning runtime used for optional neural window upscaling.</string>
