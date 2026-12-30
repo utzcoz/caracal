@@ -356,7 +356,7 @@ impl LateBindServer {
                         }
                         let status = handle_client(client, expected_uid, &paths);
                         if verbose {
-                            eprintln!("caracal-tracebox: late-bind rpc status={status}");
+                            safe_eprintln!("caracal-tracebox: late-bind rpc status={status}");
                         }
                         let _ = write_all_fd(client, &status.to_le_bytes());
                         unsafe {

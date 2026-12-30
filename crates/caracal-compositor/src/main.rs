@@ -1,3 +1,11 @@
+macro_rules! safe_eprintln {
+    ($($arg:tt)*) => {{
+        let mut __err = ::std::io::stderr().lock();
+        let _ = ::std::io::Write::write_fmt(&mut __err, ::std::format_args!($($arg)*));
+        let _ = ::std::io::Write::write_all(&mut __err, b"\n");
+    }};
+}
+
 mod clipboard;
 mod ime;
 mod keymap;
@@ -1366,7 +1374,7 @@ impl WindowState {
             self.next_slot = (slot + 1) % self.swap_slots.len();
             true
         } else {
-            eprintln!("caracal-compositor: send PresentFrame failed (rc={rc})");
+            safe_eprintln!("caracal-compositor: send PresentFrame failed (rc={rc})");
             false
         }
     }
@@ -1841,7 +1849,7 @@ impl CompState {
         }
         let want_swapchain = self.use_swapchain && !win.swapchain_fallback;
         let Some(fd) = connect_unix_sock(&self.host_dir, "present.sock") else {
-            eprintln!("caracal-compositor: connect present.sock failed");
+            safe_eprintln!("caracal-compositor: connect present.sock failed");
             return;
         };
         let hello = PresentHello {
@@ -1855,7 +1863,7 @@ impl CompState {
             window_token: token,
         };
         if send_all_blocking(fd, as_bytes(&hello)).is_err() {
-            eprintln!("caracal-compositor: send present hello failed");
+            safe_eprintln!("caracal-compositor: send present hello failed");
             unsafe { libc::close(fd) };
             return;
         }
@@ -2437,7 +2445,7 @@ impl CompState {
                 }
                 ret.buffer.release();
             }
-            eprintln!(
+            safe_eprintln!(
                 "caracal-compositor: swapchain unavailable for token={}, falling back to single-MEMFD",
                 win.token
             );
@@ -2515,7 +2523,7 @@ impl CompState {
                             if let Some(fd) = rel_fence.take() {
                                 unsafe { libc::close(fd) };
                             }
-                            eprintln!(
+                            safe_eprintln!(
                                 "caracal-compositor: bad PresentRelease magic=0x{:02x}",
                                 rel.magic
                             );
@@ -2689,7 +2697,7 @@ impl CompState {
                                 } else if is_swapchain {
                                     let fd_count = win.pending_fds.len() as u32;
                                     if validate_present_meta(&meta, fd_count).is_err() {
-                                        eprintln!(
+                                        safe_eprintln!(
                                             "caracal-compositor: invalid swapchain PresentMeta (token={} fd_count={fd_count})",
                                             win.token
                                         );
@@ -2733,7 +2741,7 @@ impl CompState {
                                         }
                                         win.pending_fds.clear();
                                         if !mmap_ok {
-                                            eprintln!(
+                                            safe_eprintln!(
                                                 "caracal-compositor: mmap swapchain slots failed"
                                             );
                                             trigger_fallback = true;
@@ -2810,7 +2818,7 @@ impl CompState {
                                     }
                                     let fd_count = if memfd >= 0 { 1 } else { 0 };
                                     if validate_present_meta(&meta, fd_count).is_err() {
-                                        eprintln!(
+                                        safe_eprintln!(
                                             "caracal-compositor: invalid present_meta (token={} fd_count={fd_count})",
                                             win.token
                                         );
@@ -2833,7 +2841,9 @@ impl CompState {
                                     };
                                     unsafe { libc::close(memfd) };
                                     if mapped == libc::MAP_FAILED {
-                                        eprintln!("caracal-compositor: mmap present memfd failed");
+                                        safe_eprintln!(
+                                            "caracal-compositor: mmap present memfd failed"
+                                        );
                                         win.close_present();
                                         win.fire_active_callbacks(now_ms);
                                         return;
@@ -3060,7 +3070,7 @@ impl CompState {
         while self.ctrl_rx.len() - off >= size_of::<MsgHdr>() {
             let hdr = from_bytes_copy::<MsgHdr>(&self.ctrl_rx[off..]).unwrap();
             if validate_hdr(&hdr, MAGIC_CTRL, CTRL_MAX_CLIP_BYTES).is_err() {
-                eprintln!("caracal-compositor: invalid ctrl header");
+                safe_eprintln!("caracal-compositor: invalid ctrl header");
                 self.stop = true;
                 return;
             }
@@ -5426,8 +5436,12 @@ fn main() {
                 } else {
                     "other"
                 };
-                println!(
-                    "{{\"component\":\"caracal-compositor\",\"protoVersion\":{PROTO_VERSION},\"minProtoVersion\":{PROTO_VERSION},\"maxProtoVersion\":{PROTO_VERSION},\"abi\":\"{abi}\"}}"
+                let mut out = std::io::stdout().lock();
+                let _ = std::io::Write::write_fmt(
+                    &mut out,
+                    format_args!(
+                        "{{\"component\":\"caracal-compositor\",\"protoVersion\":{PROTO_VERSION},\"minProtoVersion\":{PROTO_VERSION},\"maxProtoVersion\":{PROTO_VERSION},\"abi\":\"{abi}\"}}\n"
+                    ),
                 );
                 return;
             }
@@ -5437,11 +5451,11 @@ fn main() {
             }
             "--quirk-env" => {
                 let Some(app) = args.get(2) else {
-                    eprintln!("usage: caracal-compositor --quirk-env <app>");
+                    safe_eprintln!("usage: caracal-compositor --quirk-env <app>");
                     std::process::exit(1);
                 };
                 if !quirks::print_quirk_env(app) {
-                    eprintln!("caracal-compositor: unknown quirk profile '{app}'");
+                    safe_eprintln!("caracal-compositor: unknown quirk profile '{app}'");
                     std::process::exit(1);
                 }
                 return;
@@ -5456,7 +5470,7 @@ fn main() {
 
     let mut sig_pipe = [-1 as RawFd; 2];
     if unsafe { libc::pipe2(sig_pipe.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) } != 0 {
-        eprintln!("caracal-compositor: pipe2 failed");
+        safe_eprintln!("caracal-compositor: pipe2 failed");
         std::process::exit(1);
     }
     SIG_PIPE_WR.store(sig_pipe[1], Ordering::Relaxed);
@@ -5480,7 +5494,7 @@ fn main() {
     let mut display: Display<CompState> = match Display::new() {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("caracal-compositor: Display::new failed: {e}");
+            safe_eprintln!("caracal-compositor: Display::new failed: {e}");
             std::process::exit(1);
         }
     };
@@ -5501,7 +5515,7 @@ fn main() {
     let listener = match ListeningSocket::bind(&wayland_display) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!(
+            safe_eprintln!(
                 "caracal-compositor: ListeningSocket::bind({xdg_dir}/{wayland_display}) failed: {e}"
             );
             std::process::exit(1);
@@ -5514,7 +5528,7 @@ fn main() {
             fd
         }
         None => {
-            eprintln!("caracal-compositor: warning: ctrl.sock unavailable at {host_dir}");
+            safe_eprintln!("caracal-compositor: warning: ctrl.sock unavailable at {host_dir}");
             -1
         }
     };
@@ -5524,7 +5538,7 @@ fn main() {
             fd
         }
         None => {
-            eprintln!("caracal-compositor: warning: input.sock unavailable at {host_dir}");
+            safe_eprintln!("caracal-compositor: warning: input.sock unavailable at {host_dir}");
             -1
         }
     };

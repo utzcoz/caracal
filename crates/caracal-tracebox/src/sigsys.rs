@@ -1217,10 +1217,10 @@ pub fn handle_sigsys(
 
     let benign_probe = is_benign_sigsys_probe(nr);
     if verbose {
-        eprintln!("caracal-tracebox: sigsys nr={nr} -> ENOSYS");
+        safe_eprintln!("caracal-tracebox: sigsys nr={nr} -> ENOSYS");
     } else if !benign_probe && ps.unhandled_sigsys_logs < 8 {
         ps.unhandled_sigsys_logs += 1;
-        eprintln!(
+        safe_eprintln!(
             "caracal-tracebox: unhandled sigsys pid={} nr={nr} -> ENOSYS",
             ps.pid
         );

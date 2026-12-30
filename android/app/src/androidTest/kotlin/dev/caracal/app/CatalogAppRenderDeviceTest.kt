@@ -66,8 +66,10 @@ class CatalogAppRenderDeviceTest {
         try {
             runLaunchAndVerify(context, store, app, hostArch, timeoutMs, settleMs)
         } finally {
-            CaracalWindowActivity.finishAllTracked()
+            // Stop the compositor first so PTRACE_O_EXITKILL tears down multi-process
+            // trees (e.g. Gecko/Thunderbird) cleanly before closing Android windows.
             AppStoreManager.stopCompositor(context)
+            CaracalWindowActivity.finishAllTracked()
             CaracalHostService.stop(context)
         }
     }

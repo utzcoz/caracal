@@ -159,9 +159,17 @@ fn resolve_executable(cmd: &str) -> Option<CString> {
     CString::new(cmd).ok()
 }
 
+macro_rules! safe_eprintln {
+    ($($arg:tt)*) => {{
+        let mut __err = ::std::io::stderr().lock();
+        let _ = ::std::io::Write::write_fmt(&mut __err, ::std::format_args!($($arg)*));
+        let _ = ::std::io::Write::write_all(&mut __err, b"\n");
+    }};
+}
+
 fn exec_direct(argv: &[String]) -> ExitCode {
     let Some(prog) = resolve_executable(&argv[0]) else {
-        eprintln!("sudo: invalid command path");
+        safe_eprintln!("sudo: invalid command path");
         return ExitCode::from(126);
     };
     let mut c_args: Vec<CString> = Vec::with_capacity(argv.len());
@@ -169,7 +177,7 @@ fn exec_direct(argv: &[String]) -> ExitCode {
         match CString::new(a.as_str()) {
             Ok(cs) => c_args.push(cs),
             Err(_) => {
-                eprintln!("sudo: invalid NUL byte in argument");
+                safe_eprintln!("sudo: invalid NUL byte in argument");
                 return ExitCode::from(126);
             }
         }
@@ -180,7 +188,7 @@ fn exec_direct(argv: &[String]) -> ExitCode {
         libc::execv(prog.as_ptr(), ptrs.as_ptr());
     }
     let err = std::io::Error::last_os_error();
-    eprintln!("sudo: {}: {err}", argv[0]);
+    safe_eprintln!("sudo: {}: {err}", argv[0]);
     ExitCode::from(127)
 }
 
@@ -201,7 +209,7 @@ fn request_elevation(parsed: &ParsedArgs) -> ExitCode {
     let mut stream = match UnixStream::connect(&sock_path) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("sudo: elevation broker unavailable ({sock_path}): {e}");
+            safe_eprintln!("sudo: elevation broker unavailable ({sock_path}): {e}");
             return ExitCode::from(1);
         }
     };
@@ -213,7 +221,7 @@ fn request_elevation(parsed: &ParsedArgs) -> ExitCode {
     let payload = match encode_elevate_payload(&cwd, &parsed.argv, &env_list) {
         Ok(p) => p,
         Err(_) => {
-            eprintln!("sudo: command payload too large or invalid");
+            safe_eprintln!("sudo: command payload too large or invalid");
             return ExitCode::from(1);
         }
     };
@@ -231,14 +239,14 @@ fn request_elevation(parsed: &ParsedArgs) -> ExitCode {
         std::io::stderr().as_raw_fd(),
     ];
     if let Err(rc) = send_with_fds(stream.as_raw_fd(), as_bytes(&hdr), &fds) {
-        eprintln!(
+        safe_eprintln!(
             "sudo: failed to pass PTY descriptors: {}",
             std::io::Error::from_raw_os_error(-rc)
         );
         return ExitCode::from(1);
     }
     if let Err(e) = stream.write_all(&payload) {
-        eprintln!("sudo: failed to send elevation request: {e}");
+        safe_eprintln!("sudo: failed to send elevation request: {e}");
         return ExitCode::from(1);
     }
     let _ = stream.flush();
@@ -264,15 +272,15 @@ fn request_elevation(parsed: &ParsedArgs) -> ExitCode {
 
     let mut resp_buf = [0u8; size_of::<ElevateResp>()];
     if let Err(e) = stream.read_exact(&mut resp_buf) {
-        eprintln!("sudo: elevation broker closed unexpectedly: {e}");
+        safe_eprintln!("sudo: elevation broker closed unexpectedly: {e}");
         return ExitCode::from(1);
     }
     let Some(resp) = from_bytes_copy::<ElevateResp>(&resp_buf) else {
-        eprintln!("sudo: invalid elevation response");
+        safe_eprintln!("sudo: invalid elevation response");
         return ExitCode::from(1);
     };
     if resp.magic != MAGIC_ELEVATE || resp.version != PROTO_VERSION {
-        eprintln!("sudo: elevation protocol mismatch");
+        safe_eprintln!("sudo: elevation protocol mismatch");
         return ExitCode::from(1);
     }
     if resp.msg_len > 0 && (resp.msg_len as usize) <= MAX_ERR_MSG_BYTES {
@@ -280,7 +288,7 @@ fn request_elevation(parsed: &ParsedArgs) -> ExitCode {
         if stream.read_exact(&mut msg).is_ok() {
             let text = String::from_utf8_lossy(&msg);
             if !text.is_empty() {
-                eprintln!("{text}");
+                safe_eprintln!("{text}");
             }
         }
     }
@@ -295,7 +303,7 @@ fn main() -> ExitCode {
     let parsed = match parse_sudo_args(&raw) {
         Ok(p) => p,
         Err(msg) => {
-            eprintln!("{msg}");
+            safe_eprintln!("{msg}");
             return ExitCode::from(1);
         }
     };

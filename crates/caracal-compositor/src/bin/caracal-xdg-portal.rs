@@ -1082,6 +1082,14 @@ fn claim_portal_name(stream: &mut UnixStream) -> std::io::Result<Vec<DbusMsg>> {
     Ok(queued)
 }
 
+macro_rules! safe_eprintln {
+    ($($arg:tt)*) => {{
+        let mut __err = ::std::io::stderr().lock();
+        let _ = ::std::io::Write::write_fmt(&mut __err, ::std::format_args!($($arg)*));
+        let _ = ::std::io::Write::write_all(&mut __err, b"\n");
+    }};
+}
+
 fn main() -> ExitCode {
     let bus_path = dbus_socket_path();
     let caps_dir =
@@ -1092,18 +1100,18 @@ fn main() -> ExitCode {
     let mut stream = match connect_with_retry(&bus_path) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("caracal-xdg-portal: failed to connect {bus_path}: {e}");
+            safe_eprintln!("caracal-xdg-portal: failed to connect {bus_path}: {e}");
             return ExitCode::from(1);
         }
     };
     if let Err(e) = sasl_external_handshake(&mut stream) {
-        eprintln!("caracal-xdg-portal: auth failed: {e}");
+        safe_eprintln!("caracal-xdg-portal: auth failed: {e}");
         return ExitCode::from(1);
     }
     let queued = match claim_portal_name(&mut stream) {
         Ok(q) => q,
         Err(e) => {
-            eprintln!("caracal-xdg-portal: failed to claim {PORTAL_BUS_NAME}: {e}");
+            safe_eprintln!("caracal-xdg-portal: failed to claim {PORTAL_BUS_NAME}: {e}");
             return ExitCode::from(1);
         }
     };

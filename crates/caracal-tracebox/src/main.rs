@@ -1,3 +1,18 @@
+macro_rules! safe_eprintln {
+    ($($arg:tt)*) => {{
+        let mut __err = ::std::io::stderr().lock();
+        let _ = ::std::io::Write::write_fmt(&mut __err, ::std::format_args!($($arg)*));
+        let _ = ::std::io::Write::write_all(&mut __err, b"\n");
+    }};
+}
+
+macro_rules! safe_eprint {
+    ($($arg:tt)*) => {{
+        let mut __err = ::std::io::stderr().lock();
+        let _ = ::std::io::Write::write_fmt(&mut __err, ::std::format_args!($($arg)*));
+    }};
+}
+
 mod arch;
 mod landlock;
 mod late_binds;
@@ -1814,7 +1829,7 @@ fn handle_execve(
         let ok = host_interp.as_ref().is_ok_and(|p| access_exists(p).is_ok());
         if !ok {
             if cfg.verbose {
-                eprintln!(
+                safe_eprintln!(
                     "caracal-tracebox: missing PT_INTERP {} -> {}",
                     String::from_utf8_lossy(&guest_interp),
                     host_interp
@@ -2747,12 +2762,18 @@ fn handle_seccomp_stop_inner(
                                 && ctrl_len >= size_of::<libc::cmsghdr>()
                                 && ctrl_len <= sysv_ipc::MAX_CTRL_COPY
                             {
-                                let mut ctrl = vec![0u8; ctrl_len];
-                                if mem_read(ps.pid, mh.msg_control as usize as u64, &mut ctrl)
-                                    .is_ok()
-                                    && sysv_ipc::has_scm_credentials(&ctrl)
+                                let mut stack_ctrl = [0u8; 256];
+                                let mut heap_ctrl = Vec::new();
+                                let ctrl: &mut [u8] = if ctrl_len <= stack_ctrl.len() {
+                                    &mut stack_ctrl[..ctrl_len]
+                                } else {
+                                    heap_ctrl.resize(ctrl_len, 0);
+                                    &mut heap_ctrl
+                                };
+                                if mem_read(ps.pid, mh.msg_control as usize as u64, ctrl).is_ok()
+                                    && sysv_ipc::has_scm_credentials(ctrl)
                                     && sysv_ipc::rewrite_cmsg_ucreds(
-                                        &mut ctrl,
+                                        ctrl,
                                         cfg.cred.uid,
                                         cfg.host_uid,
                                         cfg.cred.gid,
@@ -2769,7 +2790,7 @@ fn handle_seccomp_stop_inner(
                                             size_of::<libc::msghdr>(),
                                         )
                                     };
-                                    if mem_write(ps.pid, ctrl_scratch, &ctrl).is_ok()
+                                    if mem_write(ps.pid, ctrl_scratch, ctrl).is_ok()
                                         && mem_write(ps.pid, hdr_scratch, new_mh_bytes).is_ok()
                                     {
                                         regs_set_arg(&mut cr, 1, hdr_scratch);
@@ -2881,7 +2902,7 @@ fn handle_seccomp_stop_inner(
                                         }
                                         Err(e) => {
                                             if cfg.verbose {
-                                                eprintln!(
+                                                safe_eprintln!(
                                                     "caracal-tracebox: unix socket alias failed ({}): {} (err={})",
                                                     host_sock.len(),
                                                     String::from_utf8_lossy(&host_sock),
@@ -2895,7 +2916,7 @@ fn handle_seccomp_stop_inner(
                                 } else {
                                     let err = resolve_long_unix_connect_err(&host_sock);
                                     if cfg.verbose {
-                                        eprintln!(
+                                        safe_eprintln!(
                                             "caracal-tracebox: unix socket connect path too long ({}): {} (err={})",
                                             host_sock.len(),
                                             String::from_utf8_lossy(&host_sock),
@@ -3876,6 +3897,10 @@ fn can_skip_exit_regs_get(kind: Pend, has_sigsys_restore: bool) -> bool {
 
 fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
     let kind = ps.pend;
+    if kind == Pend::ShmatOpenSeccomp {
+        // Keep waiting for the rewound openat PTRACE_EVENT_SECCOMP stop.
+        return false;
+    }
     ps.pend = Pend::None;
 
     // Skip regs_get for exit states that neither read stopped regs nor restore SIGSYS regs.
@@ -4411,18 +4436,25 @@ fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
                         && ctrl_len >= size_of::<libc::cmsghdr>()
                         && ctrl_len <= sysv_ipc::MAX_CTRL_COPY
                     {
-                        let mut ctrl = vec![0u8; ctrl_len];
-                        if mem_read(ps.pid, mh.msg_control as usize as u64, &mut ctrl).is_ok()
-                            && sysv_ipc::has_scm_credentials(&ctrl)
+                        let mut stack_ctrl = [0u8; 256];
+                        let mut heap_ctrl = Vec::new();
+                        let ctrl: &mut [u8] = if ctrl_len <= stack_ctrl.len() {
+                            &mut stack_ctrl[..ctrl_len]
+                        } else {
+                            heap_ctrl.resize(ctrl_len, 0);
+                            &mut heap_ctrl
+                        };
+                        if mem_read(ps.pid, mh.msg_control as usize as u64, ctrl).is_ok()
+                            && sysv_ipc::has_scm_credentials(ctrl)
                             && sysv_ipc::rewrite_cmsg_ucreds(
-                                &mut ctrl,
+                                ctrl,
                                 cfg.host_uid,
                                 cfg.cred.uid,
                                 cfg.host_gid,
                                 cfg.cred.gid,
                             )
                         {
-                            let _ = mem_write(ps.pid, mh.msg_control as usize as u64, &ctrl);
+                            let _ = mem_write(ps.pid, mh.msg_control as usize as u64, ctrl);
                         }
                     }
                 }
@@ -4443,7 +4475,7 @@ fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
 }
 
 fn usage(prog: &str) {
-    eprintln!(
+    safe_eprintln!(
         "Usage: {prog} -r <rootfs> -l <loader> [-0] [--uid <u32>] [--gid <u32>] [--groups <g1,g2,...>] [--landlock-profile <none|user|compositor|admin>] [--no-net] [-w <cwd>] [-b host:guest[:ro|rw]] [--ro-bind host:guest] [--late-binds-sock <path>] [--anon-exec] [--profile-traps] [-v] [--probe] -- <cmd> [args...]"
     );
 }
@@ -4543,7 +4575,7 @@ fn main() -> ExitCode {
             i += 1;
             let s = args[i].to_string_lossy();
             let Ok(uid) = s.parse::<u32>() else {
-                eprintln!("caracal-tracebox: invalid --uid '{s}'");
+                safe_eprintln!("caracal-tracebox: invalid --uid '{s}'");
                 return ExitCode::from(2);
             };
             cred.enabled = true;
@@ -4552,7 +4584,7 @@ fn main() -> ExitCode {
             i += 1;
             let s = args[i].to_string_lossy();
             let Ok(gid) = s.parse::<u32>() else {
-                eprintln!("caracal-tracebox: invalid --gid '{s}'");
+                safe_eprintln!("caracal-tracebox: invalid --gid '{s}'");
                 return ExitCode::from(2);
             };
             cred.enabled = true;
@@ -4561,7 +4593,7 @@ fn main() -> ExitCode {
             i += 1;
             let s = args[i].to_string_lossy();
             let Ok(groups) = parse_groups(&s) else {
-                eprintln!("caracal-tracebox: invalid --groups '{s}'");
+                safe_eprintln!("caracal-tracebox: invalid --groups '{s}'");
                 return ExitCode::from(2);
             };
             cred.enabled = true;
@@ -4570,7 +4602,7 @@ fn main() -> ExitCode {
             i += 1;
             let s = args[i].to_string_lossy();
             let Ok(profile) = landlock::LandlockProfile::parse(&s) else {
-                eprintln!(
+                safe_eprintln!(
                     "caracal-tracebox: invalid --landlock-profile '{s}' (expected none|user|compositor|admin)"
                 );
                 return ExitCode::from(2);
@@ -4593,7 +4625,11 @@ fn main() -> ExitCode {
 
     if print_probe {
         let ll = landlock::landlock_abi();
-        println!("landlock_abi={ll}\npage_size={}", host_page_size());
+        let mut out = std::io::stdout().lock();
+        let _ = std::io::Write::write_fmt(
+            &mut out,
+            format_args!("landlock_abi={ll}\npage_size={}\n", host_page_size()),
+        );
         return ExitCode::SUCCESS;
     }
 
@@ -4609,7 +4645,7 @@ fn main() -> ExitCode {
     let mut paths = match PathCtx::new(&rootfs_arg) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!(
+            safe_eprintln!(
                 "caracal-tracebox: invalid rootfs: {}",
                 std::io::Error::from_raw_os_error(-e)
             );
@@ -4619,7 +4655,7 @@ fn main() -> ExitCode {
     let loader_path = match realpath_bytes(&loader_arg) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!(
+            safe_eprintln!(
                 "caracal-tracebox: invalid loader: {}",
                 std::io::Error::from_raw_os_error(-e)
             );
@@ -4670,7 +4706,7 @@ fn main() -> ExitCode {
 
     if cfg.verbose {
         let rootfs_str = String::from_utf8_lossy(&cfg.lock_paths().rootfs).into_owned();
-        eprintln!(
+        safe_eprintln!(
             "caracal-tracebox: rootfs={} loader={} landlock_abi={} landlock_profile={:?} cred_enabled={} uid={} gid={} anon_exec={}",
             rootfs_str,
             String::from_utf8_lossy(&cfg.loader_path),
@@ -4745,7 +4781,7 @@ fn main() -> ExitCode {
         match CString::new(a.as_bytes()) {
             Ok(cs) => cmd_cstrings.push(cs),
             Err(_) => {
-                eprintln!("caracal-tracebox: invalid NUL byte in command argument");
+                safe_eprintln!("caracal-tracebox: invalid NUL byte in command argument");
                 return ExitCode::from(2);
             }
         }
@@ -4765,13 +4801,13 @@ fn main() -> ExitCode {
 
     let mut sync_pipe = [0 as libc::c_int; 2];
     if unsafe { libc::pipe2(sync_pipe.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        eprintln!("pipe2: {}", std::io::Error::last_os_error());
+        safe_eprintln!("pipe2: {}", std::io::Error::last_os_error());
         return ExitCode::from(1);
     }
 
     let child = unsafe { libc::fork() };
     if child < 0 {
-        eprintln!("fork: {}", std::io::Error::last_os_error());
+        safe_eprintln!("fork: {}", std::io::Error::last_os_error());
         return ExitCode::from(1);
     }
 
@@ -4835,7 +4871,7 @@ fn main() -> ExitCode {
         )
     };
     if seize_rc != 0 {
-        eprintln!(
+        safe_eprintln!(
             "caracal-tracebox: PTRACE_SEIZE: {}",
             std::io::Error::last_os_error()
         );
@@ -4855,7 +4891,7 @@ fn main() -> ExitCode {
         ) {
             Ok(srv) => {
                 if cfg.verbose {
-                    eprintln!(
+                    safe_eprintln!(
                         "caracal-tracebox: late-binds listening on {}",
                         sock_path.display()
                     );
@@ -4863,7 +4899,7 @@ fn main() -> ExitCode {
                 Some(srv)
             }
             Err(e) => {
-                eprintln!(
+                safe_eprintln!(
                     "caracal-tracebox: late-binds listen failed ({}): {}",
                     sock_path.display(),
                     std::io::Error::from_raw_os_error(-e)
@@ -5010,7 +5046,7 @@ fn main() -> ExitCode {
                     }
                 } else if let Some(real_exe) = readlink_raw(&format!("/proc/{pid}/exe")) {
                     if real_exe != cfg.loader_path {
-                        eprintln!(
+                        safe_eprintln!(
                             "caracal-tracebox: pid {pid} exec'd {} bypassing loader; killing",
                             String::from_utf8_lossy(&real_exe)
                         );
@@ -5166,7 +5202,7 @@ fn main() -> ExitCode {
                     ps.deferred_signals.push(fwd_sig);
                 }
                 (libc::PTRACE_SYSCALL, 0)
-            } else if ps.pend != Pend::None {
+            } else if ps.pend != Pend::None && ps.pend != Pend::ShmatOpenSeccomp {
                 (libc::PTRACE_SYSCALL, fwd_sig)
             } else {
                 (libc::PTRACE_CONT, fwd_sig)
@@ -5180,10 +5216,10 @@ fn main() -> ExitCode {
     }
 
     if cfg.verbose && used_ptrace_fallback() {
-        eprintln!("caracal-tracebox: used PTRACE_PEEKDATA/POKEDATA fallback");
+        safe_eprintln!("caracal-tracebox: used PTRACE_PEEKDATA/POKEDATA fallback");
     }
     if let Some(prof) = profiler {
-        eprint!("{}", prof.format_report(20));
+        safe_eprint!("{}", prof.format_report(20));
     }
     ExitCode::from((exit_code & 0xff) as u8)
 }
@@ -5247,7 +5283,7 @@ type PtraceRequest = libc::c_int;
 type PtraceRequest = libc::c_uint;
 
 fn resume_req_for(ps: Option<&ProcState>) -> PtraceRequest {
-    if ps.is_some_and(|p| p.pend != Pend::None) {
+    if ps.is_some_and(|p| !matches!(p.pend, Pend::None | Pend::ShmatOpenSeccomp)) {
         libc::PTRACE_SYSCALL
     } else {
         libc::PTRACE_CONT
@@ -6558,5 +6594,18 @@ mod tests {
         assert!(!can_skip_exit_regs_get(Pend::Readlink, false));
         assert!(!can_skip_exit_regs_get(Pend::StatFixup, false));
         assert!(!can_skip_exit_regs_get(Pend::RestoreOne, false));
+    }
+
+    #[test]
+    fn resume_req_for_uses_cont_for_none_and_shmat_open_seccomp() {
+        assert_eq!(resume_req_for(None), libc::PTRACE_CONT);
+        let mut ps = ProcState::new(1234, Vec::new());
+        assert_eq!(resume_req_for(Some(&ps)), libc::PTRACE_CONT);
+        ps.pend = Pend::ShmatOpenSeccomp;
+        assert_eq!(resume_req_for(Some(&ps)), libc::PTRACE_CONT);
+        ps.pend = Pend::ShmatOpenExit;
+        assert_eq!(resume_req_for(Some(&ps)), libc::PTRACE_SYSCALL);
+        ps.pend = Pend::RecvmsgCred;
+        assert_eq!(resume_req_for(Some(&ps)), libc::PTRACE_SYSCALL);
     }
 }

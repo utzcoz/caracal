@@ -394,7 +394,7 @@ impl XwaylandWm {
                 }
                 Ok(None) => return events,
                 Err(()) => {
-                    eprintln!("caracal-compositor: Xwayland WM setup failed");
+                    safe_eprintln!("caracal-compositor: Xwayland WM setup failed");
                     self.close();
                     return events;
                 }
@@ -692,7 +692,9 @@ impl XwaylandManager {
         let ime_listen_fd = match bind_unix_listener(&ime_sock_path) {
             Ok(fd) => fd,
             Err(e) => {
-                eprintln!("caracal-compositor: warning: failed to bind {ime_sock_path} (err={e})");
+                safe_eprintln!(
+                    "caracal-compositor: warning: failed to bind {ime_sock_path} (err={e})"
+                );
                 -1
             }
         };
@@ -768,7 +770,9 @@ impl XwaylandManager {
 
     fn try_spawn_xwayland(wayland_display: &str) -> (Option<Child>, Option<XwaylandWm>) {
         if !Path::new(XWAYLAND_BIN).exists() {
-            eprintln!("caracal-compositor: CARACAL_XWAYLAND=1 set but {XWAYLAND_BIN} not found");
+            safe_eprintln!(
+                "caracal-compositor: CARACAL_XWAYLAND=1 set but {XWAYLAND_BIN} not found"
+            );
             return (None, None);
         }
         let _ = std::fs::create_dir_all("/tmp/.X11-unix");
@@ -781,7 +785,7 @@ impl XwaylandManager {
         }
         let mut fds = [-1 as RawFd; 2];
         if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, fds.as_mut_ptr()) } != 0 {
-            eprintln!("caracal-compositor: failed to create Xwayland WM socketpair");
+            safe_eprintln!("caracal-compositor: failed to create Xwayland WM socketpair");
             return (None, None);
         }
         let wm_fd = fds[0];
@@ -808,7 +812,7 @@ impl XwaylandManager {
         }
         match res {
             Ok(child) => {
-                eprintln!(
+                safe_eprintln!(
                     "caracal-compositor: started rootless Xwayland {display_num} pid={}",
                     child.id()
                 );
@@ -818,7 +822,7 @@ impl XwaylandManager {
                 unsafe {
                     libc::close(wm_fd);
                 }
-                eprintln!("caracal-compositor: failed to spawn {XWAYLAND_BIN}: {e}");
+                safe_eprintln!("caracal-compositor: failed to spawn {XWAYLAND_BIN}: {e}");
                 (None, None)
             }
         }
