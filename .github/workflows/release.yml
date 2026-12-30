@@ -40,8 +40,11 @@ jobs:
         run: ./build/host/test_gpu_host
       - name: Check shell script syntax
         run: bash -n prebuilts/*.sh scripts/*.sh
-      - name: Run V4L2 bridge test
-        run: LD_PRELOAD=./build/host/libcaracal_shim.so ./build/host/test_v4l2_bridge
+      - name: Run V4L2 bridge test (via tracebox)
+        run: |
+          V4L2_DIR="$(mktemp -d)"
+          trap 'rm -rf "${V4L2_DIR}"' EXIT
+          CARACAL_CAPS_DIR="${V4L2_DIR}" ./build/host/libcaracal_tracebox.so -r / -l ./build/host/libcaracal_loader.so -- ./build/host/test_v4l2_bridge
       - name: Verify signed app catalog
         run: ./catalog/verify-catalog.sh
 

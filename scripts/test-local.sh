@@ -170,8 +170,11 @@ echo "=== 14. GPU host 14-opcode test + prebuilts syntax check ==="
 bash -n "${ROOT}"/prebuilts/*.sh
 echo "  -> prebuilts shell syntax OK"
 
-echo "=== 15. V4L2 virtual camera bridge + signed catalog verification ==="
-LD_PRELOAD="${OUT}/libcaracal_shim.so" "${OUT}/test_v4l2_bridge"
+echo "=== 15. V4L2 virtual camera bridge (via tracebox) + signed catalog verification ==="
+v4l2_dir="$(mktemp -d)"
+CARACAL_CAPS_DIR="${v4l2_dir}" "${OUT}/libcaracal_tracebox.so" -r / -l "${OUT}/libcaracal_loader.so" -- "${OUT}/test_v4l2_bridge"
+rm -rf "${v4l2_dir}"
+"${TRACEBOX[@]}" -- /usr/bin/env CARACAL_CAPS_DIR=/tmp /usr/local/bin/test_v4l2_bridge
 sh -n "${ROOT}"/guest-overlay/usr/local/bin/caracal-*
 "${ROOT}/catalog/verify-catalog.sh"
 

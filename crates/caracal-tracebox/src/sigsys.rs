@@ -25,6 +25,7 @@ pub enum Pend {
     PeerCred,
     BindAlias,
     ChdirInvalidate,
+    V4l2Open,
 }
 
 impl Pend {
@@ -95,6 +96,9 @@ pub struct ProcState {
     pub bind_alias_target_guest: Vec<u8>,
     pub bind_alias_sock_host: Vec<u8>,
 
+    // Pending virtual /dev/video0 FIFO open awaiting syscall exit.
+    pub v4l2_pending_open: Option<crate::v4l2::PendingV4l2Open>,
+
     // Reusable scratch buffers for hot-path syscall path translation.
     pub guest_path_buf: Vec<u8>,
     pub host_path_buf: Vec<u8>,
@@ -153,6 +157,7 @@ impl ProcState {
             bind_alias_link_host: Vec::new(),
             bind_alias_target_guest: Vec::new(),
             bind_alias_sock_host: Vec::new(),
+            v4l2_pending_open: None,
             guest_path_buf: Vec::with_capacity(256),
             host_path_buf: Vec::with_capacity(256),
             resolved_guest_buf: Vec::with_capacity(256),
@@ -194,12 +199,14 @@ impl ProcState {
         self.link_old_host.clear();
         self.link_new_host.clear();
         self.link_follow = false;
+        self.v4l2_pending_open = None;
         self.sigsys_restore_regs = None;
     }
 }
 
 impl Drop for ProcState {
     fn drop(&mut self) {
+        self.v4l2_pending_open = None;
         self.close_mmap_fd();
     }
 }

@@ -5,6 +5,7 @@ mod mem_io;
 mod path_translate;
 mod seccomp;
 mod sigsys;
+mod v4l2;
 
 use arch::{
     regs_get, regs_get_arg, regs_get_nr, regs_get_ret, regs_get_sp, regs_rewind_syscall, regs_set,
@@ -796,6 +797,7 @@ impl ExecMmapCache {
 struct RunnerCfg {
     paths: Arc<Mutex<PathCtx>>,
     rootfs_bytes: Vec<u8>,
+    v4l2: v4l2::V4l2Manager,
     vlinks: Mutex<VirtualLinks>,
     vlinks_nonempty: AtomicBool,
     exec_mmap_cache: Mutex<ExecMmapCache>,
@@ -2344,6 +2346,16 @@ fn handle_seccomp_stop_inner(
         return;
     }
 
+    if nr == libc::SYS_ioctl {
+        let fd = regs_get_arg(&cr, 0) as libc::c_int;
+        let cmd = regs_get_arg(&cr, 1) as u32;
+        let arg = regs_get_arg(&cr, 2);
+        if let Some(ret) = cfg.v4l2.handle_ioctl(ps.pid, fd, cmd, arg) {
+            handle_emulate_ret(ps, &mut cr, ret);
+        }
+        return;
+    }
+
     if cfg!(target_os = "android") && nr == libc::SYS_fchmod {
         let fd = regs_get_arg(&cr, 0) as libc::c_int;
         if is_android_devpts_fd(ps.pid, fd) {
@@ -2790,6 +2802,60 @@ fn handle_seccomp_stop_inner(
             ps.host_path_buf = host_buf;
             return;
         }
+        if matches!(nr, libc::SYS_openat | SYS_OPENAT2)
+            && is_v4l2_video0_guest_path(cfg, ps.pid, dirfd, &guest_buf)
+        {
+            match cfg
+                .v4l2
+                .prepare_open(ps.pid, &cfg.rootfs_bytes, &cfg.lock_paths())
+            {
+                Ok(pending) => {
+                    let fifo_flags = (open_flags
+                        & !((libc::O_ACCMODE
+                            | libc::O_CREAT
+                            | libc::O_TRUNC
+                            | libc::O_APPEND
+                            | libc::O_EXCL) as u64))
+                        | (libc::O_RDONLY as u64);
+                    let write_ok = mem_write_cstr(ps.pid, scratch, &pending.fifo_path).is_ok();
+                    if nr == libc::SYS_openat {
+                        if write_ok {
+                            regs_set_arg(&mut cr, 1, scratch);
+                            regs_set_arg(&mut cr, 2, fifo_flags);
+                            let _ = regs_set(ps.pid, &cr);
+                            ps.restore_arg0_idx = Some(1);
+                            ps.restore_arg0_val = orig_ptr;
+                            ps.restore_arg1_idx = Some(2);
+                            ps.restore_arg1_val = arg2;
+                            ps.v4l2_pending_open = Some(pending);
+                            ps.pend = Pend::V4l2Open;
+                        } else {
+                            handle_emulate_ret(ps, &mut cr, -(libc::EFAULT as i64));
+                        }
+                    } else {
+                        let mut how = [0u8; 24];
+                        how[0..8].copy_from_slice(&fifo_flags.to_ne_bytes());
+                        if write_ok && mem_write(ps.pid, scratch2, &how).is_ok() {
+                            regs_set_arg(&mut cr, 1, scratch);
+                            regs_set_arg(&mut cr, 2, scratch2);
+                            let _ = regs_set(ps.pid, &cr);
+                            ps.restore_arg0_idx = Some(1);
+                            ps.restore_arg0_val = orig_ptr;
+                            ps.restore_arg1_idx = Some(2);
+                            ps.restore_arg1_val = arg2;
+                            ps.v4l2_pending_open = Some(pending);
+                            ps.pend = Pend::V4l2Open;
+                        } else {
+                            handle_emulate_ret(ps, &mut cr, -(libc::EFAULT as i64));
+                        }
+                    }
+                }
+                Err(e) => handle_emulate_ret(ps, &mut cr, e as i64),
+            }
+            ps.guest_path_buf = guest_buf;
+            ps.host_path_buf = host_buf;
+            return;
+        }
         if cfg!(target_os = "android")
             && matches!(
                 nr,
@@ -3098,11 +3164,45 @@ fn handle_seccomp_stop_inner(
     }
 
     #[cfg(target_arch = "x86_64")]
-    if cfg!(target_os = "android") && nr == libc::SYS_open {
+    if nr == libc::SYS_open {
         let orig_ptr = regs_get_arg(&cr, 0);
         if orig_ptr != 0 {
             if let Ok(gp) = mem_read_cstr(ps.pid, orig_ptr, PATH_MAX) {
-                if is_android_selinux_blocked_open(cfg, ps.pid, libc::AT_FDCWD, &gp) {
+                if is_v4l2_video0_guest_path(cfg, ps.pid, libc::AT_FDCWD, &gp) {
+                    let orig_flags = regs_get_arg(&cr, 1);
+                    match cfg
+                        .v4l2
+                        .prepare_open(ps.pid, &cfg.rootfs_bytes, &cfg.lock_paths())
+                    {
+                        Ok(pending) => {
+                            let fifo_flags = (orig_flags
+                                & !((libc::O_ACCMODE
+                                    | libc::O_CREAT
+                                    | libc::O_TRUNC
+                                    | libc::O_APPEND
+                                    | libc::O_EXCL) as u64))
+                                | (libc::O_RDONLY as u64);
+                            if mem_write_cstr(ps.pid, scratch, &pending.fifo_path).is_ok() {
+                                regs_set_arg(&mut cr, 0, scratch);
+                                regs_set_arg(&mut cr, 1, fifo_flags);
+                                let _ = regs_set(ps.pid, &cr);
+                                ps.restore_arg0_idx = Some(0);
+                                ps.restore_arg0_val = orig_ptr;
+                                ps.restore_arg1_idx = Some(1);
+                                ps.restore_arg1_val = orig_flags;
+                                ps.v4l2_pending_open = Some(pending);
+                                ps.pend = Pend::V4l2Open;
+                            } else {
+                                handle_emulate_ret(ps, &mut cr, -(libc::EFAULT as i64));
+                            }
+                        }
+                        Err(e) => handle_emulate_ret(ps, &mut cr, e as i64),
+                    }
+                    return;
+                }
+                if cfg!(target_os = "android")
+                    && is_android_selinux_blocked_open(cfg, ps.pid, libc::AT_FDCWD, &gp)
+                {
                     handle_emulate_ret(ps, &mut cr, -(libc::EACCES as i64));
                     return;
                 }
@@ -3418,6 +3518,42 @@ fn handle_seccomp_stop_inner(
             }
         }
     }
+}
+
+fn is_v4l2_video0_guest_path(
+    cfg: &RunnerCfg,
+    pid: libc::pid_t,
+    dirfd: libc::c_int,
+    guest_buf: &[u8],
+) -> bool {
+    if guest_buf == b"/dev/video0" {
+        return true;
+    }
+    if !guest_buf.ends_with(b"video0") {
+        return false;
+    }
+    let resolved = if guest_buf.first() == Some(&b'/') {
+        path_translate::path_normalize(guest_buf).ok()
+    } else if dirfd == libc::AT_FDCWD {
+        readlink_raw(&format!("/proc/{pid}/cwd")).and_then(|cwd| {
+            let mut joined = cfg.lock_paths().host_to_guest(&cwd);
+            if joined.last() != Some(&b'/') {
+                joined.push(b'/');
+            }
+            joined.extend_from_slice(guest_buf);
+            path_translate::path_normalize(&joined).ok()
+        })
+    } else {
+        readlink_proc_fd(pid, dirfd).and_then(|base| {
+            let mut joined = cfg.lock_paths().host_to_guest(&base);
+            if joined.last() != Some(&b'/') {
+                joined.push(b'/');
+            }
+            joined.extend_from_slice(guest_buf);
+            path_translate::path_normalize(&joined).ok()
+        })
+    };
+    resolved.as_deref() == Some(b"/dev/video0".as_slice())
 }
 
 fn can_skip_exit_regs_get(kind: Pend, has_sigsys_restore: bool) -> bool {
@@ -3772,6 +3908,30 @@ fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
             ps.peercred_len_addr = 0;
             false
         }
+        Pend::V4l2Open => {
+            let mut dirty = false;
+            if let Some(idx) = ps.restore_arg0_idx.take() {
+                if !(cfg!(target_arch = "aarch64") && idx == 0) {
+                    regs_set_arg(&mut cr, idx, ps.restore_arg0_val);
+                    dirty = true;
+                }
+                ps.restore_arg0_val = 0;
+            }
+            if let Some(idx) = ps.restore_arg1_idx.take() {
+                if !(cfg!(target_arch = "aarch64") && idx == 0) {
+                    regs_set_arg(&mut cr, idx, ps.restore_arg1_val);
+                    dirty = true;
+                }
+                ps.restore_arg1_val = 0;
+            }
+            if dirty {
+                let _ = regs_set(ps.pid, &cr);
+            }
+            if let Some(pending) = ps.v4l2_pending_open.take() {
+                cfg.v4l2.finish_open(pending, regs_get_ret(&cr));
+            }
+            false
+        }
     };
     if !need_more {
         if let Some(mut saved) = ps.sigsys_restore_regs.take() {
@@ -3989,6 +4149,7 @@ fn main() -> ExitCode {
     let cfg = RunnerCfg {
         paths,
         rootfs_bytes,
+        v4l2: v4l2::V4l2Manager::new(),
         vlinks: Mutex::new(VirtualLinks::default()),
         vlinks_nonempty: AtomicBool::new(false),
         exec_mmap_cache: Mutex::new(ExecMmapCache::new()),
@@ -4155,6 +4316,9 @@ fn main() -> ExitCode {
 
     unsafe {
         libc::close(sync_pipe[0]);
+        // Ignore SIGPIPE only in the tracer parent (never before fork) so guest
+        // children keep default SIG_DFL while the V4L2 FIFO pump handles EPIPE.
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
     }
     let ptrace_opts = PTRACE_O_TRACESECCOMP
         | PTRACE_O_TRACEFORK
@@ -4685,6 +4849,7 @@ fn profile_syscall_name(nr: libc::c_long) -> String {
         libc::SYS_lremovexattr => "lremovexattr",
         libc::SYS_bind => "bind",
         libc::SYS_connect => "connect",
+        libc::SYS_ioctl => "ioctl",
         libc::SYS_fstat => "fstat",
         libc::SYS_mmap => "mmap",
         libc::SYS_mprotect => "mprotect",
@@ -5511,6 +5676,7 @@ mod tests {
         let cfg = RunnerCfg {
             paths: Arc::new(Mutex::new(paths)),
             rootfs_bytes,
+            v4l2: v4l2::V4l2Manager::new(),
             vlinks: Mutex::new(VirtualLinks::default()),
             vlinks_nonempty: AtomicBool::new(false),
             exec_mmap_cache: Mutex::new(ExecMmapCache::new()),
@@ -5744,6 +5910,7 @@ mod tests {
         let cfg = RunnerCfg {
             paths: Arc::new(Mutex::new(paths)),
             rootfs_bytes,
+            v4l2: v4l2::V4l2Manager::new(),
             vlinks: Mutex::new(VirtualLinks::default()),
             vlinks_nonempty: AtomicBool::new(false),
             exec_mmap_cache: Mutex::new(ExecMmapCache::new()),

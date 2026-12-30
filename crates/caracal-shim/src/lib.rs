@@ -9,7 +9,6 @@
 //! independent processes without relying on pthread ABI layout.
 
 mod ucred;
-mod v4l2;
 
 use core::ffi::{c_char, c_int, c_long, c_ushort, c_void};
 use core::mem::{size_of, MaybeUninit};

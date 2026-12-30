@@ -1,4 +1,4 @@
-use core::ffi::{c_int, c_ulong, c_void};
+use core::ffi::{c_int, c_void};
 use core::mem::{offset_of, size_of, zeroed};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixListener;
@@ -13,11 +13,11 @@ const TEST_W: u32 = 640;
 const TEST_H: u32 = 480;
 const FRAME_LEN: usize = (TEST_W as usize) * (TEST_H as usize) * 2;
 
-const VIDIOC_QUERYCAP: c_ulong = 0x8068_5600;
-const VIDIOC_ENUM_FMT: c_ulong = 0xC040_5602;
-const VIDIOC_G_FMT: c_ulong = 0xC0D0_5604;
-const VIDIOC_S_FMT: c_ulong = 0xC0D0_5605;
-const VIDIOC_STREAMOFF: c_ulong = 0x4004_5613;
+const VIDIOC_QUERYCAP: libc::Ioctl = 0x8068_5600u32 as libc::Ioctl;
+const VIDIOC_ENUM_FMT: libc::Ioctl = 0xC040_5602u32 as libc::Ioctl;
+const VIDIOC_G_FMT: libc::Ioctl = 0xC0D0_5604u32 as libc::Ioctl;
+const VIDIOC_S_FMT: libc::Ioctl = 0xC0D0_5605u32 as libc::Ioctl;
+const VIDIOC_STREAMOFF: libc::Ioctl = 0x4004_5613u32 as libc::Ioctl;
 
 const V4L2_BUF_TYPE_VIDEO_CAPTURE: u32 = 1;
 const V4L2_CAP_VIDEO_CAPTURE: u32 = 0x0000_0001;
@@ -169,27 +169,39 @@ fn verify_passthrough(path: &Path) {
     assert!(!data.is_empty(), "passthrough file was empty");
 }
 
+fn last_errno() -> i32 {
+    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+}
+
 fn main() {
     let external_sock = parse_socket_arg();
-    let (temp_dir, mock_handle) = if let Some(sock) = external_sock {
+    let (temp_dir, cleanup_sock, mock_handle) = if let Some(sock) = external_sock {
         let parent = sock
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
         if sock.file_name().and_then(|s| s.to_str()) != Some("camera.sock") {
             eprintln!(
-                "warning: shim expects camera.sock under CARACAL_CAPS_DIR; got {}",
+                "warning: tracebox expects camera.sock under CARACAL_CAPS_DIR; got {}",
                 sock.display()
             );
         }
         std::env::set_var("CARACAL_CAPS_DIR", parent);
-        (None, None)
+        (None, None, None)
+    } else if let Some(existing_dir) = std::env::var_os("CARACAL_CAPS_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+    {
+        std::fs::create_dir_all(&existing_dir).expect("ensure CARACAL_CAPS_DIR");
+        let sock = existing_dir.join("camera.sock");
+        let h = spawn_mock_camera(sock.clone());
+        (None, Some(sock), Some(h))
     } else {
         let dir = create_temp_caps_dir();
         let sock = dir.join("camera.sock");
         std::env::set_var("CARACAL_CAPS_DIR", &dir);
         let h = spawn_mock_camera(sock);
-        (Some(dir), Some(h))
+        (Some(dir), None, Some(h))
     };
 
     let is_mock = mock_handle.is_some();
@@ -201,11 +213,7 @@ fn main() {
 
     unsafe {
         let vfd = libc::open(c"/dev/video0".as_ptr(), libc::O_RDWR);
-        assert!(
-            vfd >= 0,
-            "open(/dev/video0) failed: errno={}",
-            *libc::__errno_location()
-        );
+        assert!(vfd >= 0, "open(/dev/video0) failed: errno={}", last_errno());
 
         // VIDIOC_QUERYCAP
         let mut cap: V4l2Capability = zeroed();
@@ -240,7 +248,7 @@ fn main() {
             libc::ioctl(vfd, VIDIOC_ENUM_FMT, &mut desc1 as *mut V4l2FmtDesc),
             -1
         );
-        assert_eq!(*libc::__errno_location(), libc::EINVAL);
+        assert_eq!(last_errno(), libc::EINVAL);
 
         // VIDIOC_S_FMT(640x480 YUYV)
         let mut fmt: V4l2Format = zeroed();
@@ -271,16 +279,30 @@ fn main() {
         assert_eq!(gfmt.pix.height, TEST_H);
         assert_eq!(gfmt.pix.sizeimage, FRAME_LEN as u32);
 
-        // read() one full frame (lazy connect if VIDIOC_STREAMON not called).
+        // read() one full frame (handles FIFO short reads cleanly).
         let mut frame = vec![0u8; FRAME_LEN];
-        let n = libc::read(vfd, frame.as_mut_ptr().cast::<c_void>(), frame.len());
-        assert!(
-            n > 0,
-            "read(/dev/video0) failed: n={n} errno={}",
-            *libc::__errno_location()
-        );
+        let mut total = 0usize;
+        while total < FRAME_LEN {
+            let n = libc::read(
+                vfd,
+                frame[total..].as_mut_ptr().cast::<c_void>(),
+                FRAME_LEN - total,
+            );
+            if n < 0 {
+                let err = last_errno();
+                if err == libc::EINTR {
+                    continue;
+                }
+                panic!("read(/dev/video0) failed: total={total} n={n} errno={err}");
+            }
+            if n == 0 {
+                break;
+            }
+            total += n as usize;
+        }
+        assert!(total > 0, "read(/dev/video0) returned EOF immediately");
         if is_mock {
-            assert_eq!(n as usize, FRAME_LEN, "short frame read in mock mode");
+            assert_eq!(total, FRAME_LEN, "short frame read in mock mode");
             for (i, &b) in frame.iter().enumerate() {
                 assert_eq!(b, pattern_byte(i), "frame byte mismatch at {i}");
             }
@@ -289,13 +311,14 @@ fn main() {
         // close() tears down camera.sock immediately.
         assert_eq!(libc::close(vfd), 0, "close(/dev/video0) failed");
 
-        // Also test VIDIOC_STREAMOFF path with a quick open/close if needed? (keep single
-        // mock connection so mock mode asserts teardown directly on close.)
         let _ = VIDIOC_STREAMOFF as c_int;
     }
 
     if let Some(h) = mock_handle {
         h.join().expect("mock camera thread panicked");
+    }
+    if let Some(sock) = cleanup_sock {
+        let _ = std::fs::remove_file(sock);
     }
     if let Some(dir) = temp_dir {
         let _ = std::fs::remove_dir_all(dir);

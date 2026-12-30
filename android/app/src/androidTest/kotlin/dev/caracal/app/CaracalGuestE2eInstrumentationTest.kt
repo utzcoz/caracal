@@ -263,7 +263,6 @@ class CaracalGuestE2eInstrumentationTest {
                     "${capsDir.absolutePath}:$GUEST_CAPS_DIR",
                     "--",
                     "/usr/bin/env",
-                    "LD_PRELOAD=/usr/local/lib/libcaracal_shim.so",
                     "CARACAL_CAPS_DIR=$GUEST_CAPS_DIR",
                     bin,
                     "--socket",

@@ -1,3 +1,5 @@
+use crate::v4l2::V4L2_IOCTL_CMDS;
+
 const BPF_LD: u16 = 0x00;
 const BPF_JMP: u16 = 0x05;
 const BPF_RET: u16 = 0x06;
@@ -81,7 +83,8 @@ enum SpecialRule {
     MmapAnonExec,
     MprotectAnonExec,
     PrctlDumpable,
-    IoctlVfat,
+    IoctlAndroid,
+    IoctlHost,
     SocketAndroid,
     SocketHost,
     XattrEopnotsupp,
@@ -193,7 +196,7 @@ fn emit_bst(
     rules: &[(u32, RuleKind)],
     allow_lbl: usize,
     trace_lbl: usize,
-    special_lbls: &[Option<usize>; 8],
+    special_lbls: &[Option<usize>; 9],
 ) {
     if rules.is_empty() {
         b.ret(SECCOMP_RET_ALLOW);
@@ -215,6 +218,25 @@ fn emit_bst(
     emit_bst(b, &rules[..mid], allow_lbl, trace_lbl, special_lbls);
     b.bind(right_lbl);
     emit_bst(b, &rules[mid..], allow_lbl, trace_lbl, special_lbls);
+}
+
+fn emit_u32_bst(b: &mut BpfBuilder, entries: &[(u32, Target)], miss_target: Target) {
+    if entries.is_empty() {
+        b.ret(SECCOMP_RET_ALLOW);
+        return;
+    }
+    if entries.len() == 1 {
+        let (val, target) = entries[0];
+        b.jmp(BPF_JEQ, val, target, miss_target);
+        return;
+    }
+    let mid = entries.len() / 2;
+    let pivot = entries[mid].0;
+    let right_lbl = b.new_label();
+    b.jmp(BPF_JGE, pivot, Target::Label(right_lbl), Target::Next);
+    emit_u32_bst(b, &entries[..mid], miss_target);
+    b.bind(right_lbl);
+    emit_u32_bst(b, &entries[mid..], miss_target);
 }
 
 fn collect_rules(
@@ -338,7 +360,8 @@ fn collect_rules(
 
     // On Android, trace fchmod so setattr on /dev/pts/* can be emulated as success
     // without hitting untrusted_app_all_devpts SELinux denials during PTY setup.
-    // Reject VFAT/MSDOS ioctl probes (used by Wine) with ENOTTY.
+    // Trap only the 6 virtual V4L2 ioctl commands on all platforms, and also
+    // reject VFAT/MSDOS ioctl probes (used by Wine) with ENOTTY on Android.
     if android_restrictions {
         // Android app_data_file does not expose Linux fscaps/ACLs and leaks host
         // security.selinux labels; returning EOPNOTSUPP in BPF avoids trapping
@@ -358,7 +381,12 @@ fn collect_rules(
         rules.push((libc::SYS_fchmod as u32, RuleKind::Trace));
         rules.push((
             libc::SYS_ioctl as u32,
-            RuleKind::Special(SpecialRule::IoctlVfat),
+            RuleKind::Special(SpecialRule::IoctlAndroid),
+        ));
+    } else {
+        rules.push((
+            libc::SYS_ioctl as u32,
+            RuleKind::Special(SpecialRule::IoctlHost),
         ));
     }
 
@@ -396,7 +424,7 @@ fn build_seccomp_filter_inner(
     let mut b = BpfBuilder::new();
     let trace_lbl = b.new_label();
     let allow_lbl = b.new_label();
-    let mut special_lbls = [None; 8];
+    let mut special_lbls = [None; 9];
     for &(_, kind) in &rules {
         if let RuleKind::Special(sp) = kind {
             special_lbls[sp as usize] = Some(b.new_label());
@@ -484,21 +512,35 @@ fn build_seccomp_filter_inner(
         );
     }
 
-    // Reject VFAT/MSDOS ioctl probes with ENOTTY on Android.
-    if let Some(lbl) = special_lbls[SpecialRule::IoctlVfat as usize] {
+    // Trace the 6 V4L2 ioctl commands on all platforms, and reject VFAT/MSDOS
+    // ioctl probes with ENOTTY on Android.
+    if let Some(lbl) = special_lbls[SpecialRule::IoctlAndroid as usize] {
         b.bind(lbl);
         b.ld_abs(OFF_ARGS_1);
         let enotty_lbl = b.new_label();
-        for (i, &cmd) in VFAT_IOCTL_CMDS.iter().enumerate() {
-            let jf = if i + 1 == VFAT_IOCTL_CMDS.len() {
-                Target::Label(allow_lbl)
-            } else {
-                Target::Next
-            };
-            b.jmp(BPF_JEQ, cmd, Target::Label(enotty_lbl), jf);
+        let mut entries: Vec<(u32, Target)> =
+            Vec::with_capacity(V4L2_IOCTL_CMDS.len() + VFAT_IOCTL_CMDS.len());
+        for &cmd in &V4L2_IOCTL_CMDS {
+            entries.push((cmd, Target::Label(trace_lbl)));
         }
+        for &cmd in &VFAT_IOCTL_CMDS {
+            entries.push((cmd, Target::Label(enotty_lbl)));
+        }
+        entries.sort_by_key(|(cmd, _)| *cmd);
+        emit_u32_bst(&mut b, &entries, Target::Label(allow_lbl));
         b.bind(enotty_lbl);
         b.ret(SECCOMP_RET_ERRNO | (libc::ENOTTY as u32));
+    }
+
+    if let Some(lbl) = special_lbls[SpecialRule::IoctlHost as usize] {
+        b.bind(lbl);
+        b.ld_abs(OFF_ARGS_1);
+        let mut entries: Vec<(u32, Target)> = V4L2_IOCTL_CMDS
+            .iter()
+            .map(|&cmd| (cmd, Target::Label(trace_lbl)))
+            .collect();
+        entries.sort_by_key(|(cmd, _)| *cmd);
+        emit_u32_bst(&mut b, &entries, Target::Label(allow_lbl));
     }
 
     if let Some(lbl) = special_lbls[SpecialRule::SocketAndroid as usize] {
@@ -677,9 +719,19 @@ mod tests {
                     SECCOMP_RET_ALLOW
                 }
             }
-            RuleKind::Special(SpecialRule::IoctlVfat) => {
-                if VFAT_IOCTL_CMDS.contains(&(args[1] as u32)) {
+            RuleKind::Special(SpecialRule::IoctlAndroid) => {
+                let cmd = args[1] as u32;
+                if V4L2_IOCTL_CMDS.contains(&cmd) {
+                    SECCOMP_RET_TRACE
+                } else if VFAT_IOCTL_CMDS.contains(&cmd) {
                     SECCOMP_RET_ERRNO | (libc::ENOTTY as u32)
+                } else {
+                    SECCOMP_RET_ALLOW
+                }
+            }
+            RuleKind::Special(SpecialRule::IoctlHost) => {
+                if V4L2_IOCTL_CMDS.contains(&(args[1] as u32)) {
+                    SECCOMP_RET_TRACE
                 } else {
                     SECCOMP_RET_ALLOW
                 }
@@ -740,6 +792,13 @@ mod tests {
             [libc::PR_SET_DUMPABLE as u64, 0, 0, 0, 0, 0],
             [libc::PR_SET_DUMPABLE as u64, 1, 0, 0, 0, 0],
             [3, u64::from(VFAT_IOCTL_CMDS[0]), 0, 0, 0, 0],
+            [3, u64::from(V4L2_IOCTL_CMDS[0]), 0, 0, 0, 0],
+            [3, u64::from(V4L2_IOCTL_CMDS[1]), 0, 0, 0, 0],
+            [3, u64::from(V4L2_IOCTL_CMDS[2]), 0, 0, 0, 0],
+            [3, u64::from(V4L2_IOCTL_CMDS[3]), 0, 0, 0, 0],
+            [3, u64::from(V4L2_IOCTL_CMDS[4]), 0, 0, 0, 0],
+            [3, u64::from(V4L2_IOCTL_CMDS[5]), 0, 0, 0, 0],
+            [3, libc::TIOCGWINSZ, 0, 0, 0, 0],
             [
                 libc::AF_NETLINK as u64,
                 libc::SOCK_RAW as u64,
@@ -1009,6 +1068,32 @@ mod tests {
                 ),
                 enotty_ret
             );
+            assert_eq!(
+                eval_bpf(
+                    &base,
+                    libc::SYS_ioctl as u32,
+                    [3, u64::from(cmd), 0, 0, 0, 0],
+                ),
+                SECCOMP_RET_ALLOW
+            );
+        }
+        for &cmd in &V4L2_IOCTL_CMDS {
+            assert_eq!(
+                eval_bpf(
+                    &android_nl,
+                    libc::SYS_ioctl as u32,
+                    [3, u64::from(cmd), 0, 0, 0, 0],
+                ),
+                SECCOMP_RET_TRACE
+            );
+            assert_eq!(
+                eval_bpf(
+                    &base,
+                    libc::SYS_ioctl as u32,
+                    [3, u64::from(cmd), 0, 0, 0, 0],
+                ),
+                SECCOMP_RET_TRACE
+            );
         }
         assert_eq!(
             eval_bpf(
@@ -1022,7 +1107,7 @@ mod tests {
             eval_bpf(
                 &base,
                 libc::SYS_ioctl as u32,
-                [3, u64::from(VFAT_IOCTL_CMDS[0]), 0, 0, 0, 0],
+                [0, libc::TIOCGWINSZ, 0, 0, 0, 0],
             ),
             SECCOMP_RET_ALLOW
         );

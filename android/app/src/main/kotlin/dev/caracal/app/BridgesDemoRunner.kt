@@ -156,7 +156,6 @@ internal class BridgesDemoRunner(
                 listOf(
                     "--",
                     "/usr/bin/env",
-                    "LD_PRELOAD=/usr/local/lib/libcaracal_shim.so",
                     "CARACAL_CAPS_DIR=$GUEST_CAPS_DIR",
                     bin,
                     "--socket",
