@@ -1,13 +1,17 @@
 package dev.caracal.backend.tracebox
 
 import android.content.Context
+import android.content.res.AssetManager
 import android.system.Os
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Paths
+import java.security.MessageDigest
 
 /**
  * Manages versioned Caracal guest runtime overlays and structural rootfs migrations while keeping user data
@@ -19,6 +23,15 @@ object SubsystemMigrator {
     const val DEFAULT_UID = 1000
     const val DEFAULT_HOME = "/home/caracal"
     private const val PROTO_VERSION = 1
+    private val IN_PROCESS_LOCK = Any()
+
+    data class CompositorVersionInfo(
+        val component: String,
+        val protoVersion: Int,
+        val minProtoVersion: Int,
+        val maxProtoVersion: Int,
+        val abi: String,
+    )
 
     data class MigrationStatus(
         val migrated: Boolean,
@@ -37,32 +50,67 @@ object SubsystemMigrator {
 
     fun ensureStandardUserAndMigrateRoot(rootfsDir: File): Int = UserAccountMigrator.apply(rootfsDir)
 
+    fun parseCompositorVersionJson(output: String): CompositorVersionInfo? =
+        CompositorVersionParser.parse(output)
+
+    fun computeBundledRuntimeDigest(context: Context): String = AssetDigestCollector.compute(context)
+
+    fun needsMigration(
+        schemaVersion: Int,
+        recordedCode: Long?,
+        apkVersionCode: Long,
+        runtimePresent: Boolean,
+        recordedDigest: String? = null,
+        bundledDigest: String = "",
+    ): Boolean {
+        val digestStale = bundledDigest.isNotEmpty() && recordedDigest != bundledDigest
+        return schemaVersion < CURRENT_SCHEMA_VERSION ||
+            recordedCode != apkVersionCode ||
+            !runtimePresent ||
+            digestStale
+    }
+
     fun migrateIfNeeded(
         context: Context,
         rootfsDir: File,
         apkVersionCode: Long,
         apkVersionName: String,
+        expectedProtoVersion: Int = PROTO_VERSION,
+        onBeforeMutate: () -> Unit = {},
+        verifyPostMigration: (File) -> String? = { null },
         onStep: (String) -> Unit = {},
     ): MigrationStatus {
-        val schemaVersion = readSchemaVersion(rootfsDir)
-        val recordedCode = RuntimeManifestIo.readApkVersionCode(rootfsDir)
-        val runtimePresent = RootfsProvisioner.isGuestRuntimePresent(rootfsDir)
-        return when {
-            !File(rootfsDir, "etc/debian_version").isFile ->
-                MigrationStatus(
-                    migrated = false,
-                    schemaVersion = 0,
+        if (!File(rootfsDir, "etc/debian_version").isFile) {
+            return MigrationStatus(
+                migrated = false,
+                schemaVersion = 0,
+                apkVersionCode = apkVersionCode,
+                summary = "Rootfs not initialized",
+            )
+        }
+        val bundledDigest = computeBundledRuntimeDigest(context)
+        return withMigrationLock(context.filesDir) {
+            val schemaVersion = readSchemaVersion(rootfsDir)
+            val recordedCode = RuntimeManifestIo.readApkVersionCode(rootfsDir)
+            val recordedDigest = RuntimeManifestIo.readRuntimeDigest(rootfsDir)
+            val runtimePresent = RootfsProvisioner.isGuestRuntimePresent(rootfsDir)
+            val required =
+                needsMigration(
+                    schemaVersion = schemaVersion,
+                    recordedCode = recordedCode,
                     apkVersionCode = apkVersionCode,
-                    summary = "Rootfs not initialized",
+                    runtimePresent = runtimePresent,
+                    recordedDigest = recordedDigest,
+                    bundledDigest = bundledDigest,
                 )
-            schemaVersion >= CURRENT_SCHEMA_VERSION && recordedCode == apkVersionCode && runtimePresent ->
+            if (!required) {
                 MigrationStatus(
                     migrated = false,
                     schemaVersion = schemaVersion,
                     apkVersionCode = apkVersionCode,
                     summary = "Runtime up to date",
                 )
-            else ->
+            } else {
                 performMigration(
                     MigrationRequest(
                         context = context,
@@ -71,11 +119,30 @@ object SubsystemMigrator {
                         schemaVersion = schemaVersion,
                         apkVersionCode = apkVersionCode,
                         apkVersionName = apkVersionName,
+                        expectedProtoVersion = expectedProtoVersion,
+                        bundledDigest = bundledDigest,
+                        onBeforeMutate = onBeforeMutate,
+                        verifyPostMigration = verifyPostMigration,
                         onStep = onStep,
                     ),
                 )
+            }
         }
     }
+
+    private fun <T> withMigrationLock(filesDir: File, block: () -> T): T =
+        synchronized(IN_PROCESS_LOCK) {
+            val lockFile = File(filesDir, "run/.migration.lock")
+            lockFile.parentFile?.mkdirs()
+            RandomAccessFile(lockFile, "rw").use { raf ->
+                val lock = raf.channel.lock()
+                try {
+                    block()
+                } finally {
+                    runCatching { lock.release() }
+                }
+            }
+        }
 
     private data class MigrationRequest(
         val context: Context,
@@ -84,11 +151,16 @@ object SubsystemMigrator {
         val schemaVersion: Int,
         val apkVersionCode: Long,
         val apkVersionName: String,
+        val expectedProtoVersion: Int,
+        val bundledDigest: String,
+        val onBeforeMutate: () -> Unit,
+        val verifyPostMigration: (File) -> String?,
         val onStep: (String) -> Unit,
     )
 
     private fun performMigration(request: MigrationRequest): MigrationStatus {
         val backupDir = File(request.context.filesDir, "runtime-backup/${request.recordedCode ?: 0L}")
+        request.onBeforeMutate()
         request.onStep("Backing up previous Caracal runtime...")
         RuntimeManifestIo.backupManagedFiles(request.rootfsDir, backupDir)
         return try {
@@ -107,16 +179,28 @@ object SubsystemMigrator {
                     apkVersionCode = request.apkVersionCode,
                     apkVersionName = request.apkVersionName,
                     arch = RootfsProvisioner.hostDebianArch(),
-                    protoVersion = PROTO_VERSION,
+                    protoVersion = request.expectedProtoVersion,
                     schemaVersion = newSchema,
+                    runtimeDigest = request.bundledDigest,
                 )
             writeTextAtomic(File(request.rootfsDir, RuntimeManifestIo.MANIFEST_REL_PATH), manifestJson)
-            MigrationStatus(
-                migrated = true,
-                schemaVersion = newSchema,
-                apkVersionCode = request.apkVersionCode,
-                summary = "Migrated runtime to ${request.apkVersionName} (${request.apkVersionCode})",
-            )
+            val verifyError = request.verifyPostMigration(request.rootfsDir)
+            if (verifyError != null) {
+                rollback(
+                    request.rootfsDir,
+                    backupDir,
+                    request.schemaVersion,
+                    request.recordedCode,
+                    verifyError,
+                )
+            } else {
+                MigrationStatus(
+                    migrated = true,
+                    schemaVersion = newSchema,
+                    apkVersionCode = request.apkVersionCode,
+                    summary = "Migrated runtime to ${request.apkVersionName} (${request.apkVersionCode})",
+                )
+            }
         } catch (e: IOException) {
             rollback(request.rootfsDir, backupDir, request.schemaVersion, request.recordedCode, e.message)
         } catch (e: SecurityException) {
@@ -396,6 +480,7 @@ private object RootHomeContentMigrator {
 internal object RuntimeManifestIo {
     const val MANIFEST_REL_PATH = "etc/caracal/runtime-manifest.json"
     private val APK_VERSION_CODE_REGEX = Regex(""""apkVersionCode"\s*:\s*(-?\d+)""")
+    private val RUNTIME_DIGEST_REGEX = Regex(""""runtimeDigest"\s*:\s*"([^"]*)"""")
 
     fun readApkVersionCode(rootfsDir: File): Long? {
         val file = File(rootfsDir, MANIFEST_REL_PATH)
@@ -406,19 +491,30 @@ internal object RuntimeManifestIo {
     fun parseApkVersionCode(jsonText: String): Long? =
         APK_VERSION_CODE_REGEX.find(jsonText)?.groupValues?.getOrNull(1)?.toLongOrNull()
 
+    fun readRuntimeDigest(rootfsDir: File): String? {
+        val file = File(rootfsDir, MANIFEST_REL_PATH)
+        val text = if (file.isFile) runCatching { file.readText(Charsets.UTF_8) }.getOrNull() else null
+        return text?.let(::parseRuntimeDigest)
+    }
+
+    fun parseRuntimeDigest(jsonText: String): String? =
+        RUNTIME_DIGEST_REGEX.find(jsonText)?.groupValues?.getOrNull(1)?.takeIf { it.isNotEmpty() }
+
     fun formatManifestJson(
         apkVersionCode: Long,
         apkVersionName: String,
         arch: String,
         protoVersion: Int,
         schemaVersion: Int,
+        runtimeDigest: String = "",
     ): String = buildString {
         appendLine("{")
         appendLine("""  "apkVersionCode": $apkVersionCode,""")
         appendLine("""  "apkVersionName": "${escapeJson(apkVersionName)}",""")
         appendLine("""  "arch": "${escapeJson(arch)}",""")
         appendLine("""  "protoVersion": $protoVersion,""")
-        appendLine("""  "schemaVersion": $schemaVersion""")
+        appendLine("""  "schemaVersion": $schemaVersion,""")
+        appendLine("""  "runtimeDigest": "${escapeJson(runtimeDigest)}"""")
         appendLine("}")
     }
 
@@ -480,4 +576,111 @@ internal object RuntimeManifestIo {
                 }
             }
         }
+}
+
+private object CompositorVersionParser {
+    private val COMPONENT_REGEX = Regex(""""component"\s*:\s*"([^"]+)"""")
+    private val PROTO_REGEX = Regex(""""protoVersion"\s*:\s*(\d+)""")
+    private val MIN_PROTO_REGEX = Regex(""""minProtoVersion"\s*:\s*(\d+)""")
+    private val MAX_PROTO_REGEX = Regex(""""maxProtoVersion"\s*:\s*(\d+)""")
+    private val ABI_REGEX = Regex(""""abi"\s*:\s*"([^"]+)"""")
+
+    fun parse(output: String): SubsystemMigrator.CompositorVersionInfo? {
+        val line =
+            output
+                .lineSequence()
+                .map { it.trim() }
+                .firstOrNull { it.startsWith('{') && it.endsWith('}') && it.contains("\"component\"") }
+                ?: return null
+        val component = COMPONENT_REGEX.find(line)?.groupValues?.getOrNull(1)
+        val abi = ABI_REGEX.find(line)?.groupValues?.getOrNull(1)
+        val proto = PROTO_REGEX.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val minProto = MIN_PROTO_REGEX.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val maxProto = MAX_PROTO_REGEX.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val versions =
+            if (proto != null && minProto != null && maxProto != null) {
+                Triple(proto, minProto, maxProto)
+            } else {
+                null
+            }
+        return if (component != null && abi != null && versions != null) {
+            SubsystemMigrator.CompositorVersionInfo(
+                component = component,
+                protoVersion = versions.first,
+                minProtoVersion = versions.second,
+                maxProtoVersion = versions.third,
+                abi = abi,
+            )
+        } else {
+            null
+        }
+    }
+}
+
+private object AssetDigestCollector {
+    private const val HASH_BUF_BYTES = 16 * 1024
+
+    fun compute(context: Context): String {
+        val assets = runCatching { context.assets }.getOrNull() ?: return ""
+        val paths = ArrayList<String>()
+        val roots = listOf("guest-overlay", "guest-bins/${RootfsProvisioner.hostDebianArch()}")
+        for (root in roots) {
+            runCatching { collectRoot(assets, root, paths) }
+        }
+        return if (paths.isEmpty()) {
+            ""
+        } else {
+            paths.sort()
+            hashAssetPaths(assets, paths)
+        }
+    }
+
+    private fun hashAssetPaths(assets: AssetManager, paths: List<String>): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(HASH_BUF_BYTES)
+        var hashedCount = 0
+        for (path in paths) {
+            val hashed = runCatching {
+                assets.open(path).use { input ->
+                    digest.update(path.toByteArray(Charsets.UTF_8))
+                    digest.update(0)
+                    hashStream(digest, input, buf)
+                    digest.update(0)
+                }
+                true
+            }
+                .getOrDefault(false)
+            if (hashed) hashedCount++
+        }
+        return if (hashedCount > 0) {
+            digest.digest().joinToString("") { "%02x".format(it) }
+        } else {
+            ""
+        }
+    }
+
+    private fun hashStream(digest: MessageDigest, input: InputStream, buf: ByteArray) {
+        while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            digest.update(buf, 0, n)
+        }
+    }
+
+    private fun collectRoot(assets: AssetManager, root: String, out: MutableList<String>) {
+        for (child in assets.list(root).orEmpty()) {
+            collectPaths(assets, "$root/$child", out)
+        }
+    }
+
+    private fun collectPaths(assets: AssetManager, path: String, out: MutableList<String>) {
+        val children = assets.list(path).orEmpty()
+        if (children.isEmpty()) {
+            out.add(path)
+        } else {
+            for (child in children) {
+                collectPaths(assets, "$path/$child", out)
+            }
+        }
+    }
 }

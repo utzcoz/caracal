@@ -163,8 +163,7 @@ context.filesDir/
 │       │   ├── runtime-manifest.json          # Exact inventory + SHA-256 of every Caracal-managed file
 │       │   └── resolv.conf.manual             # Optional user opt-out sentinel for dynamic DNS
 │       ├── home/caracal/                      # User home (or bind-mounted from filesDir/home/caracal)
-│       ├── usr/local/bin/caracal-*            # Caracal runtime binaries & portal helpers
-│       ├── usr/local/lib/libcaracal_shim.so   # LD_PRELOAD shim
+│       ├── usr/local/bin/caracal-*            # Caracal runtime binaries, caracal-sudo & portal helpers
 │       └── usr/local/lib/caracal/mesa/        # Optional Mesa Zink/Venus ICDs & libs
 ├── runtime-backup/<prevApkVersionCode>/       # Small backup of prior Caracal-managed files for rollback
 ├── run/
@@ -303,11 +302,12 @@ Host native libraries (`libcaracal_host.so`, `libcaracal_tracebox.so`, `libcarac
     {"component":"caracal-compositor","protoVersion":1,"minProtoVersion":1,"maxProtoVersion":1,"abi":"arm64","buildCommit":"<git-sha>"}
     ```
   - Add a `CTRL_HELLO` / `CtrlHello` handshake (or check `MsgHdr.version` on `ctrl.sock`, `gpu.sock`, and `portal.sock`) so `CaracalHostService` immediately detects any mismatch (`EPROTONOSUPPORT`), rejects the stale guest binary cleanly, and triggers `SubsystemMigrator` self-heal instead of crashing with malformed framing.
-- **Safe Session Shutdown & Restart Sequence:**
-  1. Acquire exclusive `flock()` on `files/run/.migration.lock` (blocks new app launches from `AppStoreManager` or shortcuts).
-  2. If `CaracalHostService.isRunning()`, broadcast an internal `ACTION_MIGRATION_DRAIN` intent: finish active `CaracalWindowActivity` tasks cleanly, send `SIGTERM` to `caracal-compositor` and active `:slot_0..15` tracebox trees (escalating to `SIGKILL` after 3 seconds), stop `CaracalHostService`, and unbind `CaracalGpuService` (`:gpu`).
-  3. Snapshot all existing paths listed in the previous `/etc/caracal/runtime-manifest.json` into `files/runtime-backup/<prevVersionCode>/` (~5–10 MB, completing in <100 ms).
-  4. Apply staged updates and schema migrations.
+- **Safe Session Shutdown, Locking & Verification Sequence:**
+  1. `SubsystemMigrator.migrateIfNeeded` synchronizes in-process and acquires an exclusive `FileChannel.lock()` on `files/run/.migration.lock`, then re-checks `schemaVersion`, `apkVersionCode`, runtime presence, and `runtimeDigest` (SHA-256 of sorted `guest-overlay/` and `guest-bins/<arch>/` assets).
+  2. Before mutating any file, `MainSubsystemActions.runMigrationAsync` invokes `onBeforeMutate` to stop the compositor (`AppStoreManager.stopCompositor`) and `CaracalHostService`.
+  3. Snapshot all existing managed paths into `files/runtime-backup/<prevVersionCode>/`.
+  4. Apply staged updates and schema migrations, remove stale `/usr/local/lib/libcaracal_shim.so`, and write `etc/caracal/runtime-manifest.json` including `runtimeDigest` and `protoVersion`.
+  5. Run `verifyPostMigration` (`caracal-compositor --version-json` via `TraceboxBackend.runCommand`, parsing JSON safely alongside merged stderr) to assert `component == "caracal-compositor"` and `CaracalProto.PROTO_VERSION` compatibility. Any error or mismatch restores `files/runtime-backup/` automatically.
   5. Run fast post-migration smoke verification:
      - `TraceboxBackend.probeCapabilities()` (`libcaracal_tracebox.so --probe`).
      - Execute `/usr/local/bin/caracal-compositor --version-json` via `caracal-tracebox` and assert `protoVersion == CaracalHostNative.nativeProtoVersion()`.

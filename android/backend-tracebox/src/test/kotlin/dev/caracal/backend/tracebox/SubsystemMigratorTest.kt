@@ -4,6 +4,7 @@ import java.io.File
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -139,10 +140,87 @@ class SubsystemMigratorTest {
                 arch = "arm64",
                 protoVersion = 1,
                 schemaVersion = SubsystemMigrator.CURRENT_SCHEMA_VERSION,
+                runtimeDigest = "deadbeef0123",
             )
         assertEquals(42L, RuntimeManifestIo.parseApkVersionCode(json))
+        assertEquals("deadbeef0123", RuntimeManifestIo.parseRuntimeDigest(json))
         assertTrue(json.contains("\"schemaVersion\": ${SubsystemMigrator.CURRENT_SCHEMA_VERSION}"))
         assertTrue(json.contains("\"0.6.0-rc\\\"1\""))
+    }
+
+    @Test
+    fun parseCompositorVersionJsonHandlesMergedTraceboxStderr() {
+        val output =
+            """
+            caracal-tracebox: rootfs=/data/rootfs loader=/lib/libcaracal_loader.so
+            {"component":"caracal-compositor","protoVersion":1,"minProtoVersion":1,"maxProtoVersion":2,"abi":"amd64"}
+            caracal-tracebox: exit 0
+            """
+                .trimIndent()
+        val info = SubsystemMigrator.parseCompositorVersionJson(output)
+        assertEquals("caracal-compositor", info?.component)
+        assertEquals(1, info?.protoVersion)
+        assertEquals(1, info?.minProtoVersion)
+        assertEquals(2, info?.maxProtoVersion)
+        assertEquals("amd64", info?.abi)
+        assertNull(SubsystemMigrator.parseCompositorVersionJson("not json at all"))
+        assertNull(SubsystemMigrator.parseCompositorVersionJson("""{"component":"caracal-compositor"}"""))
+    }
+
+    @Test
+    fun needsMigrationDetectsSchemaVersionRuntimeAndDigestChanges() {
+        val cur = SubsystemMigrator.CURRENT_SCHEMA_VERSION
+        assertFalse(SubsystemMigrator.needsMigration(cur, 10L, 10L, true, "abc", "abc"))
+        assertFalse(SubsystemMigrator.needsMigration(cur, 10L, 10L, true, null, ""))
+        assertTrue(SubsystemMigrator.needsMigration(cur - 1, 10L, 10L, true, "abc", "abc"))
+        assertTrue(SubsystemMigrator.needsMigration(cur, 9L, 10L, true, "abc", "abc"))
+        assertTrue(SubsystemMigrator.needsMigration(cur, 10L, 10L, false, "abc", "abc"))
+        assertTrue(SubsystemMigrator.needsMigration(cur, 10L, 10L, true, "old", "new"))
+        assertTrue(SubsystemMigrator.needsMigration(cur, 10L, 10L, true, null, "new"))
+    }
+
+    @Test
+    fun runtimeManifestBackupAndRestorePreservesVersionDigestAndSchema() {
+        val rootfs = Files.createTempDirectory("caracal-backup-rootfs-").toFile()
+        val backupDir = Files.createTempDirectory("caracal-backup-store-").toFile()
+        try {
+            val manifestFile = File(rootfs, RuntimeManifestIo.MANIFEST_REL_PATH)
+            val schemaFile = File(rootfs, "etc/caracal/schema-version")
+            val oldManifest =
+                RuntimeManifestIo.formatManifestJson(
+                    apkVersionCode = 7L,
+                    apkVersionName = "0.7.0",
+                    arch = "amd64",
+                    protoVersion = 1,
+                    schemaVersion = 17,
+                    runtimeDigest = "old-digest",
+                )
+            SubsystemMigrator.writeTextAtomic(manifestFile, oldManifest)
+            SubsystemMigrator.writeTextAtomic(schemaFile, "17\n")
+
+            RuntimeManifestIo.backupManagedFiles(rootfs, backupDir)
+
+            val newManifest =
+                RuntimeManifestIo.formatManifestJson(
+                    apkVersionCode = 8L,
+                    apkVersionName = "0.8.0",
+                    arch = "amd64",
+                    protoVersion = 1,
+                    schemaVersion = SubsystemMigrator.CURRENT_SCHEMA_VERSION,
+                    runtimeDigest = "new-digest",
+                )
+            SubsystemMigrator.writeTextAtomic(manifestFile, newManifest)
+            SubsystemMigrator.writeTextAtomic(schemaFile, "${SubsystemMigrator.CURRENT_SCHEMA_VERSION}\n")
+
+            RuntimeManifestIo.restoreBackup(backupDir, rootfs)
+
+            assertEquals(7L, RuntimeManifestIo.readApkVersionCode(rootfs))
+            assertEquals("old-digest", RuntimeManifestIo.readRuntimeDigest(rootfs))
+            assertEquals(17, SubsystemMigrator.readSchemaVersion(rootfs))
+        } finally {
+            rootfs.deleteRecursively()
+            backupDir.deleteRecursively()
+        }
     }
 
     @Test

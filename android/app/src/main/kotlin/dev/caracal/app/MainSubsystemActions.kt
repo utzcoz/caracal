@@ -6,6 +6,7 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import dev.caracal.backend.api.BackendCapabilities
 import dev.caracal.backend.api.ExecResult
+import dev.caracal.backend.api.SpawnSpec
 import dev.caracal.backend.shizuku.ShizukuBackend
 import dev.caracal.backend.tracebox.DebianMirrorSelection
 import dev.caracal.backend.tracebox.HostDnsResolver
@@ -14,6 +15,7 @@ import dev.caracal.backend.tracebox.RootfsSlotManager
 import dev.caracal.backend.tracebox.RootfsSlotState
 import dev.caracal.backend.tracebox.SubsystemMigrator
 import dev.caracal.backend.tracebox.TraceboxBackend
+import dev.caracal.protocol.CaracalProto
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ExecutorService
@@ -189,6 +191,12 @@ internal object MainSubsystemActions {
                     rootfsDir = rootfs,
                     apkVersionCode = versionCode,
                     apkVersionName = versionName,
+                    expectedProtoVersion = CaracalProto.PROTO_VERSION,
+                    onBeforeMutate = {
+                        AppStoreManager.stopCompositor(ctx)
+                        CaracalHostService.stop(ctx)
+                    },
+                    verifyPostMigration = { dir -> verifyCompositorAbi(backend, dir) },
                     onStep = { step ->
                         activity.runOnUiThread { onStep(localizedMigrationMessage(ctx, step)) }
                     },
@@ -516,6 +524,41 @@ internal fun buildMainSubsystemCallbacks(host: MainSubsystemCallbackHost): Subsy
         onRollbackOsSlot = { handleRollbackOsSlot(host) },
         onDeleteInactiveOsSlot = { slotId -> handleDeleteInactiveOsSlot(host, slotId) },
     )
+}
+
+private fun verifyCompositorAbi(backend: TraceboxBackend, rootfsDir: File): String? =
+    when {
+        !backend.traceboxFile.isFile || !backend.loaderFile.isFile -> null
+        !File(rootfsDir, "usr/local/bin/caracal-compositor").isFile ->
+            "Missing /usr/local/bin/caracal-compositor"
+        else -> runCompositorVersionCheck(backend, rootfsDir)
+    }
+
+private fun runCompositorVersionCheck(backend: TraceboxBackend, rootfsDir: File): String? {
+    val probe = runCatching {
+        backend.runCommand(
+            SpawnSpec(
+                rootfsPath = rootfsDir.absolutePath,
+                command = listOf("/usr/local/bin/caracal-compositor", "--version-json"),
+                fakeRoot = false,
+                anonExec = true,
+            ),
+        )
+    }
+    val res = probe.getOrElse { err ->
+        return "Compositor ABI probe failed: ${err.message}"
+    }
+    val info = if (res.exitCode == 0) SubsystemMigrator.parseCompositorVersionJson(res.output) else null
+    val expected = CaracalProto.PROTO_VERSION
+    return when {
+        res.exitCode != 0 -> "Compositor --version-json exited ${res.exitCode}"
+        info == null -> "Invalid compositor --version-json output"
+        info.component != "caracal-compositor" -> "Unexpected component '${info.component}'"
+        info.protoVersion != expected -> "Compositor protoVersion=${info.protoVersion}, expected $expected"
+        expected !in info.minProtoVersion..info.maxProtoVersion ->
+            "Compositor proto range ${info.minProtoVersion}..${info.maxProtoVersion} excludes $expected"
+        else -> null
+    }
 }
 
 private fun handleRollbackOsSlot(host: MainSubsystemCallbackHost) {
