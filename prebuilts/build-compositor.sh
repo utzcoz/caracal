@@ -14,7 +14,8 @@ mkdir -p "${OUT_DIR}"
 echo "Building caracal-compositor and caracal-shim (release)..."
 (
     cd "${REPO_ROOT}"
-    cargo build --release -p caracal-compositor -p caracal-shim
+    cargo build --release -p caracal-compositor
+    RUSTFLAGS="-C link-arg=-Wl,--as-needed" cargo build --release -p caracal-shim --lib
 )
 
 TARGET_DIR="${CARGO_TARGET_DIR:-${REPO_ROOT}/target}/release"

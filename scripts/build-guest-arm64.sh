@@ -90,7 +90,9 @@ if [[ "${SKIP_BUILD}" -eq 0 ]]; then
         fi
         export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
       fi
-      cargo build --release --target aarch64-unknown-linux-gnu -p caracal-shim -p caracal-compositor -p caracal-gpu
+      cargo build --release --target aarch64-unknown-linux-gnu -p caracal-compositor -p caracal-gpu
+      cargo build --release --target aarch64-unknown-linux-gnu -p caracal-shim --bins
+      RUSTFLAGS="-C link-arg=-Wl,--as-needed" cargo build --release --target aarch64-unknown-linux-gnu -p caracal-shim --lib
       chmod -R a+rX /build/target/aarch64-unknown-linux-gnu/release
     '
 else

@@ -46,6 +46,34 @@ check_no_dt_needed() {
   fi
 }
 
+check_no_libgcc() {
+  local elf="$1"
+  local extra_bin="${2:-}"
+  local reader=""
+  if command -v aarch64-linux-gnu-readelf >/dev/null 2>&1; then
+    reader="aarch64-linux-gnu-readelf"
+  elif command -v readelf >/dev/null 2>&1; then
+    reader="readelf"
+  elif [[ -n "${extra_bin}" && -x "${extra_bin}/llvm-readelf" ]]; then
+    reader="${extra_bin}/llvm-readelf"
+  elif command -v llvm-readelf >/dev/null 2>&1; then
+    reader="llvm-readelf"
+  else
+    echo "warning: no readelf found; skipping libgcc_s check for ${elf}" >&2
+    return 0
+  fi
+  if "${reader}" -d "${elf}" | grep -q 'libgcc_s\.so'; then
+    echo "error: ${elf} unexpectedly links libgcc_s!" >&2
+    exit 1
+  fi
+  local size_bytes
+  size_bytes="$(wc -c < "${elf}" | tr -d ' ')"
+  if [[ "${size_bytes}" -ge 131072 ]]; then
+    echo "error: ${elf} is ${size_bytes} bytes (expected < 131072 bytes for no_std shim)!" >&2
+    exit 1
+  fi
+}
+
 check_no_c_wayland_deps() {
   local elf="$1"
   local reader=""
@@ -107,7 +135,9 @@ build_host_via_docker() {
     "${image}" \
     bash -lc '
       set -euo pipefail
-      cargo build --release --workspace --exclude caracal-host
+      cargo build --release --workspace --exclude caracal-host --exclude caracal-shim
+      cargo build --release -p caracal-shim --bins
+      RUSTFLAGS="-C link-arg=-Wl,--as-needed" cargo build --release -p caracal-shim --lib
       out=/src/build/host
       mkdir -p "${out}"
       for pair in \
@@ -147,7 +177,9 @@ build_host() {
   echo "[host] building pure-Rust workspace (release)..."
   (
     cd "${ROOT}"
-    cargo build --release --workspace --exclude caracal-host
+    cargo build --release --workspace --exclude caracal-host --exclude caracal-shim
+    cargo build --release -p caracal-shim --bins
+    RUSTFLAGS="-C link-arg=-Wl,--as-needed" cargo build --release -p caracal-shim --lib
   )
 
   cp "${ROOT}/target/release/caracal-fuzz-proto" "${out}/caracal-fuzz-proto"
@@ -167,6 +199,7 @@ build_host() {
   cp "${ROOT}/target/release/caracal-avf-agent" "${out}/caracal-avf-agent"
 
   check_no_dt_needed "${out}/libcaracal_loader.so"
+  check_no_libgcc "${out}/libcaracal_shim.so"
 
   # Stage amd64 guest binaries for APK asset bundling (from-zero self-contained install).
   local stage="${ROOT}/build/guest/amd64"
@@ -211,7 +244,8 @@ build_android() {
     cp "${ROOT}/target/${triple}/release/libcaracal_host.so" "${out}/libcaracal_host.so"
     cp "${ROOT}/target/${triple}/release/libcaracal_gpu.so" "${out}/libcaracal_gpu.so"
 
-    check_no_dt_needed "${out}/libcaracal_loader.so" "${bin}"
+    check_no_dt_needed "${out}/libcaracal_loader.so"
+  check_no_libgcc "${out}/libcaracal_shim.so" "${bin}"
 
     echo "[android:${abi}] OK:"
     ls -lh "${out}"/libcaracal_*.so
@@ -230,7 +264,12 @@ build_guest_arm64() {
   (
     cd "${ROOT}"
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
-      cargo build --release --target "${triple}" -p caracal-shim -p caracal-compositor -p caracal-gpu -p caracal-avf-agent
+      cargo build --release --target "${triple}" -p caracal-compositor -p caracal-gpu -p caracal-avf-agent
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+      cargo build --release --target "${triple}" -p caracal-shim --bins
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+      RUSTFLAGS="-C link-arg=-Wl,--as-needed" \
+      cargo build --release --target "${triple}" -p caracal-shim --lib
   )
 
   local bins=(
@@ -248,6 +287,7 @@ build_guest_arm64() {
   for b in caracal-compositor test_wl_client caracal-audio-fwd caracal-xdg-portal; do
     check_no_c_wayland_deps "${out}/${b}"
   done
+  check_no_libgcc "${out}/libcaracal_shim.so"
 
   local stage="${ROOT}/build/guest/arm64"
   rm -rf "${stage}"

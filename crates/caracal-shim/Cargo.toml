@@ -21,4 +21,4 @@ name = "test_v4l2_bridge"
 path = "src/bin/test_v4l2_bridge.rs"
 
 [dependencies]
-libc.workspace = true
+libc = { version = "0.2", default-features = false }

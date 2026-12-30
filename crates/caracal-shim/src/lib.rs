@@ -1,6 +1,7 @@
 //! Clean-room `LD_PRELOAD` shim emulating SysV shared memory and semaphores
 //! inside unprivileged sandboxes where host SysV IPC syscalls are unavailable
-//! or blocked by seccomp.
+//! or blocked by seccomp, translating `SCM_CREDENTIALS` across `sendmsg`/
+//! `recvmsg`, and serving cached `CARACAL_VIRT_UID`/`CARACAL_VIRT_GID` IDs.
 //!
 //! Backing storage lives under `CARACAL_IPC_DIR` (falling back to `/dev/shm`,
 //! `TMPDIR`, and `/tmp`). Semaphore sets use a `MAP_SHARED` file header
@@ -8,12 +9,14 @@
 //! semaphore array, so synchronization works across threads, `fork()`, and
 //! independent processes without relying on pthread ABI layout.
 
+#![cfg_attr(all(not(test), not(debug_assertions)), no_std)]
+
 mod ucred;
 
 use core::ffi::{c_char, c_int, c_long, c_ushort, c_void};
 use core::mem::{size_of, MaybeUninit};
 use core::ptr;
-use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU16, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use libc::{
     access, close, fstat, ftruncate, getenv, getpid, key_t, mmap, munmap, open, sembuf, semid_ds,
     shmid_ds, size_t, stat, timespec, unlink, SYS_futex, EAGAIN, EEXIST, EFAULT, EFBIG, EINTR,
@@ -22,7 +25,12 @@ use libc::{
     O_CLOEXEC, O_CREAT, O_EXCL, O_RDWR, PROT_READ, PROT_WRITE, SHM_RDONLY, S_IFDIR, S_IFMT, W_OK,
     X_OK,
 };
-use std::sync::OnceLock;
+
+#[cfg(all(not(test), not(debug_assertions)))]
+#[panic_handler]
+fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
+    unsafe { libc::abort() }
+}
 
 const MAX_SHM_SLOTS: usize = 256;
 const MAX_SEM_SETS: usize = 256;
@@ -156,7 +164,7 @@ impl ShmSlot {
             id: 0,
             key: 0,
             size: 0,
-            fd: -1,
+            fd: 0,
             rmid: false,
             addr: ptr::null_mut(),
             path: [0; MAX_PATH],
@@ -190,7 +198,7 @@ impl SemSlot {
             used: false,
             id: 0,
             key: 0,
-            fd: -1,
+            fd: 0,
             state: ptr::null_mut(),
             path: [0; MAX_PATH],
         }
@@ -585,7 +593,7 @@ pub unsafe extern "C" fn shmdt(shmaddr: *const c_void) -> c_int {
         s.addr = ptr::null_mut();
         if should_free {
             s.used = false;
-            s.fd = -1;
+            s.fd = 0;
         }
         (sz, should_free, fd, path)
     };
@@ -618,7 +626,7 @@ pub unsafe extern "C" fn shmctl(shmid: c_int, cmd: c_int, buf: *mut shmid_ds) ->
         unlink(s.path.as_ptr().cast::<c_char>());
         if s.addr.is_null() {
             close(s.fd);
-            s.fd = -1;
+            s.fd = 0;
             s.used = false;
         }
         return 0;
@@ -906,7 +914,7 @@ pub unsafe extern "C" fn semctl(semid: c_int, semnum: c_int, cmd: c_int, arg: us
             munmap(st.cast::<c_void>(), size_of::<SemFileState>());
             close(fd);
             s.state = ptr::null_mut();
-            s.fd = -1;
+            s.fd = 0;
             s.used = false;
             return 0;
         }
@@ -1022,12 +1030,43 @@ unsafe fn read_virt_id_env(name: *const c_char) -> Option<u32> {
 
 type IdFn = unsafe extern "C" fn() -> libc::uid_t;
 
-static VIRT_UID_CACHE: OnceLock<Option<u32>> = OnceLock::new();
-static VIRT_GID_CACHE: OnceLock<Option<u32>> = OnceLock::new();
+const VIRT_ID_UNINIT: u64 = u64::MAX;
+const VIRT_ID_NONE: u64 = u64::MAX - 1;
+
+static VIRT_UID_CACHE: AtomicU64 = AtomicU64::new(VIRT_ID_UNINIT);
+static VIRT_GID_CACHE: AtomicU64 = AtomicU64::new(VIRT_ID_UNINIT);
 static REAL_GETUID: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static REAL_GETEUID: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static REAL_GETGID: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static REAL_GETEGID: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+
+#[inline]
+fn decode_virt_id(raw: u64) -> Option<u32> {
+    if raw == VIRT_ID_UNINIT || raw == VIRT_ID_NONE {
+        None
+    } else {
+        Some(raw as u32)
+    }
+}
+
+#[inline]
+fn encode_virt_id(val: Option<u32>) -> u64 {
+    match val {
+        Some(v) => u64::from(v),
+        None => VIRT_ID_NONE,
+    }
+}
+
+#[inline]
+unsafe fn cached_virt_id(cache: &AtomicU64, env: *const c_char) -> Option<u32> {
+    let cur = cache.load(Ordering::Acquire);
+    if cur != VIRT_ID_UNINIT {
+        return decode_virt_id(cur);
+    }
+    let parsed = read_virt_id_env(env);
+    cache.store(encode_virt_id(parsed), Ordering::Release);
+    parsed
+}
 
 unsafe fn resolve_id_fn(cache: &AtomicPtr<c_void>, sym: *const c_char) -> Option<IdFn> {
     let cur = cache.load(Ordering::Acquire);
@@ -1048,9 +1087,7 @@ unsafe fn resolve_id_fn(cache: &AtomicPtr<c_void>, sym: *const c_char) -> Option
 /// Matches the standard C `getuid(2)` contract.
 #[no_mangle]
 pub unsafe extern "C" fn getuid() -> libc::uid_t {
-    if let Some(uid) =
-        *VIRT_UID_CACHE.get_or_init(|| read_virt_id_env(c"CARACAL_VIRT_UID".as_ptr()))
-    {
+    if let Some(uid) = cached_virt_id(&VIRT_UID_CACHE, c"CARACAL_VIRT_UID".as_ptr()) {
         return uid;
     }
     if let Some(f) = resolve_id_fn(&REAL_GETUID, c"getuid".as_ptr()) {
@@ -1066,9 +1103,7 @@ pub unsafe extern "C" fn getuid() -> libc::uid_t {
 /// Matches the standard C `geteuid(2)` contract.
 #[no_mangle]
 pub unsafe extern "C" fn geteuid() -> libc::uid_t {
-    if let Some(uid) =
-        *VIRT_UID_CACHE.get_or_init(|| read_virt_id_env(c"CARACAL_VIRT_UID".as_ptr()))
-    {
+    if let Some(uid) = cached_virt_id(&VIRT_UID_CACHE, c"CARACAL_VIRT_UID".as_ptr()) {
         return uid;
     }
     if let Some(f) = resolve_id_fn(&REAL_GETEUID, c"geteuid".as_ptr()) {
@@ -1084,9 +1119,7 @@ pub unsafe extern "C" fn geteuid() -> libc::uid_t {
 /// Matches the standard C `getgid(2)` contract.
 #[no_mangle]
 pub unsafe extern "C" fn getgid() -> libc::gid_t {
-    if let Some(gid) =
-        *VIRT_GID_CACHE.get_or_init(|| read_virt_id_env(c"CARACAL_VIRT_GID".as_ptr()))
-    {
+    if let Some(gid) = cached_virt_id(&VIRT_GID_CACHE, c"CARACAL_VIRT_GID".as_ptr()) {
         return gid;
     }
     if let Some(f) = resolve_id_fn(&REAL_GETGID, c"getgid".as_ptr()) {
@@ -1102,9 +1135,7 @@ pub unsafe extern "C" fn getgid() -> libc::gid_t {
 /// Matches the standard C `getegid(2)` contract.
 #[no_mangle]
 pub unsafe extern "C" fn getegid() -> libc::gid_t {
-    if let Some(gid) =
-        *VIRT_GID_CACHE.get_or_init(|| read_virt_id_env(c"CARACAL_VIRT_GID".as_ptr()))
-    {
+    if let Some(gid) = cached_virt_id(&VIRT_GID_CACHE, c"CARACAL_VIRT_GID".as_ptr()) {
         return gid;
     }
     if let Some(f) = resolve_id_fn(&REAL_GETEGID, c"getegid".as_ptr()) {
@@ -1167,5 +1198,31 @@ mod tests {
         assert_eq!(parse_virt_id_bytes(b"-1"), None);
         assert_eq!(parse_virt_id_bytes(b"1000a"), None);
         assert_eq!(parse_virt_id_bytes(b"4294967296"), None);
+    }
+
+    #[test]
+    fn empty_slots_are_zero_initialized_for_bss() {
+        let shm = ShmSlot::empty();
+        let sem = SemSlot::empty();
+        let shm_bytes = unsafe {
+            core::slice::from_raw_parts((&shm as *const ShmSlot).cast::<u8>(), size_of::<ShmSlot>())
+        };
+        let sem_bytes = unsafe {
+            core::slice::from_raw_parts((&sem as *const SemSlot).cast::<u8>(), size_of::<SemSlot>())
+        };
+        assert!(shm_bytes.iter().all(|&b| b == 0));
+        assert!(sem_bytes.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn virt_id_atomic_sentinels_round_trip() {
+        assert_eq!(decode_virt_id(VIRT_ID_UNINIT), None);
+        assert_eq!(decode_virt_id(encode_virt_id(None)), None);
+        assert_eq!(decode_virt_id(encode_virt_id(Some(0))), Some(0));
+        assert_eq!(decode_virt_id(encode_virt_id(Some(1000))), Some(1000));
+        assert_eq!(
+            decode_virt_id(encode_virt_id(Some(u32::MAX))),
+            Some(u32::MAX)
+        );
     }
 }
