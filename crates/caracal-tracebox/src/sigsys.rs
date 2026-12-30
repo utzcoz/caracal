@@ -84,6 +84,7 @@ pub struct ProcState {
     pub stat_is_statx: bool,
     pub stat_nlink: Option<u32>,
     pub stat_owner: Option<(u32, u32)>,
+    pub stat_assume_host_owner: bool,
 
     // For virtualizing getsockopt(SOL_SOCKET, SO_PEERCRED).
     pub peercred_buf_addr: u64,
@@ -146,6 +147,7 @@ impl ProcState {
             stat_is_statx: false,
             stat_nlink: None,
             stat_owner: None,
+            stat_assume_host_owner: false,
             peercred_buf_addr: 0,
             peercred_len_addr: 0,
             bind_alias_link_host: Vec::new(),
@@ -188,6 +190,7 @@ impl ProcState {
         self.stat_is_statx = false;
         self.stat_nlink = None;
         self.stat_owner = None;
+        self.stat_assume_host_owner = false;
         self.link_old_host.clear();
         self.link_new_host.clear();
         self.link_follow = false;

@@ -81,6 +81,21 @@ impl SymlinkCache {
     }
 }
 
+fn is_clean_single_rel_component(path: &[u8]) -> bool {
+    !path.is_empty()
+        && path.len() <= NAME_MAX
+        && path != b"."
+        && path != b".."
+        && !path.contains(&b'/')
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct PathRewriteMeta {
+    pub readonly: bool,
+    pub can_keep_unmodified: bool,
+    pub in_rootfs: bool,
+}
+
 fn is_clean_abs_guest_path(path: &[u8]) -> bool {
     if path.len() <= 1 || path[0] != b'/' || path[path.len() - 1] == b'/' {
         return false;
@@ -668,6 +683,30 @@ impl PathCtx {
         out: &mut Vec<u8>,
         resolved_guest_out: Option<&mut Vec<u8>>,
     ) -> Result<bool, i32> {
+        self.guest_to_host_fast_into(
+            pid,
+            dirfd,
+            guest_path,
+            follow_last_symlink,
+            out,
+            resolved_guest_out,
+        )
+        .map(|m| m.readonly)
+    }
+
+    /// Resolves `guest_path` into `out` (and optionally `resolved_guest_out`), returning
+    /// rewrite metadata indicating whether the tracee's original path argument can be kept
+    /// unmodified (for clean single-component relative paths inside a cached bind-free dir)
+    /// and whether the resolved target lies inside `rootfs` rather than a bind mount.
+    pub fn guest_to_host_fast_into(
+        &self,
+        pid: libc::pid_t,
+        dirfd: libc::c_int,
+        guest_path: &[u8],
+        follow_last_symlink: bool,
+        out: &mut Vec<u8>,
+        resolved_guest_out: Option<&mut Vec<u8>>,
+    ) -> Result<PathRewriteMeta, i32> {
         if guest_path.is_empty() {
             return Err(-libc::ENOENT);
         }
@@ -676,22 +715,63 @@ impl PathCtx {
         cache.maybe_expire();
 
         // Fast path for clean absolute paths whose parent directory is known symlink-free and
-        // bind-free. Avoids per-component splitting, scratch borrowing, and bind-table scans.
+        // bind-free (dir_cache entries are cleared on bind changes and only inserted when free
+        // of binds and child binds). On leaf cache miss when following symlinks, probe just the
+        // leaf once instead of re-walking from "/".
         if is_clean_abs_guest_path(guest_path) {
             if let Some(sl) = guest_path.iter().rposition(|&b| b == b'/') {
                 if sl > 0 {
                     let parent = &guest_path[..sl];
-                    if cache.contains_dir(parent)
-                        && self.is_bind_match(parent).is_none()
-                        && !self.has_bind_under(parent)
-                        && self.is_bind_match(guest_path).is_none()
-                    {
-                        let leaf_safe = !follow_last_symlink
-                            || matches!(cache.get_no_expire(guest_path), Some(None));
-                        if leaf_safe {
-                            if self.rootfs.len() + guest_path.len() >= PATH_MAX {
-                                return Err(-libc::ENAMETOOLONG);
+                    if cache.contains_dir(parent) {
+                        if self.rootfs.len() + guest_path.len() >= PATH_MAX {
+                            return Err(-libc::ENAMETOOLONG);
+                        }
+                        let leaf_safe = if !follow_last_symlink {
+                            true
+                        } else {
+                            match cache.get_no_expire(guest_path) {
+                                Some(None) => true,
+                                Some(Some(_)) => false,
+                                None => {
+                                    out.clear();
+                                    out.extend_from_slice(&self.rootfs);
+                                    out.extend_from_slice(guest_path);
+                                    out.push(0);
+                                    match readlink_host_cstr(out) {
+                                        ReadlinkRes::NotLink => {
+                                            out.pop();
+                                            cache.insert(guest_path, None);
+                                            if let Some(rg_out) = resolved_guest_out {
+                                                rg_out.clear();
+                                                rg_out.extend_from_slice(guest_path);
+                                            }
+                                            return Ok(PathRewriteMeta {
+                                                readonly: false,
+                                                can_keep_unmodified: false,
+                                                in_rootfs: true,
+                                            });
+                                        }
+                                        ReadlinkRes::Missing => {
+                                            out.pop();
+                                            if let Some(rg_out) = resolved_guest_out {
+                                                rg_out.clear();
+                                                rg_out.extend_from_slice(guest_path);
+                                            }
+                                            return Ok(PathRewriteMeta {
+                                                readonly: false,
+                                                can_keep_unmodified: false,
+                                                in_rootfs: true,
+                                            });
+                                        }
+                                        ReadlinkRes::Link(target) => {
+                                            cache.insert(guest_path, Some(target));
+                                            false
+                                        }
+                                    }
+                                }
                             }
+                        };
+                        if leaf_safe {
                             out.clear();
                             out.extend_from_slice(&self.rootfs);
                             out.extend_from_slice(guest_path);
@@ -699,7 +779,11 @@ impl PathCtx {
                                 rg_out.clear();
                                 rg_out.extend_from_slice(guest_path);
                             }
-                            return Ok(false);
+                            return Ok(PathRewriteMeta {
+                                readonly: false,
+                                can_keep_unmodified: false,
+                                in_rootfs: true,
+                            });
                         }
                     }
                 }
@@ -715,6 +799,76 @@ impl PathCtx {
             base_host,
             base_guest,
         } = &mut *sc;
+
+        // Fast path for clean single-component relative paths (e.g. statx(dirfd, "foo", ...)):
+        // when the base directory is already inside rootfs and cached symlink-/bind-free, the
+        // tracee's original relative argument can be kept untouched (skipping mem_write_cstr,
+        // regs_set, and the syscall-exit stop when no fixup is needed).
+        if is_clean_single_rel_component(guest_path) {
+            let base_ok = if dirfd == libc::AT_FDCWD {
+                self.get_or_read_proc_cwd_into(pid, base_host).is_ok()
+            } else {
+                read_proc_fd_into(pid, dirfd, base_host).is_ok()
+            };
+            if base_ok {
+                self.host_to_guest_into(base_host, base_guest);
+                let inside_rootfs = base_guest.as_slice() != b"/"
+                    && cache.contains_dir(base_guest)
+                    && base_host.len() == self.rootfs.len() + base_guest.len()
+                    && base_host.starts_with(&self.rootfs)
+                    && &base_host[self.rootfs.len()..] == base_guest.as_slice();
+                if inside_rootfs {
+                    if base_host.len() + 1 + guest_path.len() >= PATH_MAX {
+                        return Err(-libc::ENAMETOOLONG);
+                    }
+                    resolved_guest.clear();
+                    resolved_guest.extend_from_slice(base_guest);
+                    resolved_guest.push(b'/');
+                    resolved_guest.extend_from_slice(guest_path);
+                    let leaf_safe = if !follow_last_symlink {
+                        true
+                    } else {
+                        match cache.get_no_expire(resolved_guest) {
+                            Some(None) => true,
+                            Some(Some(_)) => false,
+                            None => {
+                                candidate_host.clear();
+                                candidate_host.extend_from_slice(base_host);
+                                candidate_host.push(b'/');
+                                candidate_host.extend_from_slice(guest_path);
+                                candidate_host.push(0);
+                                match readlink_host_cstr(candidate_host) {
+                                    ReadlinkRes::NotLink => {
+                                        cache.insert(resolved_guest, None);
+                                        true
+                                    }
+                                    ReadlinkRes::Missing => true,
+                                    ReadlinkRes::Link(target) => {
+                                        cache.insert(resolved_guest, Some(target));
+                                        false
+                                    }
+                                }
+                            }
+                        }
+                    };
+                    if leaf_safe {
+                        out.clear();
+                        out.extend_from_slice(base_host);
+                        out.push(b'/');
+                        out.extend_from_slice(guest_path);
+                        if let Some(rg_out) = resolved_guest_out {
+                            rg_out.clear();
+                            rg_out.extend_from_slice(resolved_guest);
+                        }
+                        return Ok(PathRewriteMeta {
+                            readonly: false,
+                            can_keep_unmodified: true,
+                            in_rootfs: true,
+                        });
+                    }
+                }
+            }
+        }
 
         pending.clear();
         if guest_path[0] == b'/' {
@@ -798,12 +952,16 @@ impl PathCtx {
             if let Some(readonly) = self.is_bind_match(resolved_guest) {
                 dir_cacheable = false;
                 if is_last {
-                    self.map_abs_guest_to_host_into(resolved_guest, out)?;
+                    let (is_bind, _) = self.map_abs_guest_to_host_into(resolved_guest, out)?;
                     if let Some(rg_out) = resolved_guest_out {
                         rg_out.clear();
                         rg_out.extend_from_slice(resolved_guest);
                     }
-                    return Ok(readonly);
+                    return Ok(PathRewriteMeta {
+                        readonly,
+                        can_keep_unmodified: false,
+                        in_rootfs: !is_bind,
+                    });
                 }
                 ancestor_missing = false;
                 continue;
@@ -902,12 +1060,16 @@ impl PathCtx {
             }
         }
 
-        let (_, readonly) = self.map_abs_guest_to_host_into(resolved_guest, out)?;
+        let (is_bind, readonly) = self.map_abs_guest_to_host_into(resolved_guest, out)?;
         if let Some(rg_out) = resolved_guest_out {
             rg_out.clear();
             rg_out.extend_from_slice(resolved_guest);
         }
-        Ok(readonly)
+        Ok(PathRewriteMeta {
+            readonly,
+            can_keep_unmodified: false,
+            in_rootfs: !is_bind,
+        })
     }
 }
 
@@ -1444,6 +1606,87 @@ mod tests {
         ctx.invalidate_symlink_cache();
         assert!(!ctx.symlink_cache.borrow().contains_dir(b"/usr/bin"));
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn clean_single_rel_component_fast_path_respects_symlinks_and_dirfd() {
+        let uniq = format!(
+            "caracal-relfast-{}-{}",
+            unsafe { libc::getpid() },
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let root = std::env::temp_dir().join(uniq);
+        let bin_dir = root.join("usr/bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::write(bin_dir.join("real"), b"ok").unwrap();
+        std::os::unix::fs::symlink("/usr/bin/real", bin_dir.join("link")).unwrap();
+
+        let ctx = PathCtx::new(root.to_str().unwrap().as_bytes()).unwrap();
+        let pid = unsafe { libc::getpid() };
+        let canon = root.canonicalize().unwrap();
+        let expected_real = canon
+            .join("usr/bin/real")
+            .to_str()
+            .unwrap()
+            .as_bytes()
+            .to_vec();
+
+        // Warm dir_cache for /usr/bin.
+        ctx.guest_to_host_ex(pid, libc::AT_FDCWD, b"/usr/bin/real", true)
+            .unwrap();
+        assert!(ctx.symlink_cache.borrow().contains_dir(b"/usr/bin"));
+
+        let c_bin = CString::new(bin_dir.to_str().unwrap()).unwrap();
+        let dfd = unsafe { libc::open(c_bin.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY) };
+        assert!(dfd >= 0);
+
+        let mut host = Vec::new();
+        let mut resolved = Vec::new();
+        // Regular file with follow_last=true -> keep unmodified.
+        let m = ctx
+            .guest_to_host_fast_into(pid, dfd, b"real", true, &mut host, Some(&mut resolved))
+            .unwrap();
+        assert_eq!(
+            m,
+            PathRewriteMeta {
+                readonly: false,
+                can_keep_unmodified: true,
+                in_rootfs: true,
+            }
+        );
+        assert_eq!(host, expected_real);
+        assert_eq!(resolved, b"/usr/bin/real");
+
+        // Missing file with follow_last=true -> keep unmodified.
+        let m_miss = ctx
+            .guest_to_host_fast_into(pid, dfd, b"nope", true, &mut host, Some(&mut resolved))
+            .unwrap();
+        assert!(m_miss.can_keep_unmodified && m_miss.in_rootfs);
+        assert_eq!(resolved, b"/usr/bin/nope");
+
+        // Symlink with follow_last=false -> keep unmodified.
+        let m_lstat = ctx
+            .guest_to_host_fast_into(pid, dfd, b"link", false, &mut host, Some(&mut resolved))
+            .unwrap();
+        assert!(m_lstat.can_keep_unmodified && m_lstat.in_rootfs);
+        assert_eq!(resolved, b"/usr/bin/link");
+
+        // Symlink with follow_last=true -> must NOT keep unmodified, must resolve target.
+        let m_follow = ctx
+            .guest_to_host_fast_into(pid, dfd, b"link", true, &mut host, Some(&mut resolved))
+            .unwrap();
+        assert!(!m_follow.can_keep_unmodified);
+        assert!(m_follow.in_rootfs);
+        assert_eq!(host, expected_real);
+        assert_eq!(resolved, b"/usr/bin/real");
+
+        unsafe {
+            libc::close(dfd);
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }
