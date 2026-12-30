@@ -1,5 +1,6 @@
 package dev.caracal.app
 
+import dev.caracal.backend.tracebox.RootfsSlotManager
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -102,7 +103,7 @@ internal object WorkspaceBackupManager {
             )
         var fileCount = 0
         var totalBytes = 0L
-        val homeDir = File(rootfsDir, "home/caracal")
+        val homeDir = RootfsSlotManager.resolveUserHomeDirForRootfs(rootfsDir)
         GZIPOutputStream(BufferedOutputStream(outputStream)).use { gz ->
             val manifestBytes = encodeManifestJson(manifest).toByteArray(Charsets.UTF_8)
             PosixTarIo.writeEntry(
@@ -148,7 +149,7 @@ internal object WorkspaceBackupManager {
     }
 
     fun restoreBackup(inputStream: InputStream, rootfsDir: File): RestoreSummary {
-        val homeDir = File(rootfsDir, "home/caracal").apply { mkdirs() }
+        val homeDir = RootfsSlotManager.resolveUserHomeDirForRootfs(rootfsDir).apply { mkdirs() }
         val canonicalHome = homeDir.canonicalFile.toPath()
         var manifest: BackupManifest? = null
         var restored = 0

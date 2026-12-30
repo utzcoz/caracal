@@ -5,6 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.caracal.backend.api.SpawnSpec
 import dev.caracal.backend.tracebox.RootfsProvisioner
+import dev.caracal.backend.tracebox.RootfsSlotManager
 import dev.caracal.backend.tracebox.TraceboxBackend
 import dev.caracal.protocol.CaracalBridgesNative
 import dev.caracal.protocol.CaracalHostNative
@@ -335,6 +336,11 @@ class CaracalGuestE2eInstrumentationTest {
             add("--landlock-profile")
             add("user")
             add("--anon-exec")
+            if (RootfsSlotManager.hasExternalHome(context.filesDir)) {
+                val extHome = RootfsSlotManager.resolveUserHomeDir(context.filesDir)
+                add("-b")
+                add("${extHome.absolutePath}:/home/caracal")
+            }
             add("-b")
             add("${elevateSock.absolutePath}:$GUEST_CAPS_DIR/elevate.sock")
             add("--")

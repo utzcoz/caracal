@@ -12,6 +12,7 @@ import android.os.Handler
 import android.provider.DocumentsContract
 import android.util.Log
 import android.view.Display
+import dev.caracal.backend.tracebox.RootfsSlotManager
 import dev.caracal.protocol.CaracalHostNative
 import dev.caracal.protocol.CaracalProto
 import java.io.ByteArrayOutputStream
@@ -129,7 +130,8 @@ internal class DesktopBridgeSync(
                 ClipData.newHtmlText(CLIP_LABEL, plain, html)
             }
             mime.equals(MIME_IMAGE_PNG, ignoreCase = true) -> {
-                val cacheFile = File(context.filesDir, "rootfs/home/caracal/.cache/$CLIP_PNG_NAME")
+                val cacheFile =
+                    File(RootfsSlotManager.resolveUserHomeDir(context.filesDir), ".cache/$CLIP_PNG_NAME")
                 runCatching {
                     cacheFile.parentFile?.mkdirs()
                     cacheFile.writeBytes(data)

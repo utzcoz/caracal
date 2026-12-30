@@ -150,6 +150,12 @@
     <string name="settings_env_unavailable">無法使用</string>
     <string name="settings_env_schema">環境結構描述版本</string>
     <string name="settings_env_schema_val">版本 %1$d</string>
+    <string name="settings_env_slot">系統槽位</string>
+    <string name="settings_env_slot_val">%1$s（%2$s）</string>
+    <string name="settings_env_slot_home_shared">共享主目錄</string>
+    <string name="settings_env_slot_home_embedded">槽位主目錄</string>
+    <string name="settings_env_slot_rollback">回復至 %1$s</string>
+    <string name="settings_env_slot_delete">移除 %1$s</string>
     <string name="settings_env_reset">重設環境</string>
     <string name="settings_appearance_header">外觀</string>
     <string name="settings_lang_title">語言</string>
@@ -240,6 +246,9 @@
     <string name="op_updating">更新中&#8230;</string>
     <string name="msg_all_up_to_date">所有系統軟件包皆為最新。</string>
     <string name="msg_env_reset">Linux 環境已重設。</string>
+    <string name="msg_slot_rolled_back">已將作用中系統槽位切換至 %1$s。</string>
+    <string name="msg_slot_deleted">已移除非作用中系統槽位 %1$s。</string>
+    <string name="msg_slot_op_failed">系統槽位操作失敗：%1$s</string>
     <string name="msg_shortcut_added">已將 %1$s 新增至主畫面。</string>
     <string name="msg_shortcut_unsupported">目前的啟動器不支援釘選捷徑。</string>
 

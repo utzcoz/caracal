@@ -2,6 +2,8 @@ package dev.caracal.app
 
 import android.content.Context
 import dev.caracal.backend.tracebox.HostDnsResolver
+import dev.caracal.backend.tracebox.RootfsSlotManager
+import dev.caracal.backend.tracebox.SubsystemMigrator
 import dev.caracal.backend.tracebox.TraceboxBackend
 import dev.caracal.protocol.CaracalProto
 import java.io.File
@@ -136,6 +138,10 @@ internal class CaracalElevationBroker(
 
         private fun buildAdminBinds(context: Context, rootfsDir: File): List<Pair<String, String>> =
             buildList {
+                if (RootfsSlotManager.hasExternalHome(context.filesDir)) {
+                    val extHome = RootfsSlotManager.resolveUserHomeDir(context.filesDir)
+                    add(extHome.absolutePath to SubsystemMigrator.DEFAULT_HOME)
+                }
                 if (HostDnsResolver.shouldBindDynamicResolv(rootfsDir)) {
                     val hostResolv = File(context.filesDir, "run/resolv.conf")
                     val synced = HostDnsResolver.syncResolvConf(context, hostResolv)

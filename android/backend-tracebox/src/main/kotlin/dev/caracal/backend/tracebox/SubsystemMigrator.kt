@@ -14,7 +14,7 @@ import java.nio.file.Paths
  * and Debian APT state intact.
  */
 object SubsystemMigrator {
-    const val CURRENT_SCHEMA_VERSION = 17
+    const val CURRENT_SCHEMA_VERSION = 18
     const val DEFAULT_USER = "caracal"
     const val DEFAULT_UID = 1000
     const val DEFAULT_HOME = "/home/caracal"
@@ -92,6 +92,11 @@ object SubsystemMigrator {
         request.onStep("Backing up previous Caracal runtime...")
         RuntimeManifestIo.backupManagedFiles(request.rootfsDir, backupDir)
         return try {
+            val defaultRootfs = File(request.context.filesDir, RootfsSlotManager.ROOTFS_LINK_NAME)
+            if (request.rootfsDir.path == defaultRootfs.path) {
+                request.onStep("Ensuring OS slot layout...")
+                RootfsSlotManager.ensureSlotLayout(request.context.filesDir)
+            }
             request.onStep("Applying Caracal guest runtime overlay...")
             RootfsProvisioner.applyGuestOverlay(request.context, request.rootfsDir)
             File(request.rootfsDir, "usr/local/lib/libcaracal_shim.so").takeIf { it.isFile }?.delete()
@@ -253,9 +258,13 @@ private object UserAccountMigrator {
     }
 
     private fun ensureDirectoriesAndXdgLink(rootfsDir: File) {
-        val homeDir = File(rootfsDir, "home/${SubsystemMigrator.DEFAULT_USER}")
+        val mountPoint = File(rootfsDir, "home/${SubsystemMigrator.DEFAULT_USER}").apply { mkdirs() }
+        val homeDir = RootfsSlotManager.resolveUserHomeDirForRootfs(rootfsDir).apply { mkdirs() }
         for (sub in HOME_SUBDIRS) {
             File(homeDir, sub).mkdirs()
+        }
+        if (mountPoint.path != homeDir.path) {
+            mountPoint.mkdirs()
         }
         File(rootfsDir, "run/user/${SubsystemMigrator.DEFAULT_UID}/pulse").mkdirs()
         ensureXdgSymlink(File(rootfsDir, "run/xdg"))
@@ -264,7 +273,7 @@ private object UserAccountMigrator {
     private fun ensureUserKdeGlobals(rootfsDir: File) {
         val sysKde = File(rootfsDir, "etc/xdg/kdeglobals")
         if (!sysKde.isFile) return
-        val userKde = File(rootfsDir, "home/${SubsystemMigrator.DEFAULT_USER}/.config/kdeglobals")
+        val userKde = File(RootfsSlotManager.resolveUserHomeDirForRootfs(rootfsDir), ".config/kdeglobals")
         val hasColors =
             userKde.isFile &&
                 runCatching { userKde.readText(Charsets.UTF_8).contains("[Colors:Window]") }
@@ -310,7 +319,7 @@ private object RootHomeContentMigrator {
     fun migrateRootEntries(rootfsDir: File): Int {
         val rootDir = File(rootfsDir, "root")
         if (!rootDir.isDirectory) return 0
-        val homeDir = File(rootfsDir, "home/${SubsystemMigrator.DEFAULT_USER}").apply { mkdirs() }
+        val homeDir = RootfsSlotManager.resolveUserHomeDirForRootfs(rootfsDir).apply { mkdirs() }
         var moved = 0
         for (entry in rootDir.listFiles().orEmpty()) {
             if (entry.name in ROOT_SKIP_ENTRIES) continue
@@ -330,8 +339,9 @@ private object RootHomeContentMigrator {
     }
 
     fun rewriteLegacyRootPaths(rootfsDir: File) {
+        val homeDir = RootfsSlotManager.resolveUserHomeDirForRootfs(rootfsDir)
         for (rel in REWRITE_CONFIG_PATHS) {
-            val file = File(rootfsDir, rel)
+            val file = File(homeDir, rel.removePrefix("home/caracal/"))
             val text = if (file.isFile) runCatching { file.readText(Charsets.UTF_8) }.getOrNull() else null
             if (text != null) {
                 val updated = text.replace("/root/", "${SubsystemMigrator.DEFAULT_HOME}/")

@@ -10,6 +10,8 @@ import dev.caracal.backend.shizuku.ShizukuBackend
 import dev.caracal.backend.tracebox.DebianMirrorSelection
 import dev.caracal.backend.tracebox.HostDnsResolver
 import dev.caracal.backend.tracebox.RootfsProvisioner
+import dev.caracal.backend.tracebox.RootfsSlotManager
+import dev.caracal.backend.tracebox.RootfsSlotState
 import dev.caracal.backend.tracebox.SubsystemMigrator
 import dev.caracal.backend.tracebox.TraceboxBackend
 import java.io.File
@@ -28,6 +30,7 @@ internal data class MainRefreshSnapshot(
     val landlockAbi: Int,
     val backendCapabilities: List<BackendCapabilities>,
     val mesaPackStatus: MesaPackStatus,
+    val rootfsSlotState: RootfsSlotState = RootfsSlotState(),
 )
 
 internal data class MainMigrationSnapshot(
@@ -37,6 +40,7 @@ internal data class MainMigrationSnapshot(
     val schemaVersion: Int,
     val debianVersion: String,
     val compositorReady: Boolean,
+    val rootfsSlotState: RootfsSlotState = RootfsSlotState(),
 )
 
 internal object MainSubsystemActions {
@@ -205,6 +209,7 @@ internal object MainSubsystemActions {
                     schemaVersion = status?.schemaVersion ?: storeManager.readSchemaVersion(),
                     debianVersion = storeManager.readDebianVersion(),
                     compositorReady = RootfsProvisioner.isGuestRuntimePresent(rootfs),
+                    rootfsSlotState = RootfsSlotManager.inspectState(ctx.filesDir),
                 )
             activity.runOnUiThread { onDone(snap) }
         }
@@ -245,6 +250,7 @@ internal object MainSubsystemActions {
                         landlockAbi = caps.landlockAbi,
                         backendCapabilities = allCaps,
                         mesaPackStatus = mesaStatus,
+                        rootfsSlotState = RootfsSlotManager.inspectState(ctx.filesDir),
                     )
                 activity.runOnUiThread { onDone(snap) }
             } catch (e: IOException) {
@@ -356,10 +362,37 @@ internal object MainStoreOps {
         onDone: () -> Unit,
     ) {
         executor.execute {
+            AppStoreManager.stopCompositor(activity)
             activity.stopService(Intent(activity, CaracalHostService::class.java))
-            File(activity.filesDir, "rootfs").deleteRecursively()
-            File(activity.filesDir, "rootfs.tar.gz").delete()
+            RootfsSlotManager.resetAll(activity.filesDir)
             activity.runOnUiThread { onDone() }
+        }
+    }
+
+    fun rollbackOsSlotAsync(
+        activity: ComponentActivity,
+        executor: ExecutorService,
+        onDone: (Result<RootfsSlotState>) -> Unit,
+    ) {
+        executor.execute {
+            val result = runCatching {
+                AppStoreManager.stopCompositor(activity)
+                activity.stopService(Intent(activity, CaracalHostService::class.java))
+                RootfsSlotManager.rollbackToPreviousSlot(activity.filesDir)
+            }
+            activity.runOnUiThread { onDone(result) }
+        }
+    }
+
+    fun deleteInactiveOsSlotAsync(
+        activity: ComponentActivity,
+        executor: ExecutorService,
+        slotId: String,
+        onDone: (Result<RootfsSlotState>) -> Unit,
+    ) {
+        executor.execute {
+            val result = runCatching { RootfsSlotManager.deleteInactiveSlot(activity.filesDir, slotId) }
+            activity.runOnUiThread { onDone(result) }
         }
     }
 
@@ -437,6 +470,7 @@ internal data class MainSubsystemCallbackHost(
     val onRestoreWorkspace: () -> Unit,
     val onDisplayPref: (DisplayLaunchPreference) -> Unit,
     val onBoundsCleared: () -> Unit,
+    val onSlotStateChanged: (RootfsSlotState) -> Unit = {},
     val onMessage: (String) -> Unit,
 )
 
@@ -479,7 +513,39 @@ internal fun buildMainSubsystemCallbacks(host: MainSubsystemCallbackHost): Subsy
             host.onBoundsCleared()
             host.onMessage(host.activity.getString(R.string.settings_bounds_cleared, cleared))
         },
+        onRollbackOsSlot = { handleRollbackOsSlot(host) },
+        onDeleteInactiveOsSlot = { slotId -> handleDeleteInactiveOsSlot(host, slotId) },
     )
+}
+
+private fun handleRollbackOsSlot(host: MainSubsystemCallbackHost) {
+    if (host.isBusy()) return
+    MainStoreOps.rollbackOsSlotAsync(host.activity, host.executor) { res ->
+        res.fold(
+            onSuccess = { next ->
+                host.onSlotStateChanged(next)
+                host.onMessage(host.activity.getString(R.string.msg_slot_rolled_back, next.activeSlot))
+            },
+            onFailure = { err ->
+                host.onMessage(host.activity.getString(R.string.msg_slot_op_failed, err.message.orEmpty()))
+            },
+        )
+    }
+}
+
+private fun handleDeleteInactiveOsSlot(host: MainSubsystemCallbackHost, slotId: String) {
+    if (host.isBusy()) return
+    MainStoreOps.deleteInactiveOsSlotAsync(host.activity, host.executor, slotId) { res ->
+        res.fold(
+            onSuccess = { next ->
+                host.onSlotStateChanged(next)
+                host.onMessage(host.activity.getString(R.string.msg_slot_deleted, slotId))
+            },
+            onFailure = { err ->
+                host.onMessage(host.activity.getString(R.string.msg_slot_op_failed, err.message.orEmpty()))
+            },
+        )
+    }
 }
 
 internal fun startMesaDownloadFlow(

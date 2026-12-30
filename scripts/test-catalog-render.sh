@@ -738,6 +738,8 @@ def run_guest(guest_cmd, timeout=1800):
         f'[ -s "$FILES/run/resolv.conf" ] || '
         f'  cp "$FILES/rootfs/etc/resolv.conf" "$FILES/run/resolv.conf" 2>/dev/null || '
         f'  printf "nameserver 8.8.8.8\\n" > "$FILES/run/resolv.conf"; '
+        f'HOME_BIND=""; '
+        f'if [ -d "$FILES/home/caracal" ]; then HOME_BIND="-b $FILES/home/caracal:/home/caracal"; fi; '
         f'exec env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/games:/usr/games '
         f'HOME=/root TERM=xterm-256color LANG=C.UTF-8 DEBIAN_FRONTEND=noninteractive '
         f'APT_LISTCHANGES_FRONTEND=none '
@@ -747,6 +749,7 @@ def run_guest(guest_cmd, timeout=1800):
         f'-0 --landlock-profile admin --anon-exec '
         f'-b "$FILES/run/resolv.conf:/etc/resolv.conf" '
         f'-b "$FILES/run/proc-version:/proc/version" '
+        f'$HOME_BIND '
         f'-- /bin/sh -s'
     )
     proc = subprocess.run(

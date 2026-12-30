@@ -152,6 +152,12 @@
     <string name="settings_env_unavailable">Unavailable</string>
     <string name="settings_env_schema">Environment Schema</string>
     <string name="settings_env_schema_val">Version %1$d</string>
+    <string name="settings_env_slot">OS Slot</string>
+    <string name="settings_env_slot_val">%1$s (%2$s)</string>
+    <string name="settings_env_slot_home_shared">shared home</string>
+    <string name="settings_env_slot_home_embedded">slot home</string>
+    <string name="settings_env_slot_rollback">Roll back to %1$s</string>
+    <string name="settings_env_slot_delete">Remove %1$s</string>
     <string name="settings_env_reset">Reset Environment</string>
     <string name="settings_appearance_header">APPEARANCE</string>
     <string name="settings_lang_title">Language</string>
@@ -247,6 +253,9 @@
     <string name="op_updating">Updating&#8230;</string>
     <string name="msg_all_up_to_date">All system packages are up to date.</string>
     <string name="msg_env_reset">Linux environment reset.</string>
+    <string name="msg_slot_rolled_back">Switched active OS slot to %1$s.</string>
+    <string name="msg_slot_deleted">Removed inactive OS slot %1$s.</string>
+    <string name="msg_slot_op_failed">OS slot operation failed: %1$s</string>
     <string name="msg_shortcut_added">Added %1$s to your home screen.</string>
     <string name="msg_shortcut_unsupported">Your launcher does not support pinning shortcuts.</string>
 

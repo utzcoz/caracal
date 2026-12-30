@@ -9,6 +9,7 @@ import android.provider.DocumentsContract.Document
 import android.provider.DocumentsContract.Root
 import android.provider.DocumentsProvider
 import android.webkit.MimeTypeMap
+import dev.caracal.backend.tracebox.RootfsSlotManager
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -173,8 +174,10 @@ class CaracalDocumentsProvider : DocumentsProvider() {
                 else -> throw FileNotFoundException("Unknown root ID '$rootId'")
             }
 
-        private fun resolveRootDir(context: Context, rootId: String): File =
-            File(context.filesDir, rootSubdirFor(rootId)).apply { if (!exists()) mkdirs() }
+        private fun resolveRootDir(context: Context, rootId: String): File {
+            rootSubdirFor(rootId)
+            return RootfsSlotManager.resolveUserHomeDir(context.filesDir).apply { if (!exists()) mkdirs() }
+        }
 
         private fun addRootRow(cursor: MatrixCursor, rootId: String, title: String, dir: File) {
             val flags = Root.FLAG_LOCAL_ONLY or Root.FLAG_SUPPORTS_CREATE or Root.FLAG_SUPPORTS_IS_CHILD

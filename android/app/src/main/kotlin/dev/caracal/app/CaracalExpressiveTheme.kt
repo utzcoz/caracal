@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.caracal.backend.api.BackendCapabilities
 import dev.caracal.backend.api.BackendTier
+import dev.caracal.backend.tracebox.RootfsSlotState
 
 private val CaracalDarkColorScheme =
     darkColorScheme(
@@ -293,6 +294,7 @@ internal data class SettingsUiState(
     val lastBackupSummary: String = "",
     val displayLaunchPreference: DisplayLaunchPreference = DisplayLaunchPreference.AUTO,
     val savedWindowBoundsCount: Int = 0,
+    val rootfsSlotState: RootfsSlotState = RootfsSlotState(),
 )
 
 internal data class PermissionsCardCallbacks(
@@ -314,4 +316,6 @@ internal data class SubsystemActionCallbacks(
     val onApplyShizukuPhantomRelief: () -> Unit = {},
     val onSelectDisplayPreference: (DisplayLaunchPreference) -> Unit = {},
     val onResetWindowBounds: () -> Unit = {},
+    val onRollbackOsSlot: () -> Unit = {},
+    val onDeleteInactiveOsSlot: (String) -> Unit = {},
 )

@@ -231,6 +231,8 @@ internal fun SettingsScreen(
                                     state = state,
                                     onOpenMirrors = onOpenMirrors,
                                     onRequestReset = { showResetDialog = true },
+                                    onRollbackSlot = subsystemCallbacks.onRollbackOsSlot,
+                                    onDeleteInactiveSlot = subsystemCallbacks.onDeleteInactiveOsSlot,
                                 )
                             }
                             SettingsSection.INPUT_SECURITY -> {
@@ -316,6 +318,8 @@ internal fun SettingsScreen(
                             state = state,
                             onOpenMirrors = onOpenMirrors,
                             onRequestReset = { showResetDialog = true },
+                            onRollbackSlot = subsystemCallbacks.onRollbackOsSlot,
+                            onDeleteInactiveSlot = subsystemCallbacks.onDeleteInactiveOsSlot,
                         )
                     }
                     item(key = "appearance") {
@@ -578,6 +582,8 @@ private fun LinuxEnvironmentCard(
     state: SettingsUiState,
     onOpenMirrors: () -> Unit,
     onRequestReset: () -> Unit,
+    onRollbackSlot: () -> Unit = {},
+    onDeleteInactiveSlot: (String) -> Unit = {},
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -627,6 +633,47 @@ private fun LinuxEnvironmentCard(
                 label = stringResource(R.string.settings_env_schema),
                 value = stringResource(R.string.settings_env_schema_val, state.schemaVersion),
             )
+            val slotState = state.rootfsSlotState
+            if (slotState.activeSlot.isNotBlank()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                KeyValueRow(
+                    label = stringResource(R.string.settings_env_slot),
+                    value =
+                        stringResource(
+                            R.string.settings_env_slot_val,
+                            slotState.activeSlot,
+                            stringResource(
+                                if (slotState.externalHomeEnabled) {
+                                    R.string.settings_env_slot_home_shared
+                                } else {
+                                    R.string.settings_env_slot_home_embedded
+                                },
+                            ),
+                        ),
+                )
+            }
+            val prevSlot = slotState.previousSlot
+            if (prevSlot != null) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = onRollbackSlot,
+                        enabled = !state.isBusy,
+                        shape = CircleShape,
+                    ) {
+                        Text(text = stringResource(R.string.settings_env_slot_rollback, prevSlot))
+                    }
+                    OutlinedButton(
+                        onClick = { onDeleteInactiveSlot(prevSlot) },
+                        enabled = !state.isBusy,
+                        shape = CircleShape,
+                    ) {
+                        Text(text = stringResource(R.string.settings_env_slot_delete, prevSlot))
+                    }
+                }
+            }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             ActionLinkRow(
                 title = stringResource(R.string.settings_mirrors_title),

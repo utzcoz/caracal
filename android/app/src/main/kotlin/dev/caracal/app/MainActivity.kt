@@ -66,9 +66,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.caracal.backend.api.BackendCapabilities
 import dev.caracal.backend.api.BackendTier
-import dev.caracal.backend.tracebox.DebianMirrorConfig
 import dev.caracal.backend.tracebox.DebianMirrorSelection
 import dev.caracal.backend.tracebox.RootfsProvisioner
+import dev.caracal.backend.tracebox.RootfsSlotManager
+import dev.caracal.backend.tracebox.RootfsSlotState
 import dev.caracal.backend.tracebox.SubsystemMigrator
 import dev.caracal.backend.tracebox.TraceboxBackend
 import dev.caracal.protocol.CaracalHostNative
@@ -129,6 +130,7 @@ class MainActivity : ComponentActivity() {
     private var lastBackupSummary by mutableStateOf("")
     private var displayLaunchPreference by mutableStateOf(DisplayLaunchPreference.AUTO)
     private var savedWindowBoundsCount by mutableIntStateOf(0)
+    private var rootfsSlotState by mutableStateOf(RootfsSlotState())
     private var pendingRestoreApps by mutableStateOf<List<CatalogManager.CatalogApp>>(emptyList())
     private var pendingSnackbar by mutableStateOf<Pair<Long, String>?>(null)
     private var snackbarSeq = 0L
@@ -415,6 +417,7 @@ class MainActivity : ComponentActivity() {
                                         lastBackupSummary = lastBackupSummary,
                                         displayLaunchPreference = displayLaunchPreference,
                                         savedWindowBoundsCount = savedWindowBoundsCount,
+                                        rootfsSlotState = rootfsSlotState,
                                     ),
                                 onCheckUpdates = ::checkSystemUpdates,
                                 onUpgradePackages = ::upgradeSystemPackages,
@@ -517,6 +520,10 @@ class MainActivity : ComponentActivity() {
                                             },
                                             onDisplayPref = { displayLaunchPreference = it },
                                             onBoundsCleared = { savedWindowBoundsCount = 0 },
+                                            onSlotStateChanged = {
+                                                rootfsSlotState = it
+                                                refreshState()
+                                            },
                                             onMessage = enqueueSnackbar,
                                         ),
                                     ),
@@ -562,6 +569,7 @@ class MainActivity : ComponentActivity() {
             schemaVersion = snap.schemaVersion
             debianVersion = snap.debianVersion
             compositorReady = snap.compositorReady
+            rootfsSlotState = snap.rootfsSlotState
             screenMode = ScreenMode.SHELL
             snap.status
                 ?.takeIf { it.migrated }
@@ -615,6 +623,7 @@ class MainActivity : ComponentActivity() {
             landlockAbi = snap.landlockAbi
             backendCapabilities = snap.backendCapabilities
             mesaPackStatus = snap.mesaPackStatus
+            rootfsSlotState = snap.rootfsSlotState
         }
     }
 
@@ -685,6 +694,7 @@ class MainActivity : ComponentActivity() {
         MainStoreOps.runResetEnvAsync(this, executor) {
             installedPackages = emptySet()
             updateInfo = null
+            rootfsSlotState = RootfsSlotState()
             storeLogLines.clear()
             setupState = SetupUiState()
             screenMode = ScreenMode.SETUP
@@ -763,7 +773,6 @@ private fun executeSetupPipeline(
     onProgress: (Float, String) -> Unit,
 ): Result<Unit> = runCatching {
     val tar = File(activity.filesDir, "rootfs.tar.gz")
-    val rootfs = File(activity.filesDir, "rootfs")
     if (!tar.isFile) {
         RootfsProvisioner.downloadFromSignedManifest(
             activity.applicationContext,
@@ -787,18 +796,22 @@ private fun executeSetupPipeline(
             )
         }
     }
-    onProgress(PROGRESS_EXTRACT, activity.getString(R.string.setup_progress_extract))
-    RootfsProvisioner.extractTarGz(tar, rootfs)
-    onProgress(PROGRESS_OVERLAY, activity.getString(R.string.setup_progress_overlay))
-    RootfsProvisioner.applyGuestOverlay(activity.applicationContext, rootfs)
-    DebianMirrorConfig.applyAptSources(rootfs, mirrorSelection)
-    onProgress(PROGRESS_MIGRATE, activity.getString(R.string.setup_progress_migrate))
     val pkgInfo = runCatching { activity.packageManager.getPackageInfo(activity.packageName, 0) }.getOrNull()
-    SubsystemMigrator.migrateIfNeeded(
+    RootfsSlotManager.stageAndActivateSlot(
         context = activity.applicationContext,
-        rootfsDir = rootfs,
+        filesDir = activity.filesDir,
+        slotId = RootfsSlotManager.DEFAULT_SLOT_ID,
+        tarGzFile = tar,
+        mirrorSelection = mirrorSelection,
         apkVersionCode = pkgInfo?.longVersionCode ?: 1L,
         apkVersionName = pkgInfo?.versionName.orEmpty().ifEmpty { "0.5.0" },
+        onStep = { step ->
+            when (step) {
+                "extract" -> onProgress(PROGRESS_EXTRACT, activity.getString(R.string.setup_progress_extract))
+                "overlay" -> onProgress(PROGRESS_OVERLAY, activity.getString(R.string.setup_progress_overlay))
+                "migrate" -> onProgress(PROGRESS_MIGRATE, activity.getString(R.string.setup_progress_migrate))
+            }
+        },
     )
     onProgress(1f, activity.getString(R.string.setup_progress_done))
 }

@@ -8,6 +8,7 @@ import android.system.OsConstants
 import android.util.Log
 import dev.caracal.backend.tracebox.HostDnsResolver
 import dev.caracal.backend.tracebox.RootfsProvisioner
+import dev.caracal.backend.tracebox.RootfsSlotManager
 import dev.caracal.backend.tracebox.SubsystemMigrator
 import dev.caracal.backend.tracebox.TraceboxBackend
 import dev.caracal.protocol.CaracalHostNative
@@ -794,6 +795,7 @@ private object StoreProcessBuilder {
     fun build(env: StoreEnvironment, spec: ShellLaunchSpec): ProcessBuilder {
         val allBinds =
             spec.binds +
+                resolveExternalHomeBinds(env, spec.persona) +
                 resolveDnsBinds(env) +
                 resolveHostFontBinds() +
                 resolveProcBinds(env) +
@@ -829,6 +831,16 @@ private object StoreProcessBuilder {
         pb.environment().clear()
         pb.environment().putAll(personaBaseEnv(spec.persona) + spec.extraEnv)
         return pb
+    }
+
+    private fun resolveExternalHomeBinds(
+        env: StoreEnvironment,
+        persona: TraceboxPersona,
+    ): List<Pair<String, String>> {
+        if (!RootfsSlotManager.hasExternalHome(env.appContext.filesDir)) return emptyList()
+        val extHome = RootfsSlotManager.resolveUserHomeDir(env.appContext.filesDir)
+        val suffix = if (persona == TraceboxPersona.COMPOSITOR) ":ro" else ""
+        return listOf(extHome.absolutePath to "${SubsystemMigrator.DEFAULT_HOME}$suffix")
     }
 
     private fun resolveDnsBinds(env: StoreEnvironment): List<Pair<String, String>> {

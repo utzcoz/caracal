@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import dev.caracal.backend.tracebox.RootfsSlotManager
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
@@ -100,7 +101,7 @@ class PortalFileChooserActivity : ComponentActivity() {
 
     private fun importDocument(uri: Uri): ByteArray {
         val displayName = sanitizeDisplayName(queryDisplayName(uri) ?: "imported_file")
-        val importDir = File(filesDir, IMPORT_DIR_REL).apply { mkdirs() }
+        val importDir = File(RootfsSlotManager.resolveUserHomeDir(filesDir), IMPORT_SUBDIR).apply { mkdirs() }
         val dst = File(importDir, displayName)
         return try {
             contentResolver.openInputStream(uri)?.use { input ->
@@ -151,7 +152,7 @@ class PortalFileChooserActivity : ComponentActivity() {
         private const val MODE_SCREENCAST = "screencast"
         private const val GUEST_HOME_PREFIX = "/home/caracal/"
         private const val GUEST_IMPORT_DIR = "/home/caracal/.caracal-portal-imports"
-        private const val IMPORT_DIR_REL = "rootfs/home/caracal/.caracal-portal-imports"
+        private const val IMPORT_SUBDIR = ".caracal-portal-imports"
         private const val TIMEOUT_SECONDS = 120L
         private val OK_BYTES = "ok".toByteArray(Charsets.UTF_8)
 
@@ -205,7 +206,7 @@ class PortalFileChooserActivity : ComponentActivity() {
 
         internal fun resolveSafeGuestSource(filesDir: File, guestPath: String): File? {
             if (!guestPath.startsWith(GUEST_HOME_PREFIX) || guestPath.contains('\u0000')) return null
-            val homeRoot = File(filesDir, "rootfs/home/caracal").canonicalFile
+            val homeRoot = RootfsSlotManager.resolveUserHomeDir(filesDir).canonicalFile
             val rel = guestPath.removePrefix(GUEST_HOME_PREFIX)
             val candidate = File(homeRoot, rel).canonicalFile
             val inside = candidate.path.startsWith(homeRoot.path + File.separator)
