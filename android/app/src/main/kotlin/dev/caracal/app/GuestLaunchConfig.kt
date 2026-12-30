@@ -24,6 +24,13 @@ private val CHROMIUM_QUIRK_PROFILES = setOf("chromium-ozone", "electron-ozone")
 // process._linkedBinding("major"); passing --no-zygote leaves the login window blank.
 private val ZYGOTE_REQUIRED_EXECUTABLES = setOf("qq")
 
+// Electron 40 / LinuxQQ deadlocks intermittently before xdg_surface creation when combining
+// --ozone-platform=wayland with --disable-gpu; fall back to XWayland (--ozone-platform=x11)
+// on software-GPU sessions whenever Xwayland is installed.
+private val SOFTWARE_WAYLAND_X11_FALLBACK_EXECUTABLES = setOf("qq")
+
+private val OZONE_PLATFORM_FLAG_REGEX = Regex("""--ozone-platform=(wayland|auto)(?=\s|$)""")
+
 private val WINE_EXECUTABLES = setOf("wine", "winecfg")
 
 internal const val QTWEBENGINE_CHROMIUM_FLAGS_DEFAULT = "--no-sandbox --no-zygote --disable-gpu-sandbox"
@@ -36,11 +43,21 @@ private val EXACT_LAUNCH_REWRITES =
         "foot -e mc" to "foot -e mc --nosubshell",
     )
 
+private fun execBasename(exec: String): String = exec.trim().substringBefore(' ').substringAfterLast('/')
+
+private fun usesSoftwareX11Fallback(
+    exec: String,
+    hasHardwareVulkanIcd: Boolean,
+    hasXwayland: Boolean,
+): Boolean =
+    !hasHardwareVulkanIcd && hasXwayland && execBasename(exec) in SOFTWARE_WAYLAND_X11_FALLBACK_EXECUTABLES
+
 internal fun resolveEffectiveLaunchExec(
     exec: String,
     quirkProfile: String = "",
     hasHardwareVulkanIcd: Boolean = true,
     extraArgs: List<String> = emptyList(),
+    hasXwayland: Boolean = true,
 ): String {
     val trimmed = exec.trim()
     val quotedArgs = extraArgs.joinToString(" ") { AppStoreManager.shellQuote(it) }
@@ -49,7 +66,7 @@ internal fun resolveEffectiveLaunchExec(
         if (quotedArgs.isEmpty()) exactRewrite else "$exactRewrite $quotedArgs"
     } else {
         val execWithArgs = if (quotedArgs.isEmpty()) trimmed else "$trimmed $quotedArgs"
-        buildEffectiveExecForApp(trimmed, execWithArgs, quirkProfile, hasHardwareVulkanIcd)
+        buildEffectiveExecForApp(trimmed, execWithArgs, quirkProfile, hasHardwareVulkanIcd, hasXwayland)
     }
 }
 
@@ -58,14 +75,16 @@ private fun buildEffectiveExecForApp(
     execWithArgs: String,
     quirkProfile: String,
     hasHardwareVulkanIcd: Boolean,
+    hasXwayland: Boolean,
 ): String {
-    val basename = trimmed.substringBefore(' ').substringAfterLast('/')
+    val basename = execBasename(trimmed)
     return when {
         basename in CHROMIUM_FAMILY_EXECUTABLES || quirkProfile in CHROMIUM_QUIRK_PROFILES ->
             buildChromiumLaunchExec(
                 execWithArgs,
                 hasHardwareVulkanIcd,
                 omitNoZygote = basename in ZYGOTE_REQUIRED_EXECUTABLES,
+                preferX11 = usesSoftwareX11Fallback(trimmed, hasHardwareVulkanIcd, hasXwayland),
             )
         trimmed.startsWith("foot -e ") && (trimmed.contains(" --version") || trimmed.contains(" --help")) ->
             "foot --hold -e " + execWithArgs.removePrefix("foot -e ")
@@ -101,27 +120,39 @@ private fun buildChromiumLaunchExec(
     trimmed: String,
     hasHardwareVulkanIcd: Boolean,
     omitNoZygote: Boolean = false,
+    preferX11: Boolean = false,
 ): String {
+    val base =
+        if (preferX11) {
+            OZONE_PLATFORM_FLAG_REGEX.replace(trimmed, "--ozone-platform=x11")
+        } else {
+            trimmed
+        }
     val extras = buildList {
-        if ("--ozone-platform" !in trimmed) add("--ozone-platform=wayland")
-        if ("--no-sandbox" !in trimmed) add("--no-sandbox")
-        if (!omitNoZygote && "--no-zygote" !in trimmed) add("--no-zygote")
-        if ("--disable-gpu-sandbox" !in trimmed) add("--disable-gpu-sandbox")
-        if ("--password-store" !in trimmed) add("--password-store=basic")
-        if (!hasHardwareVulkanIcd && "--disable-gpu" !in trimmed) {
+        if ("--ozone-platform" !in base) {
+            add(if (preferX11) "--ozone-platform=x11" else "--ozone-platform=wayland")
+        }
+        if ("--no-sandbox" !in base) add("--no-sandbox")
+        if (!omitNoZygote && "--no-zygote" !in base) add("--no-zygote")
+        if ("--disable-gpu-sandbox" !in base) add("--disable-gpu-sandbox")
+        if ("--password-store" !in base) add("--password-store=basic")
+        if (!hasHardwareVulkanIcd && "--disable-gpu" !in base) {
             add("--disable-gpu")
             add("--disable-gpu-compositing")
         }
     }
-    return if (extras.isEmpty()) trimmed else "$trimmed ${extras.joinToString(" ")}"
+    return if (extras.isEmpty()) base else "$base ${extras.joinToString(" ")}"
 }
 
 internal fun resolveQuirkLaunchEnv(
     quirkProfile: String,
     rootfsDir: File,
     turnipEnabled: Boolean = false,
+    exec: String = "",
 ): Map<String, String> = buildMap {
     val hasHardwareVulkanIcd = MesaPackManager.hasHardwareVulkanIcd(rootfsDir, turnipEnabled)
+    val xwaylandPresent = File(rootfsDir, "usr/bin/Xwayland").isFile
+    val useSoftwareX11 = usesSoftwareX11Fallback(exec, hasHardwareVulkanIcd, xwaylandPresent)
     putAll(MesaPackManager.resolveMesaGpuEnv(rootfsDir, turnipEnabled))
     when (quirkProfile) {
         "qt-wayland" -> {
@@ -144,9 +175,19 @@ internal fun resolveQuirkLaunchEnv(
         }
         "chromium-ozone",
         "electron-ozone" -> {
-            put("OZONE_PLATFORM", "wayland")
-            put("ELECTRON_OZONE_PLATFORM_HINT", "wayland")
-            put("NO_AT_BRIDGE", "1")
+            if (useSoftwareX11) {
+                put("OZONE_PLATFORM", "x11")
+                put("ELECTRON_OZONE_PLATFORM_HINT", "x11")
+                put("GDK_BACKEND", "x11")
+                put("GTK_IM_MODULE", "xim")
+                put("XDG_SESSION_TYPE", "x11")
+                put("DISPLAY", ":1")
+                put("NO_AT_BRIDGE", "1")
+            } else {
+                put("OZONE_PLATFORM", "wayland")
+                put("ELECTRON_OZONE_PLATFORM_HINT", "wayland")
+                put("NO_AT_BRIDGE", "1")
+            }
         }
         "gtk-xwayland" -> {
             put("GDK_BACKEND", "wayland,x11")
@@ -154,11 +195,12 @@ internal fun resolveQuirkLaunchEnv(
         }
         "x11-xwayland" -> {
             put("GDK_BACKEND", "x11")
+            put("GTK_IM_MODULE", "xim")
             put("DISPLAY", ":1")
             put("XDG_SESSION_TYPE", "x11")
         }
     }
-    if (File(rootfsDir, "usr/bin/Xwayland").isFile && "DISPLAY" !in this) {
+    if (xwaylandPresent && "DISPLAY" !in this) {
         put("DISPLAY", ":1")
     }
     if (!hasHardwareVulkanIcd) {
@@ -212,6 +254,7 @@ private val APP_EXTRA_PACKAGES =
                 "libxdamage1",
                 "libxrandr2",
                 "fonts-noto-cjk",
+                "xwayland",
             ),
     )
 

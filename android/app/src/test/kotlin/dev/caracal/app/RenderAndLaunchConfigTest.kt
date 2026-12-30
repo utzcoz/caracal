@@ -128,6 +128,26 @@ class RenderAndLaunchConfigTest {
             resolveEffectiveLaunchExec("qq", quirkProfile = "electron-ozone"),
         )
         assertEquals(
+            "qq --ozone-platform=x11 --no-sandbox --disable-gpu-sandbox --password-store=basic " +
+                "--disable-gpu --disable-gpu-compositing",
+            resolveEffectiveLaunchExec(
+                "qq --ozone-platform=wayland --no-sandbox",
+                quirkProfile = "electron-ozone",
+                hasHardwareVulkanIcd = false,
+                hasXwayland = true,
+            ),
+        )
+        assertEquals(
+            "qq --ozone-platform=wayland --no-sandbox --disable-gpu-sandbox --password-store=basic " +
+                "--disable-gpu --disable-gpu-compositing",
+            resolveEffectiveLaunchExec(
+                "qq --ozone-platform=wayland --no-sandbox",
+                quirkProfile = "electron-ozone",
+                hasHardwareVulkanIcd = false,
+                hasXwayland = false,
+            ),
+        )
+        assertEquals(
             "my-browser $flags",
             resolveEffectiveLaunchExec("my-browser", quirkProfile = "chromium-ozone"),
         )
@@ -192,6 +212,7 @@ class RenderAndLaunchConfigTest {
 
             val x11Env = resolveQuirkLaunchEnv("x11-xwayland", rootfs)
             assertEquals("x11", x11Env["GDK_BACKEND"])
+            assertEquals("xim", x11Env["GTK_IM_MODULE"])
             assertEquals(":1", x11Env["DISPLAY"])
             assertEquals("x11", x11Env["XDG_SESSION_TYPE"])
 
@@ -210,6 +231,44 @@ class RenderAndLaunchConfigTest {
                 QTWEBENGINE_CHROMIUM_FLAGS_DEFAULT,
                 resolveQuirkLaunchEnv("qt-wayland", rootfs)["QTWEBENGINE_CHROMIUM_FLAGS"],
             )
+        } finally {
+            rootfs.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun resolveQuirkLaunchEnvFallsBackQqToX11OnSoftwareGpuOnly() {
+        val rootfs = Files.createTempDirectory("caracal-qq-x11-env-").toFile()
+        try {
+            val xwBin = File(rootfs, "usr/bin/Xwayland")
+            xwBin.parentFile?.mkdirs()
+            xwBin.writeText("")
+
+            val qqSwX11Env =
+                resolveQuirkLaunchEnv(
+                    "electron-ozone",
+                    rootfs,
+                    exec = "qq --ozone-platform=wayland --no-sandbox",
+                )
+            assertEquals("x11", qqSwX11Env["OZONE_PLATFORM"])
+            assertEquals("x11", qqSwX11Env["ELECTRON_OZONE_PLATFORM_HINT"])
+            assertEquals("x11", qqSwX11Env["GDK_BACKEND"])
+            assertEquals("xim", qqSwX11Env["GTK_IM_MODULE"])
+            assertEquals("x11", qqSwX11Env["XDG_SESSION_TYPE"])
+            assertEquals(":1", qqSwX11Env["DISPLAY"])
+            assertEquals("1", qqSwX11Env["NO_AT_BRIDGE"])
+
+            val icdFile = File(rootfs, "usr/share/vulkan/icd.d/virtio_icd.json")
+            icdFile.parentFile?.mkdirs()
+            icdFile.writeText("{}")
+            val qqHwWlEnv =
+                resolveQuirkLaunchEnv(
+                    "electron-ozone",
+                    rootfs,
+                    exec = "qq --ozone-platform=wayland --no-sandbox",
+                )
+            assertEquals("wayland", qqHwWlEnv["OZONE_PLATFORM"])
+            assertEquals("wayland", qqHwWlEnv["ELECTRON_OZONE_PLATFORM_HINT"])
         } finally {
             rootfs.deleteRecursively()
         }
@@ -360,5 +419,6 @@ class RenderAndLaunchConfigTest {
         val qqExtras = resolveExtraRuntimePackages(qqApp.resolveFor(HostArchitecture.X86_64))
         assertTrue("libasound2t64" in qqExtras)
         assertTrue("fonts-noto-cjk" in qqExtras)
+        assertTrue("xwayland" in qqExtras)
     }
 }

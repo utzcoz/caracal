@@ -531,9 +531,16 @@ private object StoreRuntime {
         val resolved = app.resolveFor(hostArch)
         val turnipEnabled = BackendSelector.isTurnipEnabled(env.appContext)
         val hasVulkanIcd = MesaPackManager.hasHardwareVulkanIcd(env.rootfsDir, turnipEnabled)
+        val xwaylandPresent = File(env.rootfsDir, "usr/bin/Xwayland").isFile
         val mesaEnv = MesaPackManager.resolveMesaGpuEnv(env.rootfsDir, turnipEnabled)
         val effectiveExec =
-            resolveEffectiveLaunchExec(resolved.exec, app.quirkProfile, hasVulkanIcd, extraArgs)
+            resolveEffectiveLaunchExec(
+                resolved.exec,
+                app.quirkProfile,
+                hasVulkanIcd,
+                extraArgs,
+                hasXwayland = xwaylandPresent,
+            )
         val shimPresent = File(env.rootfsDir, GUEST_SHIM_SO.removePrefix("/")).isFile
         val capBinds =
             resolveCapabilityBinds(
@@ -553,8 +560,13 @@ private object StoreRuntime {
                 binds = listOf(xdgDir.absolutePath to AppStoreManager.GUEST_XDG_DIR) + capBinds + folderBinds,
                 extraEnv =
                     buildDesktopBaseEnv(app.quirkProfile) +
-                        resolveQuirkLaunchEnv(app.quirkProfile, env.rootfsDir, turnipEnabled) +
-                        resolveGuestLocaleEnv(env.appContext),
+                        resolveGuestLocaleEnv(env.appContext) +
+                        resolveQuirkLaunchEnv(
+                            app.quirkProfile,
+                            env.rootfsDir,
+                            turnipEnabled,
+                            exec = resolved.exec,
+                        ),
                 persona = TraceboxPersona.USER,
             )
         onOutput("Launching ${app.name} (${hostArch.catalogArch}): $effectiveExec")
