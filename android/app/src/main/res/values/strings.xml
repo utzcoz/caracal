@@ -372,6 +372,14 @@
     <string name="settings_cap_usb_subtitle">Expose usb.sock to Linux apps.</string>
     <string name="settings_cap_network_title">Guest network access</string>
     <string name="settings_cap_network_subtitle">Allow TCP access (Landlock ABI 4+ when off).</string>
+    <string name="settings_cap_sudo_title">Allow terminal sudo</string>
+    <string name="settings_cap_sudo_subtitle">Permit sudo in terminals via host-audited elevation broker.</string>
+    <string name="settings_cap_sudo_confirm_title">Confirm non-APT sudo commands</string>
+    <string name="settings_cap_sudo_confirm_subtitle">Ask before running commands other than apt, apt-get, or dpkg as admin.</string>
+    <string name="sudo_prompt_title">Approve elevated command</string>
+    <string name="sudo_prompt_body">Run this command with Linux admin privileges?\n\n%1$s\n\nDirectory: %2$s</string>
+    <string name="sudo_prompt_allow">Allow</string>
+    <string name="sudo_prompt_deny">Deny</string>
     <string name="settings_folders_header">Shared Android Folders</string>
     <string name="settings_folders_empty">No Android folders mounted under /mnt/android.</string>
     <string name="settings_folders_mount">Mount folder</string>

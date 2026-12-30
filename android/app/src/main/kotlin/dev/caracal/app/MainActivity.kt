@@ -120,6 +120,7 @@ class MainActivity : ComponentActivity() {
     private var cameraBridgeEnabled by mutableStateOf(false)
     private var usbBridgeEnabled by mutableStateOf(false)
     private var guestNetworkEnabled by mutableStateOf(true)
+    private var sudoPolicy by mutableStateOf(SudoPolicyState())
     private var sharedFolders by mutableStateOf<List<SharedFolderMount>>(emptyList())
     private var preferredBackend by mutableStateOf(BackendTier.TRACEBOX)
     private var backendCapabilities by mutableStateOf<List<BackendCapabilities>>(emptyList())
@@ -254,6 +255,7 @@ class MainActivity : ComponentActivity() {
         cameraBridgeEnabled = CapabilityPreferences.isCameraBridgeEnabled(applicationContext)
         usbBridgeEnabled = CapabilityPreferences.isUsbBridgeEnabled(applicationContext)
         guestNetworkEnabled = CapabilityPreferences.isGuestNetworkEnabled(applicationContext)
+        sudoPolicy = TerminalSudoPreferences.readPolicy(applicationContext)
         sharedFolders = CapabilityPreferences.getSharedFolders(applicationContext)
         preferredBackend = CapabilityPreferences.getPreferredBackendTier(applicationContext)
         experimentalTurnipEnabled = BackendSelector.isTurnipEnabled(applicationContext)
@@ -403,6 +405,8 @@ class MainActivity : ComponentActivity() {
                                         cameraBridgeEnabled = cameraBridgeEnabled,
                                         usbBridgeEnabled = usbBridgeEnabled,
                                         guestNetworkEnabled = guestNetworkEnabled,
+                                        terminalSudoEnabled = sudoPolicy.enabled,
+                                        terminalSudoConfirmNonApt = sudoPolicy.confirmNonApt,
                                         sharedFolders = sharedFolders,
                                         preferredBackend = preferredBackend,
                                         backendCapabilities = backendCapabilities,
@@ -450,6 +454,10 @@ class MainActivity : ComponentActivity() {
                                         onCameraChanged = { cameraBridgeEnabled = it },
                                         onUsbChanged = { usbBridgeEnabled = it },
                                         onNetworkChanged = { guestNetworkEnabled = it },
+                                        onSudoChanged = { sudoPolicy = sudoPolicy.copy(enabled = it) },
+                                        onSudoConfirmChanged = {
+                                            sudoPolicy = sudoPolicy.copy(confirmNonApt = it)
+                                        },
                                     ),
                                 onMountSharedFolder = {
                                     runCatching {
@@ -477,69 +485,40 @@ class MainActivity : ComponentActivity() {
                                     BackendSelector.setTurnipEnabled(applicationContext, enabled)
                                 },
                                 subsystemCallbacks =
-                                    SubsystemActionCallbacks(
-                                        onDownloadMesaPack = {
-                                            if (activeOperation == null) {
-                                                startMesaDownloadFlow(
-                                                    this,
-                                                    executor,
-                                                    hostArch,
-                                                    mirrorSelection,
-                                                    { activeOperation = it },
-                                                    { mesaPackStatus = it },
-                                                    enqueueSnackbar,
-                                                )
-                                            }
-                                        },
-                                        onImportMesaPack = {
-                                            runCatching {
-                                                mesaPackPickerLauncher.launch(
-                                                    MainSubsystemActions.GZIP_MIME_TYPES,
-                                                )
-                                            }
-                                        },
-                                        onRemoveMesaPack = {
-                                            MainSubsystemActions.removeMesaPackAsync(this, executor) { s ->
-                                                mesaPackStatus = s
-                                                enqueueSnackbar(
-                                                    getString(R.string.settings_mesa_removed_toast),
-                                                )
-                                            }
-                                        },
-                                        onExportWorkspace = {
-                                            runCatching {
-                                                exportBackupLauncher.launch(
-                                                    MainSubsystemActions.EXPORT_BACKUP_FILE_NAME,
-                                                )
-                                            }
-                                        },
-                                        onRestoreWorkspace = {
-                                            runCatching {
-                                                restoreBackupLauncher.launch(
-                                                    MainSubsystemActions.GZIP_MIME_TYPES,
-                                                )
-                                            }
-                                        },
-                                        onApplyShizukuPhantomRelief = {
-                                            MainSubsystemActions.applyShizukuReliefAsync(this, executor) { r
-                                                ->
-                                                enqueueSnackbar(r.output)
-                                            }
-                                        },
-                                        onSelectDisplayPreference = { pref ->
-                                            displayLaunchPreference = pref
-                                            DisplayPreferenceStore.setGlobalPreference(
-                                                applicationContext,
-                                                pref,
-                                            )
-                                        },
-                                        onResetWindowBounds = {
-                                            val cleared = WindowBoundsStore.clearAll(applicationContext)
-                                            savedWindowBoundsCount = 0
-                                            enqueueSnackbar(
-                                                getString(R.string.settings_bounds_cleared, cleared),
-                                            )
-                                        },
+                                    buildMainSubsystemCallbacks(
+                                        MainSubsystemCallbackHost(
+                                            activity = this,
+                                            executor = executor,
+                                            hostArch = hostArch,
+                                            mirrorSelection = mirrorSelection,
+                                            isBusy = { activeOperation != null },
+                                            onOperationChanged = { activeOperation = it },
+                                            onMesaStatus = { mesaPackStatus = it },
+                                            onImportMesaPack = {
+                                                runCatching {
+                                                    mesaPackPickerLauncher.launch(
+                                                        MainSubsystemActions.GZIP_MIME_TYPES,
+                                                    )
+                                                }
+                                            },
+                                            onExportWorkspace = {
+                                                runCatching {
+                                                    exportBackupLauncher.launch(
+                                                        MainSubsystemActions.EXPORT_BACKUP_FILE_NAME,
+                                                    )
+                                                }
+                                            },
+                                            onRestoreWorkspace = {
+                                                runCatching {
+                                                    restoreBackupLauncher.launch(
+                                                        MainSubsystemActions.GZIP_MIME_TYPES,
+                                                    )
+                                                }
+                                            },
+                                            onDisplayPref = { displayLaunchPreference = it },
+                                            onBoundsCleared = { savedWindowBoundsCount = 0 },
+                                            onMessage = enqueueSnackbar,
+                                        ),
                                     ),
                                 modifier = contentModifier,
                             )

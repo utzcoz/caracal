@@ -17,6 +17,10 @@ name = "caracal-xdg-portal"
 path = "src/bin/caracal-xdg-portal.rs"
 
 [[bin]]
+name = "caracal-sudo"
+path = "src/bin/caracal-sudo.rs"
+
+[[bin]]
 name = "test_wl_client"
 path = "src/bin/test_wl_client.rs"
 

@@ -11,6 +11,13 @@ object CaracalBridgesNative {
         fun onUsbRequest(op: Int, devId: Int, epOrReq: Int, payload: ByteArray): ByteArray? = null
 
         fun onPortalRequest(op: Int, payload: ByteArray): ByteArray
+
+        fun onElevateAuthorize(
+            flags: Int,
+            cwd: String,
+            argv: Array<String>,
+            env: Array<String>,
+        ): Array<String>? = null
     }
 
     init {

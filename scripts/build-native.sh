@@ -142,7 +142,7 @@ build_host_via_docker() {
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
         RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
         cargo build --release --target x86_64-unknown-linux-musl \
-          -p caracal-compositor --bin caracal-compositor --bin caracal-audio-fwd --bin caracal-xdg-portal --bin test_wl_client
+          -p caracal-compositor --bin caracal-compositor --bin caracal-audio-fwd --bin caracal-xdg-portal --bin caracal-sudo --bin test_wl_client
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
         RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
         cargo build --release --target x86_64-unknown-linux-musl \
@@ -174,6 +174,7 @@ build_host_via_docker() {
         caracal-compositor \
         caracal-audio-fwd \
         caracal-xdg-portal \
+        caracal-sudo \
         test_wl_client \
         caracal-gpu-probe \
         caracal-avf-agent \
@@ -183,7 +184,7 @@ build_host_via_docker() {
     '
   check_no_dt_needed "${ROOT}/build/host/libcaracal_loader.so" "${NDK}/toolchains/llvm/prebuilt/${NDK_HOST_TAG}/bin"
   check_no_libgcc "${ROOT}/build/host/libcaracal_shim.so" "${NDK}/toolchains/llvm/prebuilt/${NDK_HOST_TAG}/bin"
-  for b in caracal-compositor caracal-audio-fwd caracal-xdg-portal test_wl_client caracal-gpu-probe caracal-avf-agent test_v4l2_bridge; do
+  for b in caracal-compositor caracal-audio-fwd caracal-xdg-portal caracal-sudo test_wl_client caracal-gpu-probe caracal-avf-agent test_v4l2_bridge; do
     check_no_dt_needed "${ROOT}/build/host/${b}" "${NDK}/toolchains/llvm/prebuilt/${NDK_HOST_TAG}/bin"
   done
   echo "[host] OK -> ${ROOT}/build/host"
@@ -203,6 +204,7 @@ build_host() {
     caracal-compositor
     caracal-audio-fwd
     caracal-xdg-portal
+    caracal-sudo
     test_wl_client
     caracal-gpu-probe
     caracal-avf-agent
@@ -218,7 +220,7 @@ build_host() {
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
       RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
       cargo build --release --target "${musl_triple}" \
-        -p caracal-compositor --bin caracal-compositor --bin caracal-audio-fwd --bin caracal-xdg-portal --bin test_wl_client
+        -p caracal-compositor --bin caracal-compositor --bin caracal-audio-fwd --bin caracal-xdg-portal --bin caracal-sudo --bin test_wl_client
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
       RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
       cargo build --release --target "${musl_triple}" \
@@ -255,7 +257,7 @@ build_host() {
   local stage="${ROOT}/build/guest/amd64"
   rm -rf "${stage}"
   mkdir -p "${stage}/usr/local/bin"
-  for b in test_shim test_compat test_v4l2_bridge caracal-compositor caracal-audio-fwd caracal-xdg-portal test_wl_client caracal-gpu-probe caracal-avf-agent; do
+  for b in test_shim test_compat test_v4l2_bridge caracal-compositor caracal-audio-fwd caracal-xdg-portal caracal-sudo test_wl_client caracal-gpu-probe caracal-avf-agent; do
     cp "${out}/${b}" "${stage}/usr/local/bin/${b}"
     chmod 755 "${stage}/usr/local/bin/${b}"
   done
@@ -317,6 +319,7 @@ build_guest_arm64() {
     caracal-compositor
     caracal-audio-fwd
     caracal-xdg-portal
+    caracal-sudo
     test_wl_client
     caracal-gpu-probe
     caracal-avf-agent
@@ -333,7 +336,7 @@ build_guest_arm64() {
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
       RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
       cargo build --release --target "${musl_triple}" \
-        -p caracal-compositor --bin caracal-compositor --bin caracal-audio-fwd --bin caracal-xdg-portal --bin test_wl_client
+        -p caracal-compositor --bin caracal-compositor --bin caracal-audio-fwd --bin caracal-xdg-portal --bin caracal-sudo --bin test_wl_client
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
       RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
       cargo build --release --target "${musl_triple}" \

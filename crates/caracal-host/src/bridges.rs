@@ -7,11 +7,14 @@ use std::sync::Mutex;
 use std::thread::{self, JoinHandle};
 
 use caracal_proto::{
-    as_bytes, from_bytes_copy, validate_camera_req, BindMountReq, CameraReq, PortalHdr, UsbReq,
-    UsbResp, BIND_FLAG_READONLY, BIND_OP_ADD, BIND_OP_REMOVE, CAMERA_FMT_I420, CAMERA_FMT_NV12,
-    CAMERA_FMT_YUYV, CAMERA_MAX_HEIGHT, CAMERA_MAX_WIDTH, CTRL_MAX_CLIP_BYTES, MAGIC_BIND,
-    MAGIC_PORTAL, MAGIC_USB, PORTAL_OP_MAX, PORTAL_OP_NOTIFY, PROTO_VERSION, USB_BLK_MAX_IO_BYTES,
-    USB_OP_BULK_IO, USB_OP_CLOSE, USB_OP_CONTROL, USB_OP_LIST, USB_OP_OPEN,
+    as_bytes, decode_elevate_payload, from_bytes_copy, recv_with_fds, validate_camera_req,
+    BindMountReq, CameraReq, ElevateReqHdr, ElevateResp, PortalHdr, UsbReq, UsbResp,
+    BIND_FLAG_READONLY, BIND_OP_ADD, BIND_OP_REMOVE, CAMERA_FMT_I420, CAMERA_FMT_NV12,
+    CAMERA_FMT_YUYV, CAMERA_MAX_HEIGHT, CAMERA_MAX_WIDTH, CTRL_MAX_CLIP_BYTES, ELEVATE_MAX_PAYLOAD,
+    ELEVATE_STATUS_DISABLED, ELEVATE_STATUS_INVALID, ELEVATE_STATUS_OK, ELEVATE_STATUS_SPAWN_ERR,
+    MAGIC_BIND, MAGIC_ELEVATE, MAGIC_PORTAL, MAGIC_USB, PORTAL_OP_MAX, PORTAL_OP_NOTIFY,
+    PROTO_VERSION, USB_BLK_MAX_IO_BYTES, USB_OP_BULK_IO, USB_OP_CLOSE, USB_OP_CONTROL, USB_OP_LIST,
+    USB_OP_OPEN,
 };
 
 use crate::broker::{accept_peer, listen_unix};
@@ -20,6 +23,7 @@ use crate::{log_error, log_info, log_warn};
 pub const CAMERA_SOCK_NAME: &str = "camera.sock";
 pub const USB_SOCK_NAME: &str = "usb.sock";
 pub const PORTAL_SOCK_NAME: &str = "portal.sock";
+pub const ELEVATE_SOCK_NAME: &str = "elevate.sock";
 
 pub const MAX_CAMERA_FRAME_BYTES: usize =
     (CAMERA_MAX_WIDTH as usize) * (CAMERA_MAX_HEIGHT as usize) * 2;
@@ -50,12 +54,25 @@ const COLOR_BARS_YUV: [(u8, u8, u8); 8] = [
     (16, 128, 128),  // black
 ];
 
+pub enum ElevateAuthResult {
+    Allow {
+        argv: Vec<CString>,
+        env: Vec<CString>,
+    },
+    Denied {
+        status: u16,
+        message: String,
+    },
+}
+
 pub type OnCameraOpenFn = fn(u32, u32, u32, *mut libc::c_void);
 pub type OnCameraCloseFn = fn(*mut libc::c_void);
 pub type OnUsbListDevicesFn = fn(*mut libc::c_void) -> Vec<u8>;
 pub type OnUsbRequestFn =
     fn(u16, u32, u32, *const u8, usize, *mut libc::c_void) -> Option<(u16, Vec<u8>)>;
 pub type OnPortalRequestFn = fn(u16, *const u8, usize, *mut libc::c_void) -> Option<Vec<u8>>;
+pub type OnElevateAuthorizeFn =
+    fn(u16, &str, &[String], &[String], *mut libc::c_void) -> ElevateAuthResult;
 
 #[derive(Copy, Clone)]
 pub struct BridgeCallbacks {
@@ -64,6 +81,7 @@ pub struct BridgeCallbacks {
     pub on_usb_list_devices: Option<OnUsbListDevicesFn>,
     pub on_usb_request: Option<OnUsbRequestFn>,
     pub on_portal_request: Option<OnPortalRequestFn>,
+    pub on_elevate_authorize: Option<OnElevateAuthorizeFn>,
     pub user_data: *mut libc::c_void,
 }
 
@@ -75,6 +93,7 @@ struct BridgeState {
     cam_listen_fd: RawFd,
     usb_listen_fd: RawFd,
     portal_listen_fd: RawFd,
+    elevate_listen_fd: RawFd,
     accept_threads: Vec<JoinHandle<()>>,
 }
 
@@ -85,6 +104,7 @@ impl BridgeState {
             cam_listen_fd: -1,
             usb_listen_fd: -1,
             portal_listen_fd: -1,
+            elevate_listen_fd: -1,
             accept_threads: Vec::new(),
         }
     }
@@ -661,6 +681,211 @@ fn handle_portal_client(fd: RawFd, cbs: BridgeCallbacks) {
     }
 }
 
+fn send_elevate_resp(fd: RawFd, status: u16, exit_code: i32, msg: &str) {
+    let msg_bytes = msg.as_bytes();
+    let capped = &msg_bytes[..msg_bytes.len().min(4096)];
+    let resp = ElevateResp {
+        magic: MAGIC_ELEVATE,
+        version: PROTO_VERSION,
+        status,
+        exit_code,
+        msg_len: capped.len() as u32,
+    };
+    let _ = send_full(fd, as_bytes(&resp), None);
+    if !capped.is_empty() {
+        let _ = send_full(fd, capped, None);
+    }
+}
+
+fn handle_elevate_client(fd: RawFd, cbs: BridgeCallbacks) {
+    let _fd = OwnedFd(fd);
+    set_sock_timeout_ms(fd, libc::SO_RCVTIMEO, RPC_SEND_TIMEOUT_MS);
+    set_sock_timeout_ms(fd, libc::SO_SNDTIMEO, RPC_SEND_TIMEOUT_MS);
+
+    let mut hdr_bytes = [0u8; size_of::<ElevateReqHdr>()];
+    let mut rx_fds = [-1 as RawFd; 4];
+    let Ok((n, nfds)) = recv_with_fds(fd, &mut hdr_bytes, &mut rx_fds) else {
+        return;
+    };
+    let owned_fds: Vec<OwnedFd> = rx_fds[..nfds]
+        .iter()
+        .filter(|&&f| f >= 0)
+        .map(|&f| OwnedFd(f))
+        .collect();
+    if n != size_of::<ElevateReqHdr>() || owned_fds.len() != 3 {
+        send_elevate_resp(
+            fd,
+            ELEVATE_STATUS_INVALID,
+            1,
+            "sudo: invalid elevation header or descriptors",
+        );
+        return;
+    }
+    let Some(hdr) = from_bytes_copy::<ElevateReqHdr>(&hdr_bytes) else {
+        send_elevate_resp(fd, ELEVATE_STATUS_INVALID, 1, "sudo: malformed header");
+        return;
+    };
+    if hdr.magic != MAGIC_ELEVATE
+        || hdr.version != PROTO_VERSION
+        || hdr.payload_len == 0
+        || hdr.payload_len > ELEVATE_MAX_PAYLOAD
+    {
+        send_elevate_resp(
+            fd,
+            ELEVATE_STATUS_INVALID,
+            1,
+            "sudo: invalid elevation request",
+        );
+        return;
+    }
+    let mut payload = vec![0u8; hdr.payload_len as usize];
+    if recv_full(fd, &mut payload, Some(&RUNNING), false) != Ok(true) {
+        return;
+    }
+    let Ok((cwd, argv, env)) = decode_elevate_payload(&payload) else {
+        send_elevate_resp(
+            fd,
+            ELEVATE_STATUS_INVALID,
+            1,
+            "sudo: invalid command payload",
+        );
+        return;
+    };
+    let Some(auth_cb) = cbs.on_elevate_authorize else {
+        send_elevate_resp(
+            fd,
+            ELEVATE_STATUS_DISABLED,
+            1,
+            "sudo: elevation broker disabled",
+        );
+        return;
+    };
+    let (exec_argv, exec_env) = match auth_cb(hdr.flags, &cwd, &argv, &env, cbs.user_data) {
+        ElevateAuthResult::Allow { argv, env } if !argv.is_empty() => (argv, env),
+        ElevateAuthResult::Allow { .. } => {
+            send_elevate_resp(fd, ELEVATE_STATUS_INVALID, 1, "sudo: empty command");
+            return;
+        }
+        ElevateAuthResult::Denied { status, message } => {
+            send_elevate_resp(fd, status, 1, &message);
+            return;
+        }
+    };
+
+    let mut argv_ptrs: Vec<*const libc::c_char> = exec_argv.iter().map(|s| s.as_ptr()).collect();
+    argv_ptrs.push(ptr::null());
+    let mut env_ptrs: Vec<*const libc::c_char> = exec_env.iter().map(|s| s.as_ptr()).collect();
+    env_ptrs.push(ptr::null());
+
+    let in_fd = owned_fds[0].0;
+    let out_fd = owned_fds[1].0;
+    let err_fd = owned_fds[2].0;
+    let child_pid = unsafe { libc::fork() };
+    if child_pid < 0 {
+        send_elevate_resp(
+            fd,
+            ELEVATE_STATUS_SPAWN_ERR,
+            1,
+            "sudo: failed to fork elevated child",
+        );
+        return;
+    }
+    if child_pid == 0 {
+        unsafe {
+            // Preserve the passed descriptors in case any already occupy 0/1/2.
+            let t_in = libc::fcntl(in_fd, libc::F_DUPFD_CLOEXEC, 3);
+            let t_out = libc::fcntl(out_fd, libc::F_DUPFD_CLOEXEC, 3);
+            let t_err = libc::fcntl(err_fd, libc::F_DUPFD_CLOEXEC, 3);
+            if t_in < 0
+                || t_out < 0
+                || t_err < 0
+                || libc::dup2(t_in, libc::STDIN_FILENO) < 0
+                || libc::dup2(t_out, libc::STDOUT_FILENO) < 0
+                || libc::dup2(t_err, libc::STDERR_FILENO) < 0
+            {
+                libc::_exit(126);
+            }
+            libc::execve(argv_ptrs[0], argv_ptrs.as_ptr(), env_ptrs.as_ptr());
+            libc::_exit(127);
+        }
+    }
+    // Close our parent copies of the caller's PTY/pipe descriptors so EOF propagates cleanly.
+    drop(owned_fds);
+
+    let mut term_sent_at: Option<std::time::Instant> = None;
+    let mut exit_code = 1i32;
+    loop {
+        let mut status: libc::c_int = 0;
+        let wp = unsafe { libc::waitpid(child_pid, &mut status, libc::WNOHANG) };
+        if wp == child_pid {
+            exit_code = if libc::WIFEXITED(status) {
+                libc::WEXITSTATUS(status)
+            } else if libc::WIFSIGNALED(status) {
+                128 + libc::WTERMSIG(status)
+            } else {
+                1
+            };
+            break;
+        }
+        if wp < 0 && last_errno() != libc::EINTR {
+            break;
+        }
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let pr = unsafe { libc::poll(&mut pfd, 1, 50) };
+        if pr > 0 {
+            if (pfd.revents & libc::POLLIN) != 0 {
+                let mut sig_byte = 0u8;
+                let rn = unsafe {
+                    libc::recv(fd, (&mut sig_byte as *mut u8).cast(), 1, libc::MSG_DONTWAIT)
+                };
+                if rn == 1 {
+                    let sig = i32::from(sig_byte);
+                    if matches!(sig, libc::SIGINT | libc::SIGTERM | libc::SIGHUP) {
+                        unsafe {
+                            libc::kill(child_pid, sig);
+                        }
+                    }
+                } else if rn == 0 {
+                    term_sent_at.get_or_insert_with(|| {
+                        unsafe {
+                            libc::kill(child_pid, libc::SIGTERM);
+                        }
+                        std::time::Instant::now()
+                    });
+                }
+            }
+            if (pfd.revents & (libc::POLLHUP | libc::POLLERR)) != 0 {
+                term_sent_at.get_or_insert_with(|| {
+                    unsafe {
+                        libc::kill(child_pid, libc::SIGTERM);
+                    }
+                    std::time::Instant::now()
+                });
+            }
+        }
+        if !RUNNING.load(Ordering::Acquire) {
+            term_sent_at.get_or_insert_with(|| {
+                unsafe {
+                    libc::kill(child_pid, libc::SIGTERM);
+                }
+                std::time::Instant::now()
+            });
+        }
+        if let Some(sent_at) = term_sent_at {
+            if sent_at.elapsed() >= std::time::Duration::from_secs(2) {
+                unsafe {
+                    libc::kill(child_pid, libc::SIGKILL);
+                }
+            }
+        }
+    }
+    send_elevate_resp(fd, ELEVATE_STATUS_OK, exit_code, "");
+}
+
 fn accept_loop(
     listen_fd: RawFd,
     name: &'static str,
@@ -745,10 +970,26 @@ pub fn bridges_start(caps_dir: &str, cbs: BridgeCallbacks) -> i32 {
         }
     };
 
+    let elevate_fd = match listen_unix(caps_dir, ELEVATE_SOCK_NAME) {
+        Ok(fd) => fd,
+        Err(rc) => {
+            unsafe {
+                libc::close(cam_fd);
+                libc::close(usb_fd);
+                libc::close(portal_fd);
+            }
+            unlink_sock(caps_dir, CAMERA_SOCK_NAME);
+            unlink_sock(caps_dir, USB_SOCK_NAME);
+            unlink_sock(caps_dir, PORTAL_SOCK_NAME);
+            return rc;
+        }
+    };
+
     state.caps_dir = caps_dir.to_owned();
     state.cam_listen_fd = cam_fd;
     state.usb_listen_fd = usb_fd;
     state.portal_listen_fd = portal_fd;
+    state.elevate_listen_fd = elevate_fd;
     RUNNING.store(true, Ordering::Release);
 
     let cam_j = thread::Builder::new()
@@ -760,24 +1001,27 @@ pub fn bridges_start(caps_dir: &str, cbs: BridgeCallbacks) -> i32 {
     let portal_j = thread::Builder::new()
         .name("caracal-prt-acc".into())
         .spawn(move || accept_loop(portal_fd, "portal", cbs, handle_portal_client));
+    let elev_j = thread::Builder::new()
+        .name("caracal-elv-acc".into())
+        .spawn(move || accept_loop(elevate_fd, "elevate", cbs, handle_elevate_client));
 
-    match (cam_j, usb_j, portal_j) {
-        (Ok(cj), Ok(uj), Ok(pj)) => {
-            state.accept_threads = vec![cj, uj, pj];
+    match (cam_j, usb_j, portal_j, elev_j) {
+        (Ok(cj), Ok(uj), Ok(pj), Ok(ej)) => {
+            state.accept_threads = vec![cj, uj, pj, ej];
             log_info(&format!("CaracalBridges: started on {caps_dir}"));
             0
         }
-        (cj, uj, pj) => {
+        (cj, uj, pj, ej) => {
             RUNNING.store(false, Ordering::Release);
-            for fd in [cam_fd, usb_fd, portal_fd] {
+            for fd in [cam_fd, usb_fd, portal_fd, elevate_fd] {
                 unsafe {
                     libc::shutdown(fd, libc::SHUT_RDWR);
                 }
             }
-            for j in [cj, uj, pj].into_iter().flatten() {
+            for j in [cj, uj, pj, ej].into_iter().flatten() {
                 let _ = j.join();
             }
-            for fd in [cam_fd, usb_fd, portal_fd] {
+            for fd in [cam_fd, usb_fd, portal_fd, elevate_fd] {
                 unsafe {
                     libc::close(fd);
                 }
@@ -785,10 +1029,12 @@ pub fn bridges_start(caps_dir: &str, cbs: BridgeCallbacks) -> i32 {
             unlink_sock(caps_dir, CAMERA_SOCK_NAME);
             unlink_sock(caps_dir, USB_SOCK_NAME);
             unlink_sock(caps_dir, PORTAL_SOCK_NAME);
+            unlink_sock(caps_dir, ELEVATE_SOCK_NAME);
             state.caps_dir.clear();
             state.cam_listen_fd = -1;
             state.usb_listen_fd = -1;
             state.portal_listen_fd = -1;
+            state.elevate_listen_fd = -1;
             -libc::EAGAIN
         }
     }
@@ -806,6 +1052,7 @@ pub fn bridges_stop() {
             state.cam_listen_fd,
             state.usb_listen_fd,
             state.portal_listen_fd,
+            state.elevate_listen_fd,
         ];
         for fd in fds {
             if fd >= 0 {
@@ -817,6 +1064,7 @@ pub fn bridges_stop() {
         state.cam_listen_fd = -1;
         state.usb_listen_fd = -1;
         state.portal_listen_fd = -1;
+        state.elevate_listen_fd = -1;
         let dir = std::mem::take(&mut state.caps_dir);
         let threads = std::mem::take(&mut state.accept_threads);
         (dir, fds, threads)
@@ -845,6 +1093,7 @@ pub fn bridges_stop() {
     unlink_sock(&caps_dir, CAMERA_SOCK_NAME);
     unlink_sock(&caps_dir, USB_SOCK_NAME);
     unlink_sock(&caps_dir, PORTAL_SOCK_NAME);
+    unlink_sock(&caps_dir, ELEVATE_SOCK_NAME);
     log_info("CaracalBridges: stopped");
 }
 
@@ -1037,6 +1286,31 @@ mod tests {
         Some((STATUS_OK, out))
     }
 
+    fn test_on_elevate(
+        _flags: u16,
+        _cwd: &str,
+        argv: &[String],
+        env: &[String],
+        _ud: *mut libc::c_void,
+    ) -> ElevateAuthResult {
+        if argv.first().map(String::as_str) == Some("/bin/deny") {
+            return ElevateAuthResult::Denied {
+                status: 1,
+                message: "denied-by-policy".to_owned(),
+            };
+        }
+        ElevateAuthResult::Allow {
+            argv: argv
+                .iter()
+                .map(|s| CString::new(s.as_str()).unwrap())
+                .collect(),
+            env: env
+                .iter()
+                .map(|s| CString::new(s.as_str()).unwrap())
+                .collect(),
+        }
+    }
+
     fn test_callbacks() -> BridgeCallbacks {
         BridgeCallbacks {
             on_camera_open: Some(test_on_camera_open),
@@ -1044,6 +1318,7 @@ mod tests {
             on_usb_list_devices: Some(test_on_usb_list),
             on_usb_request: Some(test_on_usb_request),
             on_portal_request: Some(test_on_portal_req),
+            on_elevate_authorize: Some(test_on_elevate),
             user_data: ptr::null_mut(),
         }
     }
@@ -1440,6 +1715,101 @@ mod tests {
             let mut body = vec![0u8; resp.payload_len as usize];
             s.read_exact(&mut body).unwrap();
             assert_eq!(&body, b"op=1:ok");
+        }
+
+        bridges_stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn elevate_roundtrip_allow_and_deny() {
+        use caracal_proto::{encode_elevate_payload, send_with_fds};
+        use std::os::unix::io::AsRawFd;
+
+        let _guard = lock_unpoison(&TEST_LOCK);
+        let dir = temp_dir("elevate");
+        assert_eq!(bridges_start(&dir, test_callbacks()), 0);
+        let sock_path = format!("{dir}/{ELEVATE_SOCK_NAME}");
+
+        // Allow case: /bin/echo elevated-ok piped into our pipe fd.
+        {
+            let mut pipe_in = [-1 as RawFd; 2];
+            let mut pipe_out = [-1 as RawFd; 2];
+            let mut pipe_err = [-1 as RawFd; 2];
+            unsafe {
+                assert_eq!(libc::pipe(pipe_in.as_mut_ptr()), 0);
+                assert_eq!(libc::pipe(pipe_out.as_mut_ptr()), 0);
+                assert_eq!(libc::pipe(pipe_err.as_mut_ptr()), 0);
+            }
+            let mut s = UnixStream::connect(&sock_path).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let argv = vec!["/bin/echo".to_owned(), "elevated-ok".to_owned()];
+            let payload = encode_elevate_payload("/", &argv, &[]).unwrap();
+            let hdr = ElevateReqHdr {
+                magic: MAGIC_ELEVATE,
+                version: PROTO_VERSION,
+                flags: 0,
+                payload_len: payload.len() as u32,
+                reserved: 0,
+            };
+            send_with_fds(
+                s.as_raw_fd(),
+                as_bytes(&hdr),
+                &[pipe_in[0], pipe_out[1], pipe_err[1]],
+            )
+            .unwrap();
+            s.write_all(&payload).unwrap();
+            unsafe {
+                libc::close(pipe_in[0]);
+                libc::close(pipe_in[1]);
+                libc::close(pipe_out[1]);
+                libc::close(pipe_err[1]);
+            }
+            let mut resp_buf = [0u8; size_of::<ElevateResp>()];
+            s.read_exact(&mut resp_buf).unwrap();
+            let resp = from_bytes_copy::<ElevateResp>(&resp_buf).unwrap();
+            assert_eq!(resp.status, ELEVATE_STATUS_OK);
+            assert_eq!(resp.exit_code, 0);
+            let mut out = [0u8; 64];
+            let n = unsafe { libc::read(pipe_out[0], out.as_mut_ptr().cast(), out.len()) };
+            unsafe {
+                libc::close(pipe_out[0]);
+                libc::close(pipe_err[0]);
+            }
+            assert!(n > 0);
+            assert_eq!(&out[..n as usize], b"elevated-ok\n");
+        }
+
+        // Deny case: /bin/deny rejected cleanly with message.
+        {
+            let mut p = [-1 as RawFd; 2];
+            unsafe {
+                assert_eq!(libc::pipe(p.as_mut_ptr()), 0);
+            }
+            let mut s = UnixStream::connect(&sock_path).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let argv = vec!["/bin/deny".to_owned()];
+            let payload = encode_elevate_payload("/", &argv, &[]).unwrap();
+            let hdr = ElevateReqHdr {
+                magic: MAGIC_ELEVATE,
+                version: PROTO_VERSION,
+                flags: 0,
+                payload_len: payload.len() as u32,
+                reserved: 0,
+            };
+            send_with_fds(s.as_raw_fd(), as_bytes(&hdr), &[p[0], p[1], p[1]]).unwrap();
+            s.write_all(&payload).unwrap();
+            unsafe {
+                libc::close(p[0]);
+                libc::close(p[1]);
+            }
+            let mut resp_buf = [0u8; size_of::<ElevateResp>()];
+            s.read_exact(&mut resp_buf).unwrap();
+            let resp = from_bytes_copy::<ElevateResp>(&resp_buf).unwrap();
+            assert_eq!(resp.status, 1);
+            let mut msg = vec![0u8; resp.msg_len as usize];
+            s.read_exact(&mut msg).unwrap();
+            assert_eq!(&msg, b"denied-by-policy");
         }
 
         bridges_stop();

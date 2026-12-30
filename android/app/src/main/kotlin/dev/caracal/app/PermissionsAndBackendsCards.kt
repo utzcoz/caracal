@@ -95,6 +95,22 @@ internal fun PermissionsAndCapabilitiesCard(
                 checked = state.guestNetworkEnabled,
                 onCheckedChange = callbacks.onToggleGuestNetwork,
             )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            CapabilitySwitchRow(
+                title = stringResource(R.string.settings_cap_sudo_title),
+                subtitle = stringResource(R.string.settings_cap_sudo_subtitle),
+                checked = state.terminalSudoEnabled,
+                onCheckedChange = callbacks.onToggleTerminalSudo,
+            )
+            if (state.terminalSudoEnabled) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                CapabilitySwitchRow(
+                    title = stringResource(R.string.settings_cap_sudo_confirm_title),
+                    subtitle = stringResource(R.string.settings_cap_sudo_confirm_subtitle),
+                    checked = state.terminalSudoConfirmNonApt,
+                    onCheckedChange = callbacks.onToggleTerminalSudoConfirm,
+                )
+            }
         }
     }
 }

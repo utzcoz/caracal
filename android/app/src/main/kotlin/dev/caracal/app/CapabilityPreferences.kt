@@ -78,3 +78,32 @@ internal fun formatSharedFolders(mounts: List<SharedFolderMount>): String =
     }
 
 private const val SHARED_FOLDER_FIELD_COUNT = 4
+
+internal data class SudoPolicyState(
+    val enabled: Boolean = true,
+    val confirmNonApt: Boolean = true,
+)
+
+internal object TerminalSudoPreferences {
+    private const val PREFS_NAME = "caracal_ui_prefs"
+    private const val KEY_TERMINAL_SUDO = "terminal_sudo_enabled"
+    private const val KEY_TERMINAL_SUDO_CONFIRM = "terminal_sudo_confirm_non_apt"
+
+    fun readPolicy(context: Context): SudoPolicyState =
+        SudoPolicyState(enabled = isEnabled(context), confirmNonApt = isConfirmNonApt(context))
+
+    fun isEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_TERMINAL_SUDO, true)
+
+    fun setEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_TERMINAL_SUDO, enabled).apply()
+    }
+
+    fun isConfirmNonApt(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_TERMINAL_SUDO_CONFIRM, true)
+
+    fun setConfirmNonApt(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_TERMINAL_SUDO_CONFIRM, enabled).apply()
+    }
+
+    private fun prefs(context: Context) = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+}

@@ -545,6 +545,7 @@ private object StoreRuntime {
                 capsDir = capsDir,
                 cameraEnabled = CapabilityPreferences.isCameraBridgeEnabled(env.appContext),
                 usbEnabled = CapabilityPreferences.isUsbBridgeEnabled(env.appContext),
+                elevateEnabled = TerminalSudoPreferences.isEnabled(env.appContext),
             )
         val folderBinds = resolveSharedFolderBinds(CapabilityPreferences.getSharedFolders(env.appContext))
         val spec =
@@ -684,12 +685,14 @@ internal fun resolveCapabilityBinds(
     capsDir: File,
     cameraEnabled: Boolean,
     usbEnabled: Boolean,
+    elevateEnabled: Boolean = false,
 ): List<Pair<String, String>> = buildList {
     val allowed = buildList {
         add("gpu.sock")
         add("portal.sock")
         if (cameraEnabled) add("camera.sock")
         if (usbEnabled) add("usb.sock")
+        if (elevateEnabled) add("elevate.sock")
     }
     for (name in allowed) {
         val sock = File(capsDir, name)

@@ -93,7 +93,7 @@ internal class SelfTestRunner(
                 "apt" to listOf("/usr/bin/apt-get", "--version"),
                 "pipe" to listOf("/bin/sh", "-c", "/bin/echo caracal | /usr/bin/tr a A"),
                 "policy_rc" to listOf("/usr/sbin/policy-rc.d"),
-                "sudo_preload" to listOf("/usr/local/bin/sudo", "/bin/sh", "-c", "echo PRELOAD=\$LD_PRELOAD"),
+                "sudo_id" to listOf("/usr/local/bin/sudo", "/usr/bin/id", "-u"),
                 "shim_ipc" to
                     listOf(
                         "/usr/bin/env",
@@ -121,10 +121,7 @@ internal class SelfTestRunner(
                 "apt" to { it.exitCode == 0 && it.output.contains("apt ") },
                 "pipe" to { it.exitCode == 0 && it.output.contains("cArAcAl") },
                 "policy_rc" to { it.exitCode == POLICY_RC_EXIT_CODE },
-                "sudo_preload" to
-                    {
-                        it.exitCode == 0 && it.output.contains("PRELOAD=/usr/local/lib/libcaracal_shim.so")
-                    },
+                "sudo_id" to { it.exitCode == 0 && it.output.trim() == "0" },
                 "shim_ipc" to { it.exitCode == 0 && it.output.contains("shim SysV IPC test PASS") },
                 "compat" to { it.exitCode == 0 && it.output.contains("compat pthread+dlopen+shm PASS") },
             )

@@ -32,12 +32,12 @@ echo "Building static musl caracal-compositor and no_std caracal-shim (release).
         CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
             RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
             cargo build --release --target "${MUSL_TRIPLE}" \
-            -p caracal-compositor --bin caracal-compositor --bin caracal-audio-fwd
+            -p caracal-compositor --bin caracal-compositor --bin caracal-audio-fwd --bin caracal-sudo
     else
         CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
             RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
             cargo build --release --target "${MUSL_TRIPLE}" \
-            -p caracal-compositor --bin caracal-compositor --bin caracal-audio-fwd
+            -p caracal-compositor --bin caracal-compositor --bin caracal-audio-fwd --bin caracal-sudo
     fi
     RUSTFLAGS="-C link-arg=-Wl,--as-needed" cargo build --release -p caracal-shim --lib
 )
@@ -60,6 +60,7 @@ SUMS_FILE="${OUT_DIR}/SHA256SUMS"
 for entry in \
     "${MUSL_TRIPLE}/release/caracal-compositor:caracal-compositor" \
     "${MUSL_TRIPLE}/release/caracal-audio-fwd:caracal-audio-fwd" \
+    "${MUSL_TRIPLE}/release/caracal-sudo:caracal-sudo" \
     "release/libcaracal_shim.so:libcaracal_shim.so"; do
     SRC="${TARGET_DIR}/${entry%%:*}"
     DST="${OUT_DIR}/${entry##*:}"

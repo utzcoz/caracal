@@ -54,6 +54,7 @@ MUSL_BINS=(
   caracal-compositor
   caracal-audio-fwd
   caracal-xdg-portal
+  caracal-sudo
   test_wl_client
   caracal-gpu-probe
   caracal-avf-agent
@@ -104,7 +105,7 @@ if [[ "${SKIP_BUILD}" -eq 0 ]]; then
       CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
         RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
         cargo build --release --target aarch64-unknown-linux-musl \
-          -p caracal-compositor --bin caracal-compositor --bin caracal-audio-fwd --bin caracal-xdg-portal --bin test_wl_client
+          -p caracal-compositor --bin caracal-compositor --bin caracal-audio-fwd --bin caracal-xdg-portal --bin caracal-sudo --bin test_wl_client
       CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
         RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
         cargo build --release --target aarch64-unknown-linux-musl \
@@ -178,9 +179,9 @@ mkdir -p "${ROOTFS_DIR}/proc" "${ROOTFS_DIR}/dev" "${ROOTFS_DIR}/sys" "${ROOTFS_
 
 cp -a "${ROOT}/guest-overlay/." "${ROOTFS_DIR}/"
 chmod +x "${ROOTFS_DIR}/usr/sbin/policy-rc.d" \
-  "${ROOTFS_DIR}/usr/local/bin/sudo" \
   "${ROOTFS_DIR}"/usr/local/bin/caracal-*
 
+ln -sf caracal-sudo "${ROOTFS_DIR}/usr/local/bin/sudo"
 ln -sf caracal-apt "${ROOTFS_DIR}/usr/local/bin/apt"
 ln -sf caracal-apt "${ROOTFS_DIR}/usr/local/bin/apt-get"
 ln -sf caracal-apt "${ROOTFS_DIR}/usr/local/bin/dpkg"

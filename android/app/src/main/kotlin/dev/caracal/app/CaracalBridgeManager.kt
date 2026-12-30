@@ -40,6 +40,7 @@ class CaracalBridgeManager(
     private val notifyId = AtomicInteger(NOTIFY_ID_BASE)
     private val cameraCapture = CameraBridgeCapture(context, log)
     private val usbHelper = UsbBridgeHelper(context)
+    private val elevationBroker = CaracalElevationBroker(context)
 
     val isCameraActive: Boolean
         get() = cameraActive.get()
@@ -85,12 +86,19 @@ class CaracalBridgeManager(
     override fun onUsbRequest(op: Int, devId: Int, epOrReq: Int, payload: ByteArray): ByteArray? =
         usbHelper.handleRequest(op, devId, epOrReq, payload)
 
+    override fun onElevateAuthorize(
+        flags: Int,
+        cwd: String,
+        argv: Array<String>,
+        env: Array<String>,
+    ): Array<String> = elevationBroker.authorize(flags, cwd, argv, env)
+
     override fun onPortalRequest(op: Int, payload: ByteArray): ByteArray =
         when (op) {
             CaracalProto.PORTAL_OP_NOTIFY -> handleNotify(payload)
-            CaracalProto.PORTAL_OP_SECRET_PUT -> handleSecretPut(payload)
-            CaracalProto.PORTAL_OP_SECRET_GET -> handleSecretGet(payload)
-            CaracalProto.PORTAL_OP_SECRET_DEL -> handleSecretDel(payload)
+            CaracalProto.PORTAL_OP_SECRET_PUT -> PortalSecretHelper.put(secretStore, payload)
+            CaracalProto.PORTAL_OP_SECRET_GET -> PortalSecretHelper.get(secretStore, payload)
+            CaracalProto.PORTAL_OP_SECRET_DEL -> PortalSecretHelper.delete(secretStore, payload)
             CaracalProto.PORTAL_OP_OPEN_URL -> handleOpenUrl(payload)
             CaracalProto.PORTAL_OP_PRINT_PDF -> PortalPrintHelper.printPdf(context, payload, log)
             CaracalProto.PORTAL_OP_SCREENCAST_START -> PortalFileChooserActivity.requestScreencast(context)
@@ -140,33 +148,6 @@ class CaracalBridgeManager(
             log("bridge: notify denied: ${e.message}")
             errBytes("notify_denied")
         }
-    }
-
-    private fun handleSecretPut(payload: ByteArray): ByteArray {
-        val raw = String(payload, Charsets.UTF_8).trimEnd('\u0000')
-        val sep =
-            raw.indexOf('\u0000').takeIf { it >= 0 }
-                ?: raw.indexOf('\n').takeIf { it >= 0 }
-                ?: raw.indexOf('=')
-        return if (sep <= 0) {
-            errBytes("invalid_secret_payload")
-        } else {
-            val key = raw.substring(0, sep)
-            val value = raw.substring(sep + 1)
-            secretStore.put(key, value)
-            OK_BYTES
-        }
-    }
-
-    private fun handleSecretGet(payload: ByteArray): ByteArray {
-        val key = decodeCleanUtf8(payload)
-        val value = if (key.isNotEmpty()) secretStore.get(key) else null
-        return value?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
-    }
-
-    private fun handleSecretDel(payload: ByteArray): ByteArray {
-        val key = decodeCleanUtf8(payload)
-        return if (key.isNotEmpty() && secretStore.delete(key)) OK_BYTES else ByteArray(0)
     }
 
     private fun handleOpenUrl(payload: ByteArray): ByteArray {
@@ -230,6 +211,35 @@ private fun queryCameraDeviceCount(context: Context, log: (String) -> Unit): Int
     } catch (e: IllegalArgumentException) {
         log("bridge: CameraManager query error: ${e.message}")
         0
+    }
+}
+
+private object PortalSecretHelper {
+    private val OK_BYTES = "ok".toByteArray(Charsets.UTF_8)
+
+    fun put(secretStore: SecretStore, payload: ByteArray): ByteArray {
+        val raw = String(payload, Charsets.UTF_8).trimEnd('\u0000')
+        val sep =
+            raw.indexOf('\u0000').takeIf { it >= 0 }
+                ?: raw.indexOf('\n').takeIf { it >= 0 }
+                ?: raw.indexOf('=')
+        return if (sep <= 0) {
+            "err:invalid_secret_payload".toByteArray(Charsets.UTF_8)
+        } else {
+            secretStore.put(raw.substring(0, sep), raw.substring(sep + 1))
+            OK_BYTES
+        }
+    }
+
+    fun get(secretStore: SecretStore, payload: ByteArray): ByteArray {
+        val key = String(payload, Charsets.UTF_8).trimEnd('\u0000')
+        val value = if (key.isNotEmpty()) secretStore.get(key) else null
+        return value?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
+    }
+
+    fun delete(secretStore: SecretStore, payload: ByteArray): ByteArray {
+        val key = String(payload, Charsets.UTF_8).trimEnd('\u0000')
+        return if (key.isNotEmpty() && secretStore.delete(key)) OK_BYTES else ByteArray(0)
     }
 }
 

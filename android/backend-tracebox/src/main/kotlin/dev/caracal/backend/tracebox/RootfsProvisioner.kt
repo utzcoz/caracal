@@ -361,6 +361,9 @@ private object GuestOverlayInstaller {
                 replaceWithSymlink(File(binDir, tool), "caracal-apt")
             }
         }
+        if (File(binDir, "caracal-sudo").isFile) {
+            replaceWithSymlink(File(binDir, "sudo"), "caracal-sudo")
+        }
     }
 
     fun replaceWithSymlink(outFile: File, target: String) {

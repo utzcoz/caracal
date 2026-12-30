@@ -365,6 +365,14 @@
     <string name="settings_cap_usb_subtitle">向 Linux 应用挂载 usb.sock。</string>
     <string name="settings_cap_network_title">访客网络访问</string>
     <string name="settings_cap_network_subtitle">允许 TCP 访问（关闭后启用 Landlock ABI 4+ 限制）。</string>
+    <string name="settings_cap_sudo_title">允许终端 sudo</string>
+    <string name="settings_cap_sudo_subtitle">通过宿主机审计的提权代理允许在终端中使用 sudo。</string>
+    <string name="settings_cap_sudo_confirm_title">确认非 APT 的 sudo 命令</string>
+    <string name="settings_cap_sudo_confirm_subtitle">以管理员权限运行 apt、apt-get 或 dpkg 以外的命令前询问确认。</string>
+    <string name="sudo_prompt_title">批准提权命令</string>
+    <string name="sudo_prompt_body">是否以 Linux 管理员权限运行此命令？\n\n%1$s\n\n目录：%2$s</string>
+    <string name="sudo_prompt_allow">允许</string>
+    <string name="sudo_prompt_deny">拒绝</string>
     <string name="settings_folders_header">共享 Android 文件夹</string>
     <string name="settings_folders_empty">尚未挂载到 /mnt/android 的文件夹。</string>
     <string name="settings_folders_mount">挂载文件夹</string>

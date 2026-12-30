@@ -14,6 +14,7 @@ object CaracalProto {
     const val MAGIC_GPU = 0x53475243
     const val MAGIC_BIND = 0x424C5243
     const val MAGIC_PORTAL = 0x54505243
+    const val MAGIC_ELEVATE = 0x56455243
 
     const val CTRL_WINDOW_CREATE = 1
     const val CTRL_WINDOW_DESTROY = 2
@@ -147,4 +148,13 @@ object CaracalProto {
     const val PORTAL_OP_OPEN_FILE = 9
     const val PORTAL_OP_SAVE_FILE = 10
     const val PORTAL_OP_MAX = PORTAL_OP_SAVE_FILE
+
+    const val ELEVATE_MAX_PAYLOAD = 64 * 1024
+    const val ELEVATE_FLAG_PRESERVE_ENV = 1 shl 0
+    const val ELEVATE_FLAG_NON_INTERACTIVE = 1 shl 1
+    const val ELEVATE_STATUS_OK = 0
+    const val ELEVATE_STATUS_DENIED = 1
+    const val ELEVATE_STATUS_DISABLED = 2
+    const val ELEVATE_STATUS_INVALID = 3
+    const val ELEVATE_STATUS_SPAWN_ERR = 4
 }

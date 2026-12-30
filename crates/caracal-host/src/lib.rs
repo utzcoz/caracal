@@ -129,7 +129,10 @@ const JNI_ENV_NEW_STRING_UTF: usize = 167;
 const JNI_ENV_GET_STRING_UTF_CHARS: usize = 169;
 const JNI_ENV_RELEASE_STRING_UTF_CHARS: usize = 170;
 const JNI_ENV_GET_ARRAY_LENGTH: usize = 171;
+const JNI_ENV_NEW_OBJECT_ARRAY: usize = 172;
 const JNI_ENV_GET_OBJECT_ARRAY_ELEMENT: usize = 173;
+const JNI_ENV_SET_OBJECT_ARRAY_ELEMENT: usize = 174;
+const JNI_ENV_FIND_CLASS: usize = 6;
 const JNI_ENV_NEW_BYTE_ARRAY: usize = 176;
 const JNI_ENV_NEW_INT_ARRAY: usize = 179;
 const JNI_ENV_GET_BYTE_ARRAY_REGION: usize = 200;
@@ -288,6 +291,37 @@ unsafe fn jni_get_array_length(env: *mut JNIEnv, arr: JObjectArray) -> JSize {
     let f: unsafe extern "C" fn(*mut JNIEnv, JObjectArray) -> JSize =
         jni_fn(env, JNI_ENV_GET_ARRAY_LENGTH);
     f(env, arr)
+}
+
+#[inline]
+unsafe fn jni_find_class(env: *mut JNIEnv, name: *const libc::c_char) -> JClass {
+    let f: unsafe extern "C" fn(*mut JNIEnv, *const libc::c_char) -> JClass =
+        jni_fn(env, JNI_ENV_FIND_CLASS);
+    f(env, name)
+}
+
+#[inline]
+unsafe fn jni_new_object_array(
+    env: *mut JNIEnv,
+    len: JSize,
+    cls: JClass,
+    init: JObject,
+) -> JObjectArray {
+    let f: unsafe extern "C" fn(*mut JNIEnv, JSize, JClass, JObject) -> JObjectArray =
+        jni_fn(env, JNI_ENV_NEW_OBJECT_ARRAY);
+    f(env, len, cls, init)
+}
+
+#[inline]
+unsafe fn jni_set_object_array_element(
+    env: *mut JNIEnv,
+    arr: JObjectArray,
+    index: JSize,
+    val: JObject,
+) {
+    let f: unsafe extern "C" fn(*mut JNIEnv, JObjectArray, JSize, JObject) =
+        jni_fn(env, JNI_ENV_SET_OBJECT_ARRAY_ELEMENT);
+    f(env, arr, index, val);
 }
 
 #[inline]
@@ -1736,6 +1770,7 @@ struct BridgeCallbackState {
     on_usb_list_devices_mid: JMethodId,
     on_usb_request_mid: JMethodId,
     on_portal_request_mid: JMethodId,
+    on_elevate_authorize_mid: JMethodId,
 }
 
 unsafe impl Send for BridgeCallbackState {}
@@ -1750,6 +1785,7 @@ impl BridgeCallbackState {
             on_usb_list_devices_mid: ptr::null_mut(),
             on_usb_request_mid: ptr::null_mut(),
             on_portal_request_mid: ptr::null_mut(),
+            on_elevate_authorize_mid: ptr::null_mut(),
         }
     }
 }
@@ -1972,6 +2008,150 @@ fn on_portal_request_trampoline(
     }
 }
 
+unsafe fn make_jstring_array(env: *mut JNIEnv, items: &[String]) -> JObjectArray {
+    let str_cls = jni_find_class(env, c"java/lang/String".as_ptr());
+    if str_cls.is_null() {
+        if jni_exception_check(env) {
+            jni_exception_clear(env);
+        }
+        return ptr::null_mut();
+    }
+    let arr = jni_new_object_array(env, items.len() as JSize, str_cls, ptr::null_mut());
+    jni_delete_local_ref(env, str_cls);
+    if arr.is_null() {
+        if jni_exception_check(env) {
+            jni_exception_clear(env);
+        }
+        return ptr::null_mut();
+    }
+    for (i, item) in items.iter().enumerate() {
+        let Ok(cstr) = CString::new(item.as_str()) else {
+            continue;
+        };
+        let js = jni_new_string_utf(env, cstr.as_ptr());
+        if !js.is_null() {
+            jni_set_object_array_element(env, arr, i as JSize, js);
+            jni_delete_local_ref(env, js);
+        }
+    }
+    arr
+}
+
+fn on_elevate_authorize_trampoline(
+    flags: u16,
+    cwd: &str,
+    argv: &[String],
+    env_list: &[String],
+    _user_data: *mut libc::c_void,
+) -> bridges::ElevateAuthResult {
+    let (vm, cb, mid) = {
+        let st = lock_unpoison(&BRIDGE_CB_STATE);
+        (st.vm, st.cb_obj, st.on_elevate_authorize_mid)
+    };
+    if vm.is_null() || cb.is_null() || mid.is_null() {
+        return bridges::ElevateAuthResult::Denied {
+            status: caracal_proto::ELEVATE_STATUS_DISABLED,
+            message: "sudo: elevation broker unavailable".to_owned(),
+        };
+    }
+
+    unsafe {
+        let Some(guard) = AttachedEnv::acquire(vm) else {
+            return bridges::ElevateAuthResult::Denied {
+                status: caracal_proto::ELEVATE_STATUS_DISABLED,
+                message: "sudo: host attach failed".to_owned(),
+            };
+        };
+        let jni_env = guard.env;
+        let Ok(cwd_c) = CString::new(cwd) else {
+            return bridges::ElevateAuthResult::Denied {
+                status: caracal_proto::ELEVATE_STATUS_INVALID,
+                message: "sudo: invalid cwd".to_owned(),
+            };
+        };
+        let jcwd = jni_new_string_utf(jni_env, cwd_c.as_ptr());
+        let jargv = make_jstring_array(jni_env, argv);
+        let jenv = make_jstring_array(jni_env, env_list);
+        if jcwd.is_null() || jargv.is_null() || jenv.is_null() {
+            if !jcwd.is_null() {
+                jni_delete_local_ref(jni_env, jcwd);
+            }
+            if !jargv.is_null() {
+                jni_delete_local_ref(jni_env, jargv);
+            }
+            if !jenv.is_null() {
+                jni_delete_local_ref(jni_env, jenv);
+            }
+            return bridges::ElevateAuthResult::Denied {
+                status: caracal_proto::ELEVATE_STATUS_DISABLED,
+                message: "sudo: out of memory".to_owned(),
+            };
+        }
+        let args = [
+            JValue {
+                i: JInt::from(flags),
+            },
+            JValue { l: jcwd },
+            JValue { l: jargv },
+            JValue { l: jenv },
+        ];
+        let jresp = jni_call_object_method_a(jni_env, cb, mid, args.as_ptr());
+        jni_delete_local_ref(jni_env, jcwd);
+        jni_delete_local_ref(jni_env, jargv);
+        jni_delete_local_ref(jni_env, jenv);
+        if jni_exception_check(jni_env) {
+            jni_exception_clear(jni_env);
+            log_warn("CaracalJNI: onElevateAuthorize threw an exception");
+            return bridges::ElevateAuthResult::Denied {
+                status: caracal_proto::ELEVATE_STATUS_DENIED,
+                message: "sudo: authorization error".to_owned(),
+            };
+        }
+        let Some(parts) = read_jstring_array(jni_env, jresp) else {
+            if !jresp.is_null() {
+                jni_delete_local_ref(jni_env, jresp);
+            }
+            return bridges::ElevateAuthResult::Denied {
+                status: caracal_proto::ELEVATE_STATUS_DISABLED,
+                message: "sudo: elevation denied".to_owned(),
+            };
+        };
+        jni_delete_local_ref(jni_env, jresp);
+        let tag = parts.first().and_then(|s| s.to_str().ok()).unwrap_or("");
+        if tag == "ALLOW" {
+            let argc = parts
+                .get(1)
+                .and_then(|s| s.to_str().ok())
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0);
+            if argc == 0 || 2 + argc > parts.len() {
+                return bridges::ElevateAuthResult::Denied {
+                    status: caracal_proto::ELEVATE_STATUS_INVALID,
+                    message: "sudo: malformed allow response".to_owned(),
+                };
+            }
+            let out_argv = parts[2..2 + argc].to_vec();
+            let out_env = parts[2 + argc..].to_vec();
+            bridges::ElevateAuthResult::Allow {
+                argv: out_argv,
+                env: out_env,
+            }
+        } else {
+            let status = parts
+                .get(1)
+                .and_then(|s| s.to_str().ok())
+                .and_then(|s| s.parse::<u16>().ok())
+                .unwrap_or(caracal_proto::ELEVATE_STATUS_DENIED);
+            let message = parts
+                .get(2)
+                .and_then(|s| s.to_str().ok())
+                .unwrap_or("sudo: denied")
+                .to_owned();
+            bridges::ElevateAuthResult::Denied { status, message }
+        }
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalBridgesNative_nativeStartBridges(
     env: *mut JNIEnv,
@@ -2000,6 +2180,7 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalBridgesNative_nativeSt
     let mut new_usb_mid: JMethodId = ptr::null_mut();
     let mut new_usb_req_mid: JMethodId = ptr::null_mut();
     let mut new_portal_mid: JMethodId = ptr::null_mut();
+    let mut new_elevate_mid: JMethodId = ptr::null_mut();
 
     if !callback.is_null() {
         let cb_cls = jni_get_object_class(env, callback);
@@ -2046,6 +2227,16 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalBridgesNative_nativeSt
             jni_delete_local_ref(env, cb_cls);
             return -libc::ENOENT;
         }
+        new_elevate_mid = jni_get_method_id(
+            env,
+            cb_cls,
+            c"onElevateAuthorize".as_ptr(),
+            c"(ILjava/lang/String;[Ljava/lang/String;[Ljava/lang/String;)[Ljava/lang/String;"
+                .as_ptr(),
+        );
+        if new_elevate_mid.is_null() {
+            jni_exception_clear(env);
+        }
         jni_delete_local_ref(env, cb_cls);
 
         new_cb = jni_new_global_ref(env, callback);
@@ -2054,7 +2245,16 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalBridgesNative_nativeSt
         }
     }
 
-    let (prev_vm, prev_cb, prev_open, prev_close, prev_usb, prev_usb_req, prev_portal) = {
+    let (
+        prev_vm,
+        prev_cb,
+        prev_open,
+        prev_close,
+        prev_usb,
+        prev_usb_req,
+        prev_portal,
+        prev_elevate,
+    ) = {
         let mut st = lock_unpoison(&BRIDGE_CB_STATE);
         let prev = (
             st.vm,
@@ -2064,6 +2264,7 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalBridgesNative_nativeSt
             st.on_usb_list_devices_mid,
             st.on_usb_request_mid,
             st.on_portal_request_mid,
+            st.on_elevate_authorize_mid,
         );
         st.vm = vm;
         st.cb_obj = new_cb;
@@ -2072,6 +2273,7 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalBridgesNative_nativeSt
         st.on_usb_list_devices_mid = new_usb_mid;
         st.on_usb_request_mid = new_usb_req_mid;
         st.on_portal_request_mid = new_portal_mid;
+        st.on_elevate_authorize_mid = new_elevate_mid;
         prev
     };
 
@@ -2081,6 +2283,8 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalBridgesNative_nativeSt
         on_usb_list_devices: Some(on_usb_list_devices_trampoline),
         on_usb_request: (!new_usb_req_mid.is_null()).then_some(on_usb_request_trampoline),
         on_portal_request: Some(on_portal_request_trampoline),
+        on_elevate_authorize: (!new_elevate_mid.is_null())
+            .then_some(on_elevate_authorize_trampoline),
         user_data: ptr::null_mut(),
     };
 
@@ -2095,6 +2299,7 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalBridgesNative_nativeSt
             st.on_usb_list_devices_mid = prev_usb;
             st.on_usb_request_mid = prev_usb_req;
             st.on_portal_request_mid = prev_portal;
+            st.on_elevate_authorize_mid = prev_elevate;
         }
         if !new_cb.is_null() {
             jni_delete_global_ref(env, new_cb);
@@ -2125,6 +2330,7 @@ pub unsafe extern "C" fn Java_dev_caracal_protocol_CaracalBridgesNative_nativeSt
         st.on_usb_list_devices_mid = ptr::null_mut();
         st.on_usb_request_mid = ptr::null_mut();
         st.on_portal_request_mid = ptr::null_mut();
+        st.on_elevate_authorize_mid = ptr::null_mut();
         obj
     };
     if !cb.is_null() {

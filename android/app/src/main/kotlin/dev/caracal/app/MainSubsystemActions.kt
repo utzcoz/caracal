@@ -389,6 +389,8 @@ internal fun buildMainPermissionsCallbacks(
     onCameraChanged: (Boolean) -> Unit,
     onUsbChanged: (Boolean) -> Unit,
     onNetworkChanged: (Boolean) -> Unit,
+    onSudoChanged: (Boolean) -> Unit = {},
+    onSudoConfirmChanged: (Boolean) -> Unit = {},
 ): PermissionsCardCallbacks {
     val ctx = activity.applicationContext
     return PermissionsCardCallbacks(
@@ -405,7 +407,73 @@ internal fun buildMainPermissionsCallbacks(
             onNetworkChanged(enabled)
             CapabilityPreferences.setGuestNetworkEnabled(ctx, enabled)
         },
+        onToggleTerminalSudo = { enabled ->
+            onSudoChanged(enabled)
+            TerminalSudoPreferences.setEnabled(ctx, enabled)
+        },
+        onToggleTerminalSudoConfirm = { enabled ->
+            onSudoConfirmChanged(enabled)
+            TerminalSudoPreferences.setConfirmNonApt(ctx, enabled)
+        },
         onOpenAllFilesSettings = { MainSubsystemActions.openAllFilesSettings(activity) },
+    )
+}
+
+internal data class MainSubsystemCallbackHost(
+    val activity: ComponentActivity,
+    val executor: ExecutorService,
+    val hostArch: HostArchitecture,
+    val mirrorSelection: DebianMirrorSelection,
+    val isBusy: () -> Boolean,
+    val onOperationChanged: (ActiveAppOperation?) -> Unit,
+    val onMesaStatus: (MesaPackStatus) -> Unit,
+    val onImportMesaPack: () -> Unit,
+    val onExportWorkspace: () -> Unit,
+    val onRestoreWorkspace: () -> Unit,
+    val onDisplayPref: (DisplayLaunchPreference) -> Unit,
+    val onBoundsCleared: () -> Unit,
+    val onMessage: (String) -> Unit,
+)
+
+internal fun buildMainSubsystemCallbacks(host: MainSubsystemCallbackHost): SubsystemActionCallbacks {
+    val ctx = host.activity.applicationContext
+    return SubsystemActionCallbacks(
+        onDownloadMesaPack = {
+            if (!host.isBusy()) {
+                startMesaDownloadFlow(
+                    host.activity,
+                    host.executor,
+                    host.hostArch,
+                    host.mirrorSelection,
+                    host.onOperationChanged,
+                    host.onMesaStatus,
+                    host.onMessage,
+                )
+            }
+        },
+        onImportMesaPack = host.onImportMesaPack,
+        onRemoveMesaPack = {
+            MainSubsystemActions.removeMesaPackAsync(host.activity, host.executor) { s ->
+                host.onMesaStatus(s)
+                host.onMessage(host.activity.getString(R.string.settings_mesa_removed_toast))
+            }
+        },
+        onExportWorkspace = host.onExportWorkspace,
+        onRestoreWorkspace = host.onRestoreWorkspace,
+        onApplyShizukuPhantomRelief = {
+            MainSubsystemActions.applyShizukuReliefAsync(host.activity, host.executor) { r ->
+                host.onMessage(r.output)
+            }
+        },
+        onSelectDisplayPreference = { pref ->
+            host.onDisplayPref(pref)
+            DisplayPreferenceStore.setGlobalPreference(ctx, pref)
+        },
+        onResetWindowBounds = {
+            val cleared = WindowBoundsStore.clearAll(ctx)
+            host.onBoundsCleared()
+            host.onMessage(host.activity.getString(R.string.settings_bounds_cleared, cleared))
+        },
     )
 }
 

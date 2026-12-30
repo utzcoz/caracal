@@ -42,7 +42,6 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
 fi
 
 chmod +x "${ROOT}/guest-overlay/usr/sbin/policy-rc.d" \
-  "${ROOT}/guest-overlay/usr/local/bin/sudo" \
   "${ROOT}/guest-overlay/usr/local/bin/caracal-apt"
 
 echo "=== 0. Rust fmt, clippy, and unit tests ==="
@@ -71,7 +70,7 @@ echo "=== 4. Static-PIE loader direct check ==="
 "${OUT}/libcaracal_loader.so" /bin/sh /lib64/ld-linux-x86-64.so.2 sh -c 'echo loader-direct-ok'
 
 echo "=== 5. Verify static musl guest helpers (zero DT_NEEDED) and no_std shim ==="
-for b in caracal-compositor caracal-audio-fwd caracal-xdg-portal test_wl_client caracal-gpu-probe caracal-avf-agent test_v4l2_bridge; do
+for b in caracal-compositor caracal-audio-fwd caracal-xdg-portal caracal-sudo test_wl_client caracal-gpu-probe caracal-avf-agent test_v4l2_bridge; do
   if readelf -d "${OUT}/${b}" | grep -q NEEDED; then
     echo "error: ${b} has unexpected DT_NEEDED entries!" >&2
     readelf -d "${OUT}/${b}" >&2
@@ -121,6 +120,8 @@ cp "${OUT}/test_compat" "${ROOTFS}/usr/local/bin/test_compat"
 cp "${OUT}/test_v4l2_bridge" "${ROOTFS}/usr/local/bin/test_v4l2_bridge"
 cp "${OUT}/caracal-compositor" "${ROOTFS}/usr/local/bin/caracal-compositor"
 cp "${OUT}/caracal-audio-fwd" "${ROOTFS}/usr/local/bin/caracal-audio-fwd"
+cp "${OUT}/caracal-sudo" "${ROOTFS}/usr/local/bin/caracal-sudo"
+ln -sf caracal-sudo "${ROOTFS}/usr/local/bin/sudo"
 cp "${OUT}/test_wl_client" "${ROOTFS}/usr/local/bin/test_wl_client"
 cp "${OUT}/caracal-gpu-probe" "${ROOTFS}/usr/local/bin/caracal-gpu-probe"
 
@@ -146,9 +147,9 @@ prc=$?
 set -e
 echo "  -> policy-rc.d exit=${prc}"
 [[ "${prc}" -eq 101 ]]
-out_sudo="$("${TRACEBOX[@]}" -- /usr/local/bin/sudo /bin/sh -c 'echo PRELOAD=$LD_PRELOAD')"
-echo "  -> ${out_sudo}"
-[[ "${out_sudo}" == "PRELOAD=/usr/local/lib/libcaracal_shim.so" ]]
+out_sudo="$("${TRACEBOX[@]}" -- /usr/local/bin/sudo /usr/bin/id -u)"
+echo "  -> sudo id -u=${out_sudo}"
+[[ "${out_sudo}" == "0" ]]
 
 echo "=== 10. Debian 13: fork/exec pipeline ==="
 out_pipe="$("${TRACEBOX[@]}" -- /bin/sh -c '/bin/echo caracal | /usr/bin/tr a A')"

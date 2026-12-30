@@ -283,6 +283,8 @@ internal data class SettingsUiState(
     val cameraBridgeEnabled: Boolean = false,
     val usbBridgeEnabled: Boolean = false,
     val guestNetworkEnabled: Boolean = true,
+    val terminalSudoEnabled: Boolean = true,
+    val terminalSudoConfirmNonApt: Boolean = true,
     val sharedFolders: List<SharedFolderMount> = emptyList(),
     val preferredBackend: BackendTier = BackendTier.TRACEBOX,
     val backendCapabilities: List<BackendCapabilities> = emptyList(),
@@ -298,6 +300,8 @@ internal data class PermissionsCardCallbacks(
     val onToggleCameraBridge: (Boolean) -> Unit = {},
     val onToggleUsbBridge: (Boolean) -> Unit = {},
     val onToggleGuestNetwork: (Boolean) -> Unit = {},
+    val onToggleTerminalSudo: (Boolean) -> Unit = {},
+    val onToggleTerminalSudoConfirm: (Boolean) -> Unit = {},
     val onOpenAllFilesSettings: () -> Unit = {},
 )
 

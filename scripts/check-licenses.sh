@@ -67,6 +67,7 @@ check_guest_dir() {
     caracal-compositor \
     caracal-audio-fwd \
     caracal-xdg-portal \
+    caracal-sudo \
     caracal-gpu-probe \
     caracal-avf-agent; do
     path="${dir}/usr/local/bin/${b}"
@@ -244,6 +245,7 @@ if [[ "${CHECK_ELF}" -eq 1 ]]; then
     caracal-compositor \
     caracal-audio-fwd \
     caracal-xdg-portal \
+    caracal-sudo \
     test_wl_client \
     caracal-gpu-probe \
     caracal-avf-agent \
@@ -273,7 +275,7 @@ if [[ "${CHECK_ELF}" -eq 1 ]]; then
     echo "error: ${shim} is ${shim_bytes} bytes (expected < 131072)!" >&2
     exit 1
   fi
-  echo "  -> OK (zero DT_NEEDED on loader + 7 static musl helpers; libcaracal_shim.so=${shim_bytes}B, zero libgcc_s)"
+  echo "  -> OK (zero DT_NEEDED on loader + 8 static musl helpers; libcaracal_shim.so=${shim_bytes}B, zero libgcc_s)"
   if [[ -d "${ROOT}/build/guest/amd64" ]]; then
     check_guest_dir "amd64" "${ROOT}/build/guest/amd64"
   fi

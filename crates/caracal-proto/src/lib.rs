@@ -16,6 +16,7 @@ pub const MAGIC_UBLK: u32 = 0x4B42_5243; // "CRBK"
 pub const MAGIC_GPU: u32 = 0x5347_5243; // "CRGS"
 pub const MAGIC_BIND: u32 = 0x424C_5243; // "CRLB"
 pub const MAGIC_PORTAL: u32 = 0x5450_5243; // "CRPT"
+pub const MAGIC_ELEVATE: u32 = 0x5645_5243; // "CREV"
 
 // Envelope header limits.
 pub const CTRL_MAX_EXEC_BYTES: u32 = 16 * 1024;
@@ -191,6 +192,18 @@ pub const PORTAL_OP_SCREENCAST_STOP: u16 = 8;
 pub const PORTAL_OP_OPEN_FILE: u16 = 9;
 pub const PORTAL_OP_SAVE_FILE: u16 = 10;
 pub const PORTAL_OP_MAX: u16 = PORTAL_OP_SAVE_FILE;
+
+// Interactive PTY sudo elevation broker constants (`elevate.sock`).
+pub const ELEVATE_MAX_PAYLOAD: u32 = 64 * 1024;
+pub const ELEVATE_MAX_ARGS: usize = 256;
+pub const ELEVATE_MAX_ENVS: usize = 256;
+pub const ELEVATE_FLAG_PRESERVE_ENV: u16 = 1 << 0;
+pub const ELEVATE_FLAG_NON_INTERACTIVE: u16 = 1 << 1;
+pub const ELEVATE_STATUS_OK: u16 = 0;
+pub const ELEVATE_STATUS_DENIED: u16 = 1;
+pub const ELEVATE_STATUS_DISABLED: u16 = 2;
+pub const ELEVATE_STATUS_INVALID: u16 = 3;
+pub const ELEVATE_STATUS_SPAWN_ERR: u16 = 4;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -502,6 +515,26 @@ pub struct PortalHdr {
     pub flags: u32,
 }
 
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ElevateReqHdr {
+    pub magic: u32,
+    pub version: u16,
+    pub flags: u16,
+    pub payload_len: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ElevateResp {
+    pub magic: u32,
+    pub version: u16,
+    pub status: u16,
+    pub exit_code: i32,
+    pub msg_len: u32,
+}
+
 const _: () = assert!(size_of::<MsgHdr>() == 16);
 const _: () = assert!(size_of::<CtrlWindowCreate>() == 152);
 const _: () = assert!(size_of::<CtrlWindowResize>() == 24);
@@ -532,6 +565,100 @@ const _: () = assert!(size_of::<UsbReq>() == 32);
 const _: () = assert!(size_of::<UsbResp>() == 24);
 const _: () = assert!(size_of::<UsbBlkReq>() == 24);
 const _: () = assert!(size_of::<PortalHdr>() == 16);
+const _: () = assert!(size_of::<ElevateReqHdr>() == 16);
+const _: () = assert!(size_of::<ElevateResp>() == 16);
+
+fn write_lp_str(out: &mut Vec<u8>, s: &str) -> Result<(), i32> {
+    if s.contains('\0') {
+        return Err(-libc::EINVAL);
+    }
+    let bytes = s.as_bytes();
+    let len = u32::try_from(bytes.len()).map_err(|_| -libc::EMSGSIZE)?;
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(bytes);
+    Ok(())
+}
+
+fn read_lp_str(buf: &[u8], pos: &mut usize) -> Result<String, i32> {
+    let end_len = pos.checked_add(4).ok_or(-libc::EINVAL)?;
+    if end_len > buf.len() {
+        return Err(-libc::EINVAL);
+    }
+    let len = u32::from_le_bytes([buf[*pos], buf[*pos + 1], buf[*pos + 2], buf[*pos + 3]]) as usize;
+    *pos = end_len;
+    let end_str = pos.checked_add(len).ok_or(-libc::EINVAL)?;
+    if end_str > buf.len() {
+        return Err(-libc::EINVAL);
+    }
+    let slice = &buf[*pos..end_str];
+    *pos = end_str;
+    if slice.contains(&0) {
+        return Err(-libc::EINVAL);
+    }
+    std::str::from_utf8(slice)
+        .map(str::to_owned)
+        .map_err(|_| -libc::EINVAL)
+}
+
+pub fn encode_elevate_payload(cwd: &str, argv: &[String], env: &[String]) -> Result<Vec<u8>, i32> {
+    if argv.is_empty() || argv.len() > ELEVATE_MAX_ARGS || env.len() > ELEVATE_MAX_ENVS {
+        return Err(-libc::EINVAL);
+    }
+    let mut out = Vec::with_capacity(256);
+    write_lp_str(&mut out, cwd)?;
+    out.extend_from_slice(&(argv.len() as u32).to_le_bytes());
+    for a in argv {
+        write_lp_str(&mut out, a)?;
+    }
+    out.extend_from_slice(&(env.len() as u32).to_le_bytes());
+    for e in env {
+        write_lp_str(&mut out, e)?;
+    }
+    if out.len() > ELEVATE_MAX_PAYLOAD as usize {
+        return Err(-libc::EMSGSIZE);
+    }
+    Ok(out)
+}
+
+pub fn decode_elevate_payload(bytes: &[u8]) -> Result<(String, Vec<String>, Vec<String>), i32> {
+    if bytes.len() > ELEVATE_MAX_PAYLOAD as usize {
+        return Err(-libc::EMSGSIZE);
+    }
+    let mut pos = 0usize;
+    let cwd = read_lp_str(bytes, &mut pos)?;
+    let argc_end = pos.checked_add(4).ok_or(-libc::EINVAL)?;
+    if argc_end > bytes.len() {
+        return Err(-libc::EINVAL);
+    }
+    let argc =
+        u32::from_le_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]) as usize;
+    pos = argc_end;
+    if argc == 0 || argc > ELEVATE_MAX_ARGS {
+        return Err(-libc::EINVAL);
+    }
+    let mut argv = Vec::with_capacity(argc);
+    for _ in 0..argc {
+        argv.push(read_lp_str(bytes, &mut pos)?);
+    }
+    let envc_end = pos.checked_add(4).ok_or(-libc::EINVAL)?;
+    if envc_end > bytes.len() {
+        return Err(-libc::EINVAL);
+    }
+    let envc =
+        u32::from_le_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]) as usize;
+    pos = envc_end;
+    if envc > ELEVATE_MAX_ENVS {
+        return Err(-libc::EINVAL);
+    }
+    let mut env = Vec::with_capacity(envc);
+    for _ in 0..envc {
+        env.push(read_lp_str(bytes, &mut pos)?);
+    }
+    if pos != bytes.len() {
+        return Err(-libc::EINVAL);
+    }
+    Ok((cwd, argv, env))
+}
 
 pub fn as_bytes<T: Copy>(val: &T) -> &[u8] {
     unsafe { core::slice::from_raw_parts((val as *const T).cast::<u8>(), size_of::<T>()) }
@@ -1529,5 +1656,29 @@ mod tests {
             libc::close(sv[0]);
             libc::close(sv[1]);
         }
+    }
+
+    #[test]
+    fn elevate_payload_roundtrip_and_validation() {
+        let argv = vec!["apt-get".to_owned(), "upgrade".to_owned()];
+        let env = vec!["TERM=xterm-256color".to_owned(), "LANG=C.UTF-8".to_owned()];
+        let encoded = encode_elevate_payload("/home/caracal", &argv, &env).unwrap();
+        let (cwd, dec_argv, dec_env) = decode_elevate_payload(&encoded).unwrap();
+        assert_eq!(cwd, "/home/caracal");
+        assert_eq!(dec_argv, argv);
+        assert_eq!(dec_env, env);
+
+        assert_eq!(encode_elevate_payload("/", &[], &[]), Err(-libc::EINVAL));
+        assert_eq!(
+            encode_elevate_payload("/a\0b", &argv, &[]),
+            Err(-libc::EINVAL)
+        );
+        let mut trailing = encoded.clone();
+        trailing.push(0);
+        assert_eq!(decode_elevate_payload(&trailing), Err(-libc::EINVAL));
+        assert_eq!(
+            decode_elevate_payload(&encoded[..encoded.len() - 1]),
+            Err(-libc::EINVAL)
+        );
     }
 }

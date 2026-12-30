@@ -64,9 +64,9 @@ class CaracalGuestE2eInstrumentationTest {
         assertEquals(0, runGuest(listOf("/usr/bin/apt-get", "--version")).exitCode)
         assertEquals(101, runGuest(listOf("/usr/sbin/policy-rc.d")).exitCode)
 
-        val sudoRes = runGuest(listOf("/usr/local/bin/sudo", "/bin/sh", "-c", "echo PRELOAD=\$LD_PRELOAD"))
+        val sudoRes = runGuest(listOf("/usr/local/bin/sudo", "/usr/bin/id", "-u"))
         assertEquals(0, sudoRes.exitCode)
-        assertTrue(sudoRes.output.contains("PRELOAD=/usr/local/lib/libcaracal_shim.so"))
+        assertEquals("0", sudoRes.output.trim())
     }
 
     @Test
@@ -274,6 +274,85 @@ class CaracalGuestE2eInstrumentationTest {
         assertEquals("v4l2 output: $out", 0, proc.exitValue())
         assertTrue(out.contains("CARACAL_V4L2_PASS") || out.contains("V4L2_BRIDGE_TEST_PASS"))
         assertTrue(awaitCondition(2_000L) { CaracalBridgesNative.nativeGetActiveCameraClients() == 0 })
+    }
+
+    @Test
+    fun guestUserSudoElevatesViaBroker() {
+        val capsDir = File(context.filesDir, "run/caps").apply { mkdirs() }
+        val bridgeManager = CaracalBridgeManager(context) {}
+        val startRc = CaracalBridgesNative.nativeStartBridges(capsDir.absolutePath, bridgeManager)
+        val started = startRc == 0
+        assertTrue("nativeStartBridges rc=$startRc", started || startRc == EALREADY_RC)
+        val priorPolicy = TerminalSudoPreferences.readPolicy(context)
+        try {
+            TerminalSudoPreferences.setEnabled(context, true)
+            TerminalSudoPreferences.setConfirmNonApt(context, false)
+            val elevateSock = File(capsDir, "elevate.sock")
+            assertTrue("Missing elevate.sock at ${elevateSock.absolutePath}", elevateSock.exists())
+
+            val allowRes =
+                runUserWithElevate(
+                    elevateSock,
+                    listOf(
+                        "/bin/sh",
+                        "-c",
+                        "echo user=\$(id -u) && echo root=\$(/usr/local/bin/sudo /usr/bin/id -u)",
+                    ),
+                )
+            assertEquals("sudo allow output: ${allowRes.second}", 0, allowRes.first)
+            assertTrue("Expected user=1000 in: ${allowRes.second}", allowRes.second.contains("user=1000"))
+            assertTrue("Expected root=0 in: ${allowRes.second}", allowRes.second.contains("root=0"))
+
+            TerminalSudoPreferences.setConfirmNonApt(context, true)
+            val denyRes =
+                runUserWithElevate(elevateSock, listOf("/usr/local/bin/sudo", "-n", "/usr/bin/id", "-u"))
+            assertTrue("Expected non-zero exit for denied sudo -n, got ${denyRes.first}", denyRes.first != 0)
+            val lower = denyRes.second.lowercase()
+            assertTrue(
+                "Expected denied/confirmation message in: ${denyRes.second}",
+                lower.contains("denied") || lower.contains("confirmation"),
+            )
+        } finally {
+            TerminalSudoPreferences.setEnabled(context, priorPolicy.enabled)
+            TerminalSudoPreferences.setConfirmNonApt(context, priorPolicy.confirmNonApt)
+            if (started) {
+                CaracalBridgesNative.nativeStopBridges()
+            }
+        }
+    }
+
+    private fun runUserWithElevate(elevateSock: File, command: List<String>): Pair<Int, String> {
+        val args = buildList {
+            add(backend.traceboxFile.absolutePath)
+            add("-r")
+            add(rootfs.absolutePath)
+            add("-l")
+            add(backend.loaderFile.absolutePath)
+            add("--uid")
+            add("1000")
+            add("--gid")
+            add("1000")
+            add("--landlock-profile")
+            add("user")
+            add("--anon-exec")
+            add("-b")
+            add("${elevateSock.absolutePath}:$GUEST_CAPS_DIR/elevate.sock")
+            add("--")
+            addAll(command)
+        }
+        val pb = ProcessBuilder(args).redirectErrorStream(true)
+        pb.environment()
+            .putAll(
+                mapOf(
+                    "PATH" to MainActivity.GUEST_PATH,
+                    "HOME" to "/home/caracal",
+                    "CARACAL_CAPS_DIR" to GUEST_CAPS_DIR,
+                ),
+            )
+        val proc = pb.start()
+        val out = proc.inputStream.bufferedReader().readText()
+        assertTrue(proc.waitFor(GUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+        return proc.exitValue() to out
     }
 
     private fun runGuest(command: List<String>) =
