@@ -453,8 +453,9 @@ fn copy_shm_rect(
     }
     let row_bytes = w * 4;
     let x_byte = x0 * 4;
+    let contiguous = x0 == 0 && src_stride == dst_stride && row_bytes == src_stride;
     if raw_copy {
-        if x0 == 0 && src_stride == dst_stride && row_bytes == src_stride {
+        if contiguous {
             let start = y0 * src_stride;
             let len = h * src_stride;
             dst[start..start + len].copy_from_slice(&src[start..start + len]);
@@ -469,13 +470,23 @@ fn copy_shm_rect(
     }
 
     if fmt == ShmPixelFormat::Rgbx {
-        for y in y0..(y0 + h) {
-            let srow = &src[y * src_stride + x_byte..y * src_stride + x_byte + row_bytes];
-            let drow = &mut dst[y * dst_stride + x_byte..y * dst_stride + x_byte + row_bytes];
-            let (schunks, _) = srow.as_chunks::<4>();
-            let (dchunks, _) = drow.as_chunks_mut::<4>();
+        if contiguous {
+            let start = y0 * src_stride;
+            let len = h * src_stride;
+            let (schunks, _) = src[start..start + len].as_chunks::<4>();
+            let (dchunks, _) = dst[start..start + len].as_chunks_mut::<4>();
             for (sp, dp) in schunks.iter().zip(dchunks.iter_mut()) {
                 *dp = (u32::from_le_bytes(*sp) | 0xFF00_0000).to_le_bytes();
+            }
+        } else {
+            for y in y0..(y0 + h) {
+                let srow = &src[y * src_stride + x_byte..y * src_stride + x_byte + row_bytes];
+                let drow = &mut dst[y * dst_stride + x_byte..y * dst_stride + x_byte + row_bytes];
+                let (schunks, _) = srow.as_chunks::<4>();
+                let (dchunks, _) = drow.as_chunks_mut::<4>();
+                for (sp, dp) in schunks.iter().zip(dchunks.iter_mut()) {
+                    *dp = (u32::from_le_bytes(*sp) | 0xFF00_0000).to_le_bytes();
+                }
             }
         }
         return 0;
@@ -483,11 +494,11 @@ fn copy_shm_rect(
 
     let force_opaque = fmt == ShmPixelFormat::Bgrx;
     if force_opaque {
-        for y in y0..(y0 + h) {
-            let srow = &src[y * src_stride + x_byte..y * src_stride + x_byte + row_bytes];
-            let drow = &mut dst[y * dst_stride + x_byte..y * dst_stride + x_byte + row_bytes];
-            let (schunks, _) = srow.as_chunks::<4>();
-            let (dchunks, _) = drow.as_chunks_mut::<4>();
+        if contiguous {
+            let start = y0 * src_stride;
+            let len = h * src_stride;
+            let (schunks, _) = src[start..start + len].as_chunks::<4>();
+            let (dchunks, _) = dst[start..start + len].as_chunks_mut::<4>();
             for (sp, dp) in schunks.iter().zip(dchunks.iter_mut()) {
                 let px = u32::from_le_bytes(*sp);
                 let out = (px & 0xFF00_FF00)
@@ -496,6 +507,31 @@ fn copy_shm_rect(
                     | 0xFF00_0000;
                 *dp = out.to_le_bytes();
             }
+        } else {
+            for y in y0..(y0 + h) {
+                let srow = &src[y * src_stride + x_byte..y * src_stride + x_byte + row_bytes];
+                let drow = &mut dst[y * dst_stride + x_byte..y * dst_stride + x_byte + row_bytes];
+                let (schunks, _) = srow.as_chunks::<4>();
+                let (dchunks, _) = drow.as_chunks_mut::<4>();
+                for (sp, dp) in schunks.iter().zip(dchunks.iter_mut()) {
+                    let px = u32::from_le_bytes(*sp);
+                    let out = (px & 0xFF00_FF00)
+                        | ((px & 0x00FF_0000) >> 16)
+                        | ((px & 0x0000_00FF) << 16)
+                        | 0xFF00_0000;
+                    *dp = out.to_le_bytes();
+                }
+            }
+        }
+    } else if contiguous {
+        let start = y0 * src_stride;
+        let len = h * src_stride;
+        let (schunks, _) = src[start..start + len].as_chunks::<4>();
+        let (dchunks, _) = dst[start..start + len].as_chunks_mut::<4>();
+        for (sp, dp) in schunks.iter().zip(dchunks.iter_mut()) {
+            let px = u32::from_le_bytes(*sp);
+            let out = (px & 0xFF00_FF00) | ((px & 0x00FF_0000) >> 16) | ((px & 0x0000_00FF) << 16);
+            *dp = out.to_le_bytes();
         }
     } else {
         for y in y0..(y0 + h) {
@@ -6095,6 +6131,62 @@ mod tests {
         let f = copy_shm_rect(&src, 8, &mut dst, 8, 0, 0, 2, 2, ShmPixelFormat::Bgrx, true);
         assert_eq!(f, PRESENT_FRAME_BGRA | PRESENT_FRAME_OPAQUE);
         assert_eq!(dst, src);
+
+        // Bgrx contiguous full-row CPU conversion swaps R/B and forces alpha=255.
+        dst.fill(0);
+        let f = copy_shm_rect(
+            &src,
+            8,
+            &mut dst,
+            8,
+            0,
+            0,
+            2,
+            2,
+            ShmPixelFormat::Bgrx,
+            false,
+        );
+        assert_eq!(f, 0);
+        assert_eq!(&dst[0..8], &[30, 20, 10, 255, 70, 60, 50, 255]);
+        assert_eq!(&dst[8..16], &[33, 22, 11, 255, 77, 66, 55, 255]);
+
+        // Bgra contiguous full-row CPU conversion swaps R/B and preserves alpha.
+        dst.fill(0);
+        let f = copy_shm_rect(
+            &src,
+            8,
+            &mut dst,
+            8,
+            0,
+            0,
+            2,
+            2,
+            ShmPixelFormat::Bgra,
+            false,
+        );
+        assert_eq!(f, 0);
+        assert_eq!(&dst[0..8], &[30, 20, 10, 40, 70, 60, 50, 80]);
+        assert_eq!(&dst[8..16], &[33, 22, 11, 44, 77, 66, 55, 88]);
+
+        // Rgbx strided sub-rect matches per-pixel opaque conversion.
+        dst.fill(0xAA);
+        let f = copy_shm_rect(
+            &src,
+            8,
+            &mut dst,
+            8,
+            1,
+            0,
+            1,
+            2,
+            ShmPixelFormat::Rgbx,
+            false,
+        );
+        assert_eq!(f, 0);
+        assert_eq!(&dst[0..4], &[0xAA; 4]);
+        assert_eq!(&dst[4..8], &[50, 60, 70, 255]);
+        assert_eq!(&dst[8..12], &[0xAA; 4]);
+        assert_eq!(&dst[12..16], &[55, 66, 77, 255]);
 
         // Partial sub-rect leaves untouched exterior bytes intact.
         dst.fill(0xAA);
