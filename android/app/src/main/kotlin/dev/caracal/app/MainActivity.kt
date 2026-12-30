@@ -78,7 +78,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 class MainActivity : ComponentActivity() {
-    internal enum class Tab(@StringRes val labelRes: Int, val icon: ImageVector) {
+    internal enum class Tab(@get:StringRes val labelRes: Int, val icon: ImageVector) {
         APPS(R.string.nav_apps, Icons.Rounded.Apps),
         STORE(R.string.nav_store, Icons.Rounded.Storefront),
         SETTINGS(R.string.nav_settings, Icons.Rounded.Settings),

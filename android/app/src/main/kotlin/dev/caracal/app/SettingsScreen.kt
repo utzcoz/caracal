@@ -70,8 +70,8 @@ import dev.caracal.backend.api.BackendTier
 import dev.caracal.backend.tracebox.SubsystemMigrator
 
 private enum class SettingsSection(
-    @StringRes val titleRes: Int,
-    @StringRes val subtitleRes: Int,
+    @get:StringRes val titleRes: Int,
+    @get:StringRes val subtitleRes: Int,
     val icon: ImageVector,
 ) {
     GENERAL(
