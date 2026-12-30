@@ -3420,32 +3420,44 @@ fn handle_seccomp_stop_inner(
     }
 }
 
+fn can_skip_exit_regs_get(kind: Pend, has_sigsys_restore: bool) -> bool {
+    match kind {
+        Pend::MmapMprotectEnter | Pend::MprotectAnonFinalEnter | Pend::SigsysEnter => true,
+        Pend::None | Pend::MmapMprotectExit => !has_sigsys_restore,
+        // Pend::SigsysRestore and all other exit states must fall through to restore
+        // `sigsys_restore_regs` or read/patch stopped registers.
+        _ => false,
+    }
+}
+
 fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
     let kind = ps.pend;
     ps.pend = Pend::None;
 
-    // Skip regs_get for exit states that do not read the stopped register set.
-    match kind {
-        Pend::None | Pend::SigsysRestore => return false,
-        Pend::MmapMprotectEnter => {
-            ps.pend = Pend::MmapMprotectExit;
-            return true;
-        }
-        Pend::MmapMprotectExit => {
-            let mut cr = ps.saved_regs;
-            regs_set_ret(&mut cr, ps.mmap_mapped_addr as i64);
-            let _ = regs_set(ps.pid, &cr);
-            return false;
-        }
-        Pend::MprotectAnonFinalEnter => {
-            ps.pend = Pend::MprotectAnonFinalExit;
-            return true;
-        }
-        Pend::SigsysEnter => {
-            ps.pend = Pend::SigsysExit;
-            return true;
-        }
-        _ => {}
+    // Skip regs_get for exit states that neither read stopped regs nor restore SIGSYS regs.
+    if can_skip_exit_regs_get(kind, ps.sigsys_restore_regs.is_some()) {
+        return match kind {
+            Pend::None => false,
+            Pend::MmapMprotectEnter => {
+                ps.pend = Pend::MmapMprotectExit;
+                true
+            }
+            Pend::MmapMprotectExit => {
+                let mut cr = ps.saved_regs;
+                regs_set_ret(&mut cr, ps.mmap_mapped_addr as i64);
+                let _ = regs_set(ps.pid, &cr);
+                false
+            }
+            Pend::MprotectAnonFinalEnter => {
+                ps.pend = Pend::MprotectAnonFinalExit;
+                true
+            }
+            Pend::SigsysEnter => {
+                ps.pend = Pend::SigsysExit;
+                true
+            }
+            _ => unreachable!(),
+        };
     }
 
     let mut cr = CaracalRegs::default();
@@ -3457,9 +3469,14 @@ fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
         Pend::None
         | Pend::SigsysRestore
         | Pend::MmapMprotectEnter
-        | Pend::MmapMprotectExit
         | Pend::MprotectAnonFinalEnter
         | Pend::SigsysEnter => false,
+        Pend::MmapMprotectExit => {
+            let mut restored = ps.saved_regs;
+            regs_set_ret(&mut restored, ps.mmap_mapped_addr as i64);
+            let _ = regs_set(ps.pid, &restored);
+            false
+        }
         Pend::EmuRet => {
             regs_set_ret(&mut cr, ps.emu_ret);
             let _ = regs_set(ps.pid, &cr);
@@ -5839,5 +5856,21 @@ mod tests {
         assert!(is_pseudo_abs_candidate(b"/home/caracal/.."));
         assert!(is_pseudo_abs_candidate(b"/home/caracal/../etc/passwd"));
         assert!(is_pseudo_abs_candidate(b"/home/.hidden/../etc"));
+    }
+
+    #[test]
+    fn exit_regs_get_skip_never_bypasses_sigsys_restore() {
+        assert!(can_skip_exit_regs_get(Pend::None, false));
+        assert!(!can_skip_exit_regs_get(Pend::None, true));
+        assert!(!can_skip_exit_regs_get(Pend::SigsysRestore, false));
+        assert!(!can_skip_exit_regs_get(Pend::SigsysRestore, true));
+        assert!(can_skip_exit_regs_get(Pend::MmapMprotectExit, false));
+        assert!(!can_skip_exit_regs_get(Pend::MmapMprotectExit, true));
+        assert!(can_skip_exit_regs_get(Pend::MmapMprotectEnter, true));
+        assert!(can_skip_exit_regs_get(Pend::MprotectAnonFinalEnter, true));
+        assert!(can_skip_exit_regs_get(Pend::SigsysEnter, true));
+        assert!(!can_skip_exit_regs_get(Pend::Readlink, false));
+        assert!(!can_skip_exit_regs_get(Pend::StatFixup, false));
+        assert!(!can_skip_exit_regs_get(Pend::RestoreOne, false));
     }
 }
