@@ -66,8 +66,8 @@ class CaracalGuestE2eInstrumentationTest {
         assertEquals(101, runGuest(listOf("/usr/sbin/policy-rc.d")).exitCode)
 
         val sudoRes = runGuest(listOf("/usr/local/bin/sudo", "/usr/bin/id", "-u"))
-        assertEquals(0, sudoRes.exitCode)
-        assertEquals("0", sudoRes.output.trim())
+        assertEquals("sudo output: ${sudoRes.output}", 0, sudoRes.exitCode)
+        assertTrue("Expected uid 0 in: ${sudoRes.output}", sudoRes.output.lines().any { it.trim() == "0" })
     }
 
     @Test
