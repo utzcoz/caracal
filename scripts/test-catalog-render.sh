@@ -9,8 +9,12 @@ set -euo pipefail
 #   scripts/test-catalog-render.sh [options]
 #
 # Options:
-#   --avd <name>            AVD to boot if no device/emulator is online
+#   --avd <name>            AVD to boot if no device/emulator is online (or for --shards)
 #   --serial <adb-serial>   ADB device serial (or ANDROID_SERIAL env var)
+#   --serials <s1,s2,...>   Comma-separated online ADB serials to shard across
+#   --shards <N>            Number of parallel emulator shards (default: 1)
+#   --shard-memory <MB>     RAM per auto-booted shard emulator (default: 4096)
+#   --shard-cores <N>       CPU cores per auto-booted shard emulator (default: 4)
 #   --pkg <android-pkg>     Android package name (default: dev.caracal.app.play)
 #   --only <id1,id2,...>    Test only the listed catalog app IDs
 #   --from <id>             Start from the given catalog app ID
@@ -28,6 +32,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CATALOG_FILE="${ROOT}/catalog/catalog.json"
 AVD_NAME=""
 SERIAL="${ANDROID_SERIAL:-}"
+SERIALS_RAW=""
+SHARDS=1
+SHARD_MEMORY_MB=4096
+SHARD_CORES=4
 APP_PKG="dev.caracal.app.play"
 ONLY_IDS=""
 FROM_ID=""
@@ -44,6 +52,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --avd) AVD_NAME="$2"; shift 2 ;;
     --serial) SERIAL="$2"; shift 2 ;;
+    --serials) SERIALS_RAW="$2"; shift 2 ;;
+    --shards) SHARDS="$2"; shift 2 ;;
+    --shard-memory) SHARD_MEMORY_MB="$2"; shift 2 ;;
+    --shard-cores) SHARD_CORES="$2"; shift 2 ;;
     --pkg) APP_PKG="$2"; shift 2 ;;
     --only) ONLY_IDS="$2"; shift 2 ;;
     --from) FROM_ID="$2"; shift 2 ;;
@@ -55,7 +67,7 @@ while [[ $# -gt 0 ]]; do
     --report) REPORT_JSON="$2"; shift 2 ;;
     --screenshots) SCREENSHOT_DIR="$2"; shift 2 ;;
     --adb-proxy) ADB_PROXY=1; shift ;;
-    -h|--help) sed -n '3,26p' "$0"; exit 0 ;;
+    -h|--help) sed -n '3,30p' "$0"; exit 0 ;;
     *) echo "error: unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -63,6 +75,326 @@ done
 detect_online_serial() {
   adb devices | awk 'NR>1 && $2=="device" {print $1}'
 }
+
+resolve_emulator_bin() {
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    local default_sdk="${HOME}/Library/Android/sdk"
+  else
+    local default_sdk="${HOME}/Android/Sdk"
+  fi
+  local sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-${default_sdk}}}"
+  echo "${sdk_root}/emulator/emulator"
+}
+
+if ! [[ "${SHARDS}" =~ ^[0-9]+$ ]] || [[ "${SHARDS}" -lt 1 ]]; then
+  echo "error: --shards must be a positive integer (got '${SHARDS}')" >&2
+  exit 2
+fi
+
+SHARD_SERIALS=()
+if [[ -n "${SERIALS_RAW}" ]]; then
+  IFS=',' read -r -a raw_serials <<< "${SERIALS_RAW}"
+  for s in "${raw_serials[@]}"; do
+    s="${s//[[:space:]]/}"
+    [[ -n "${s}" ]] && SHARD_SERIALS+=("${s}")
+  done
+  if [[ "${#SHARD_SERIALS[@]}" -eq 0 ]]; then
+    echo "error: --serials did not contain any valid serials" >&2
+    exit 2
+  fi
+  if [[ "${SHARDS}" -eq 1 && "${#SHARD_SERIALS[@]}" -gt 1 ]]; then
+    SHARDS="${#SHARD_SERIALS[@]}"
+  fi
+fi
+
+if [[ "${SHARDS}" -gt 1 || "${#SHARD_SERIALS[@]}" -gt 1 ]]; then
+  BOOTED_SHARDS=()
+  cleanup_shards() {
+    for s in "${BOOTED_SHARDS[@]:-}"; do
+      [[ -n "${s}" ]] || continue
+      echo "Stopping shard emulator ${s}..."
+      adb -s "${s}" emu kill >/dev/null 2>&1 || true
+    done
+    for s in "${BOOTED_SHARDS[@]:-}"; do
+      [[ -n "${s}" ]] || continue
+      for _ in $(seq 1 30); do
+        if ! adb devices | grep -q "^${s}[[:space:]]"; then
+          break
+        fi
+        sleep 1
+      done
+    done
+  }
+  trap cleanup_shards EXIT
+
+  if [[ "${NO_INSTALL_APK}" -eq 0 ]]; then
+    PLAY_APK="${ROOT}/android/app/build/outputs/apk/play/debug/app-play-debug.apk"
+    TEST_APK="${ROOT}/android/app/build/outputs/apk/androidTest/play/debug/app-play-debug-androidTest.apk"
+    if [[ ! -f "${PLAY_APK}" || ! -f "${TEST_APK}" ]]; then
+      (
+        cd "${ROOT}/android"
+        gradle :app:assemblePlayDebug :app:assemblePlayDebugAndroidTest --no-daemon
+      )
+    fi
+  fi
+
+  mkdir -p "${ROOT}/build" "$(dirname "${REPORT_JSON}")" "${SCREENSHOT_DIR}"
+
+  if [[ "${#SHARD_SERIALS[@]}" -eq 0 ]]; then
+    if [[ -z "${AVD_NAME}" ]]; then
+      echo "error: --shards ${SHARDS} requires --avd <name> or --serials <s1,s2,...>" >&2
+      exit 2
+    fi
+    EMU_BIN="$(resolve_emulator_bin)"
+    if [[ ! -x "${EMU_BIN}" ]]; then
+      echo "error: emulator binary not found at ${EMU_BIN}" >&2
+      exit 1
+    fi
+    ONLINE_SET="$(detect_online_serial)"
+    FREE_PORTS=()
+    for ((port=5554; port<=5598; port+=2)); do
+      if ! echo "${ONLINE_SET}" | grep -qx "emulator-${port}"; then
+        FREE_PORTS+=("${port}")
+        if [[ "${#FREE_PORTS[@]}" -eq "${SHARDS}" ]]; then
+          break
+        fi
+      fi
+    done
+    if [[ "${#FREE_PORTS[@]}" -lt "${SHARDS}" ]]; then
+      echo "error: only found ${#FREE_PORTS[@]} free emulator ports for ${SHARDS} shards" >&2
+      exit 1
+    fi
+    for ((i=0; i<SHARDS; i++)); do
+      port="${FREE_PORTS[$i]}"
+      s="emulator-${port}"
+      emu_log="${ROOT}/build/emulator-${AVD_NAME}-shard-${i}.log"
+      echo "Booting shard ${i} (${AVD_NAME}) on ${s} (log=${emu_log})..."
+      nohup "${EMU_BIN}" -avd "${AVD_NAME}" -port "${port}" -read-only \
+        -memory "${SHARD_MEMORY_MB}" -cores "${SHARD_CORES}" -gpu host \
+        -no-snapshot-save -no-audio -no-boot-anim -no-window >"${emu_log}" 2>&1 &
+      SHARD_SERIALS+=("${s}")
+      BOOTED_SHARDS+=("${s}")
+    done
+    BOOT_PIDS=()
+    for s in "${BOOTED_SHARDS[@]}"; do
+      (
+        deadline=$((SECONDS + 180))
+        while [[ "${SECONDS}" -lt "${deadline}" ]]; do
+          if [[ "$(adb -s "${s}" get-state 2>/dev/null || true)" == "device" ]] && \
+             [[ "$(adb -s "${s}" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r\n' || true)" == "1" ]]; then
+            adb -s "${s}" shell "wm dismiss-keyguard; input keyevent 82" >/dev/null 2>&1 || true
+            exit 0
+          fi
+          sleep 2
+        done
+        echo "error: shard ${s} failed to boot within 180s" >&2
+        exit 1
+      ) &
+      BOOT_PIDS+=("$!")
+    done
+    BOOT_FAILED=0
+    for pid in "${BOOT_PIDS[@]}"; do
+      if ! wait "${pid}"; then
+        BOOT_FAILED=1
+      fi
+    done
+    if [[ "${BOOT_FAILED}" -ne 0 ]]; then
+      exit 1
+    fi
+    echo "All ${#BOOTED_SHARDS[@]} shard emulators booted."
+  else
+    for s in "${SHARD_SERIALS[@]}"; do
+      if [[ "$(adb -s "${s}" get-state 2>/dev/null || true)" != "device" ]]; then
+        echo "error: shard device '${s}' is not online in 'device' state" >&2
+        exit 1
+      fi
+    done
+  fi
+
+  SHARD_ABI="$(adb -s "${SHARD_SERIALS[0]}" shell getprop ro.product.cpu.abi | tr -d '\r\n')"
+  case "${SHARD_ABI}" in
+    x86_64) SHARD_CAT_ARCH="x86_64" ;;
+    arm64-v8a) SHARD_CAT_ARCH="arm64" ;;
+    *) echo "error: unsupported device ABI '${SHARD_ABI}'" >&2; exit 1 ;;
+  esac
+
+  SHARD_COUNT="${#SHARD_SERIALS[@]}"
+  SHARD_LISTS_RAW="$(python3 - <<'PY' "${CATALOG_FILE}" "${SHARD_CAT_ARCH}" "${ONLY_IDS}" "${FROM_ID}" "${RESUME}" "${REPORT_JSON}" "${SHARD_COUNT}"
+import json, os, sys
+catalog_file, cat_arch, only_ids_raw, from_id, resume_raw, report_json, shard_count_raw = sys.argv[1:8]
+resume = resume_raw == "1"
+shard_count = int(shard_count_raw)
+with open(catalog_file, "r", encoding="utf-8") as f:
+    catalog = json.load(f)
+apps = [a for a in catalog["apps"] if cat_arch in a.get("architectures", [])]
+if only_ids_raw:
+    order = {x.strip(): i for i, x in enumerate(only_ids_raw.split(",")) if x.strip()}
+    only_set = set(order.keys())
+    apps = sorted([a for a in apps if a["id"] in only_set], key=lambda a: order[a["id"]])
+elif from_id:
+    idx = next((i for i, a in enumerate(apps) if a["id"] == from_id), None)
+    if idx is None:
+        print(f"error: --from id '{from_id}' not found among {cat_arch} catalog apps", file=sys.stderr)
+        sys.exit(2)
+    apps = apps[idx:]
+resumed = {}
+if resume and os.path.exists(report_json):
+    try:
+        with open(report_json, "r", encoding="utf-8") as f:
+            for item in json.load(f).get("results", []):
+                resumed[item["id"]] = item
+    except (OSError, json.JSONDecodeError):
+        pass
+pending = [a["id"] for a in apps if not (resume and resumed.get(a["id"], {}).get("status") == "PASS")]
+buckets = [[] for _ in range(shard_count)]
+for idx, app_id in enumerate(pending):
+    buckets[idx % shard_count].append(app_id)
+for b in buckets:
+    print(",".join(b))
+PY
+)"
+  mapfile -t SHARD_BUCKETS <<< "${SHARD_LISTS_RAW}"
+
+  SHARD_PIDS=()
+  SHARD_REPORTS=()
+  SHARD_INDICES=()
+  for ((i=0; i<SHARD_COUNT; i++)); do
+    bucket="${SHARD_BUCKETS[$i]:-}"
+    [[ -n "${bucket}" ]] || continue
+    s="${SHARD_SERIALS[$i]}"
+    s_report="${ROOT}/build/catalog-render-shard-${i}.json"
+    s_log="${ROOT}/build/catalog-render-shard-${i}.log"
+    rm -f "${s_report}" "${s_report%.json}.md"
+    args=(
+      --serial "${s}"
+      --pkg "${APP_PKG}"
+      --only "${bucket}"
+      --report "${s_report}"
+      --screenshots "${SCREENSHOT_DIR}"
+      --prune-below-mb "${PRUNE_BELOW_MB}"
+      --timeout "${TIMEOUT_S}"
+    )
+    [[ "${SKIP_INSTALL}" -eq 1 ]] && args+=(--skip-install)
+    [[ "${NO_INSTALL_APK}" -eq 1 ]] && args+=(--no-install-apk)
+    [[ "${ADB_PROXY}" -eq 1 ]] && args+=(--adb-proxy)
+    echo "Launching shard ${i} on ${s}: ${bucket} (log=${s_log})"
+    CARACAL_ADB_PROXY_PORT="$((18080 + i))" "$0" "${args[@]}" >"${s_log}" 2>&1 &
+    SHARD_PIDS+=("$!")
+    SHARD_REPORTS+=("${s_report}")
+    SHARD_INDICES+=("${i}")
+  done
+
+  if [[ "${#SHARD_PIDS[@]}" -eq 0 ]]; then
+    echo "No pending apps to run across shards."
+    exit 0
+  fi
+
+  SHARD_FAIL=0
+  for ((k=0; k<${#SHARD_PIDS[@]}; k++)); do
+    pid="${SHARD_PIDS[$k]}"
+    idx="${SHARD_INDICES[$k]}"
+    if wait "${pid}"; then
+      echo "Shard ${idx} finished OK."
+    else
+      rc=$?
+      echo "Shard ${idx} finished with rc=${rc} (see build/catalog-render-shard-${idx}.log)."
+      SHARD_FAIL=1
+    fi
+  done
+
+  SERIALS_JOINED="$(IFS=','; echo "${SHARD_SERIALS[*]}")"
+  MERGE_RC=0
+  python3 - <<'PY' "${CATALOG_FILE}" "${SHARD_CAT_ARCH}" "${APP_PKG}" "${SERIALS_JOINED}" "${SHARD_COUNT}" "${REPORT_JSON}" "${RESUME}" "${SHARD_REPORTS[@]}" || MERGE_RC=$?
+import json, os, sys
+from datetime import datetime, timezone
+
+catalog_file, cat_arch, app_pkg, serials_joined, shard_count_raw, report_json, resume_raw = sys.argv[1:8]
+shard_reports = sys.argv[8:]
+shard_count = int(shard_count_raw)
+resume = resume_raw == "1"
+
+with open(catalog_file, "r", encoding="utf-8") as f:
+    cat_order = {a["id"]: idx for idx, a in enumerate(json.load(f)["apps"])}
+
+merged = {}
+if resume and os.path.exists(report_json):
+    try:
+        with open(report_json, "r", encoding="utf-8") as f:
+            for item in json.load(f).get("results", []):
+                if item.get("status") == "PASS":
+                    merged[item["id"]] = item
+    except (OSError, json.JSONDecodeError):
+        pass
+
+for sp in shard_reports:
+    if not os.path.exists(sp):
+        continue
+    with open(sp, "r", encoding="utf-8") as f:
+        for item in json.load(f).get("results", []):
+            merged[item["id"]] = item
+
+items = sorted(merged.values(), key=lambda r: cat_order.get(r["id"], 999999))
+passed = sum(1 for r in items if r["status"] == "PASS")
+failed = sum(1 for r in items if r["status"] == "FAIL")
+skipped = sum(1 for r in items if r["status"] == "SKIP")
+report_md = report_json[:-5] + ".md" if report_json.endswith(".json") else report_json + ".md"
+payload = {
+    "updatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "serial": serials_joined,
+    "shards": shard_count,
+    "arch": cat_arch,
+    "package": app_pkg,
+    "totalTracked": len(items),
+    "passed": passed,
+    "failed": failed,
+    "skipped": skipped,
+    "results": items,
+}
+with open(report_json, "w", encoding="utf-8") as f:
+    json.dump(payload, f, indent=2)
+    f.write("\n")
+
+lines = [
+    f"# Catalog Launch & Render Verification Report ({cat_arch})",
+    "",
+    f"- Updated: `{payload['updatedAt']}`",
+    f"- Serial: `{serials_joined}` ({shard_count} shards)",
+    f"- Summary: **{passed} PASS**, **{failed} FAIL**, **{skipped} SKIP** ({len(items)} tracked)",
+    "",
+    "| App ID | Quirk | Status | Install s | Launch s | Window | Content | Surface | Frames | Colors | Spread | Free MB | Note |",
+    "| --- | --- | --- | ---: | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | --- |",
+]
+for r in items:
+    note = r.get("error", "").replace("\n", " ").replace("|", "/")[:120]
+    lines.append(
+        f"| `{r['id']}` | `{r.get('quirk', '')}` | **{r['status']}** | "
+        f"{r.get('installSec', 0):.1f} | {r.get('launchSec', 0):.1f} | "
+        f"{r.get('window', '-')} | {r.get('content', '-')} | {r.get('surface', '-')} | "
+        f"{r.get('frames', 0)} | {r.get('colors', 0)} | {r.get('spread', 0)} | "
+        f"{r.get('freeMb', -1)} | {note} |"
+    )
+with open(report_md, "w", encoding="utf-8") as f:
+    f.write("\n".join(lines) + "\n")
+
+for sp in shard_reports:
+    for p in (sp, sp[:-5] + ".md" if sp.endswith(".json") else ""):
+        if p and os.path.exists(p):
+            os.remove(p)
+
+print(f"\nMerged sharded report ({shard_count} shards): {passed} PASS, {failed} FAIL, {skipped} SKIP ({len(items)} tracked)")
+print(f"Report written to {report_json} and {report_md}")
+sys.exit(1 if failed > 0 else 0)
+PY
+
+  if [[ "${SHARD_FAIL}" -ne 0 || "${MERGE_RC}" -ne 0 ]]; then
+    exit 1
+  fi
+  exit 0
+fi
+
+if [[ "${#SHARD_SERIALS[@]}" -eq 1 && -z "${SERIAL}" ]]; then
+  SERIAL="${SHARD_SERIALS[0]}"
+fi
 
 if [[ -z "${SERIAL}" ]]; then
   ONLINE="$(detect_online_serial)"
@@ -250,7 +582,7 @@ prune_below_mb = int(prune_below_mb_raw)
 timeout_s = int(timeout_s_raw)
 timeout_ms = timeout_s * 1000
 adb_proxy = adb_proxy_raw == "1"
-PROXY_PORT = 18080
+PROXY_PORT = int(os.environ.get("CARACAL_ADB_PROXY_PORT", "18080"))
 QQ_DL_HOST = "qqdl.gtimg.cn"
 QQ_SIGN_ENDPOINT = "https://im.qq.com/http2rpc/gotrpc/noauth/trpc.qqntv2.urlsign.UrlSign/GetSign"
 QQ_OIDB_HEADER = '{"uint32_command":"0x9b8e","uint32_service_type":1}'
@@ -543,7 +875,7 @@ TRANSIENT_MARKERS = (
     "Connection timed out",
     "Software caused connection abort",
     "Could not connect",
-    "Unable to connect to 127.0.0.1:18080",
+    f"Unable to connect to 127.0.0.1:{PROXY_PORT}",
     "adb: device offline",
 )
 
@@ -626,6 +958,7 @@ try:
             "linuxqq": [
                 "libasound2t64", "libgbm1", "libcups2t64", "libxkbcommon0",
                 "libxcomposite1", "libxdamage1", "libxrandr2", "fonts-noto-cjk",
+                "xwayland",
             ],
         }
         optional_pkgs = []
@@ -797,6 +1130,11 @@ try:
                     and 'dev="pipefs"' in line
                     and "tclass=fifo_file" in line
                     and "ioctlcmd=0x54" in line
+                )
+                and not (
+                    "avc:  denied  { ioctl }" in line
+                    and "ioctlcmd=0x8927" in line
+                    and "tclass=udp_socket" in line
                 )
             )
 
