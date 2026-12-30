@@ -1,5 +1,5 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/bin/sh
+set -eu
 
 if [ -f /etc/profile.d/caracal-locale.sh ]; then
     . /etc/profile.d/caracal-locale.sh
@@ -26,14 +26,14 @@ if [ -f /etc/xdg/kdeglobals ] && { [ ! -f "$XDG_CONFIG_HOME/kdeglobals" ] || ! g
 fi
 
 start_activity_manager() {
-    local kam=""
-    for cand in /usr/lib/*/libexec/kactivitymanagerd /usr/libexec/kactivitymanagerd /usr/bin/kactivitymanagerd; do
-        if [ -x "$cand" ]; then
-            kam="$cand"
+    _kam=""
+    for _cand in /usr/lib/*/libexec/kactivitymanagerd /usr/libexec/kactivitymanagerd /usr/bin/kactivitymanagerd; do
+        if [ -x "$_cand" ]; then
+            _kam="$_cand"
             break
         fi
     done
-    if [ -z "$kam" ]; then
+    if [ -z "$_kam" ]; then
         return 0
     fi
     if command -v dbus-send >/dev/null 2>&1; then
@@ -43,17 +43,17 @@ start_activity_manager() {
             return 0
         fi
     fi
-    QT_QPA_PLATFORM=offscreen "$kam" >/dev/null 2>&1 &
+    QT_QPA_PLATFORM=offscreen "$_kam" >/dev/null 2>&1 &
     if command -v dbus-send >/dev/null 2>&1; then
-        local i=0
-        while [ "$i" -lt 20 ]; do
+        _i=0
+        while [ "$_i" -lt 20 ]; do
             if dbus-send --session --dest=org.freedesktop.DBus --type=method_call --print-reply \
                 /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner string:org.kde.ActivityManager \
                 2>/dev/null | grep -q 'boolean true'; then
                 break
             fi
             sleep 0.1
-            i=$((i + 1))
+            _i=$((_i + 1))
         done
     fi
 }
