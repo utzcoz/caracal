@@ -33,8 +33,10 @@ jobs:
         run: ./scripts/build-native.sh --host
       - name: Run protocol fuzz smoke test
         run: ./build/host/caracal-fuzz-proto --seconds 15
-      - name: Run SysV IPC shim test
+      - name: Run SysV IPC host shim test
         run: LD_PRELOAD=./build/host/libcaracal_shim.so ./build/host/test_shim
+      - name: Run SysV IPC and SCM_CREDENTIALS tracebox test (zero LD_PRELOAD)
+        run: ./build/host/libcaracal_tracebox.so -r / -l ./build/host/libcaracal_loader.so --uid 1000 --gid 1000 -- ./build/host/test_shim
       - name: Run pure-Rust compositor and audio forwarder host test
         run: ./build/host/test_compositor_host
       - name: Run GPU host 14-opcode test

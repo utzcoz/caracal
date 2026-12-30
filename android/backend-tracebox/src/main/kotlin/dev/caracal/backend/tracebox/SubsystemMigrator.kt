@@ -94,6 +94,7 @@ object SubsystemMigrator {
         return try {
             request.onStep("Applying Caracal guest runtime overlay...")
             RootfsProvisioner.applyGuestOverlay(request.context, request.rootfsDir)
+            File(request.rootfsDir, "usr/local/lib/libcaracal_shim.so").takeIf { it.isFile }?.delete()
             ensureStandardUserAndMigrateRoot(request.rootfsDir)
             val newSchema = readSchemaVersion(request.rootfsDir)
             val manifestJson =
@@ -444,8 +445,6 @@ internal object RuntimeManifestIo {
             .orEmpty()
             .filter { it.isFile && it.name.startsWith("caracal-") }
             .forEach { paths.add("usr/local/bin/${it.name}") }
-        val shim = "usr/local/lib/libcaracal_shim.so"
-        if (File(rootfsDir, shim).isFile) paths.add(shim)
         val aptConfDir = File(rootfsDir, "etc/apt/apt.conf.d")
         aptConfDir
             .listFiles()

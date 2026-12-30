@@ -280,9 +280,6 @@ BASE="/tmp/caracal-pressure-nlink-$$"
 rm -rf "$BASE"
 mkdir -p "$BASE"
 trap 'rm -rf "$BASE"' EXIT
-if [ -f /usr/local/lib/libcaracal_shim.so ]; then
-  export LD_PRELOAD=/usr/local/lib/libcaracal_shim.so
-fi
 pids=""
 for w in 1 2 3 4; do
   (

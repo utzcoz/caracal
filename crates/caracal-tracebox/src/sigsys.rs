@@ -26,6 +26,17 @@ pub enum Pend {
     BindAlias,
     ChdirInvalidate,
     V4l2Open,
+    ShmatOpenSeccomp,
+    ShmatOpenExit,
+    ShmatMmapEnter,
+    ShmatMmapExit,
+    ShmatCloseEnter,
+    ShmatCloseExit,
+    ShmdtEnter,
+    ShmdtExit,
+    SemWaitEnter,
+    SemWaitExit,
+    RecvmsgCred,
 }
 
 impl Pend {
@@ -38,12 +49,21 @@ impl Pend {
                 | Self::MprotectAnonFinalExit
                 | Self::SigsysEnter
                 | Self::SigsysExit
+                | Self::ShmatOpenSeccomp
+                | Self::ShmatOpenExit
+                | Self::ShmatMmapEnter
+                | Self::ShmatMmapExit
+                | Self::ShmatCloseEnter
+                | Self::ShmatCloseExit
+                | Self::ShmdtEnter
+                | Self::ShmdtExit
         )
     }
 }
 
 pub struct ProcState {
     pub pid: libc::pid_t,
+    pub tgid: libc::pid_t,
     pub guest_exe: Vec<u8>,
     pub pending_guest_exe: Option<Vec<u8>>,
     pub in_exec_redirect: bool,
@@ -99,6 +119,20 @@ pub struct ProcState {
     // Pending virtual /dev/video0 FIFO open awaiting syscall exit.
     pub v4l2_pending_open: Option<crate::v4l2::PendingV4l2Open>,
 
+    // SysV IPC emulation state (`shmat`, `shmdt`, blocking `semop`/`semtimedop`).
+    pub shmat_shmid: i32,
+    pub shmat_size: usize,
+    pub shmat_prot: i32,
+    pub shmat_flags: i32,
+    pub shmat_shmaddr: u64,
+    pub shmat_fd: libc::c_int,
+    pub shmat_mapped_addr: u64,
+    pub shmdt_addr: u64,
+    pub sem_wait: Option<crate::sysv_ipc::SemWaitState>,
+
+    // For virtualizing SCM_CREDENTIALS inside recvmsg().
+    pub recvmsg_hdr_addr: u64,
+
     // Reusable scratch buffers for hot-path syscall path translation.
     pub guest_path_buf: Vec<u8>,
     pub host_path_buf: Vec<u8>,
@@ -122,6 +156,7 @@ impl ProcState {
     fn new_inner(pid: libc::pid_t, guest_exe: Vec<u8>, known_from_fork: bool) -> Self {
         Self {
             pid,
+            tgid: pid,
             guest_exe,
             pending_guest_exe: None,
             in_exec_redirect: false,
@@ -158,6 +193,16 @@ impl ProcState {
             bind_alias_target_guest: Vec::new(),
             bind_alias_sock_host: Vec::new(),
             v4l2_pending_open: None,
+            shmat_shmid: 0,
+            shmat_size: 0,
+            shmat_prot: 0,
+            shmat_flags: 0,
+            shmat_shmaddr: 0,
+            shmat_fd: -1,
+            shmat_mapped_addr: 0,
+            shmdt_addr: 0,
+            sem_wait: None,
+            recvmsg_hdr_addr: 0,
             guest_path_buf: Vec::with_capacity(256),
             host_path_buf: Vec::with_capacity(256),
             resolved_guest_buf: Vec::with_capacity(256),
@@ -200,6 +245,8 @@ impl ProcState {
         self.link_new_host.clear();
         self.link_follow = false;
         self.v4l2_pending_open = None;
+        self.sem_wait = None;
+        self.recvmsg_hdr_addr = 0;
         self.sigsys_restore_regs = None;
     }
 }
@@ -406,6 +453,7 @@ fn read_timeval_pair_to_timespec(
 /// Rewrite legacy syscalls blocked by Android's Zygote SECCOMP_RET_TRAP filter
 /// into modern *at / dup3 / pipe2 / epoll_pwait / ppoll / etc. equivalents.
 /// Returns: `true` to resume with `PTRACE_SYSCALL`, `false` for `PTRACE_CONT`.
+#[allow(clippy::too_many_arguments)]
 pub fn handle_sigsys(
     ps: &mut ProcState,
     cred_enabled: bool,
@@ -413,12 +461,17 @@ pub fn handle_sigsys(
     own_uid: u32,
     own_gid: u32,
     verbose: bool,
+    on_sysv: &mut dyn FnMut(&mut ProcState, &mut CaracalRegs, libc::c_long) -> bool,
 ) -> bool {
     let mut cr = CaracalRegs::default();
     if regs_get(ps.pid, &mut cr).is_err() {
         return false;
     }
     let nr = regs_get_nr(&cr);
+
+    if crate::sysv_ipc::SysvIpcManager::is_sysv_syscall(nr as libc::c_long) {
+        return on_sysv(ps, &mut cr, nr as libc::c_long);
+    }
 
     if cred_enabled {
         if let Some(ret) =

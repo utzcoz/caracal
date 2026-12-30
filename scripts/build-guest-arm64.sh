@@ -197,12 +197,10 @@ for b in "${MUSL_BINS[@]}"; do
   chmod +x "${ROOTFS_DIR}/usr/local/bin/${b}"
 done
 
-# Stage arm64 guest binaries for APK asset bundling (from-zero self-contained install).
+# Stage arm64 guest binaries for APK asset bundling (zero LD_PRELOAD injection).
 STAGE_DIR="${ROOT}/build/guest/arm64"
 rm -rf "${STAGE_DIR}"
-mkdir -p "${STAGE_DIR}/usr/local/lib" "${STAGE_DIR}/usr/local/bin"
-cp "${REL_DIR}/libcaracal_shim.so" "${STAGE_DIR}/usr/local/lib/libcaracal_shim.so"
-chmod 755 "${STAGE_DIR}/usr/local/lib/libcaracal_shim.so"
+mkdir -p "${STAGE_DIR}/usr/local/bin"
 for b in "${GNU_BINS[@]}"; do
   cp "${REL_DIR}/${b}" "${STAGE_DIR}/usr/local/bin/${b}"
   chmod 755 "${STAGE_DIR}/usr/local/bin/${b}"

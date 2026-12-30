@@ -5,6 +5,7 @@ mod mem_io;
 mod path_translate;
 mod seccomp;
 mod sigsys;
+mod sysv_ipc;
 mod v4l2;
 
 use arch::{
@@ -798,6 +799,8 @@ struct RunnerCfg {
     paths: Arc<Mutex<PathCtx>>,
     rootfs_bytes: Vec<u8>,
     v4l2: v4l2::V4l2Manager,
+    sysv_ipc: sysv_ipc::SysvIpcManager,
+    passcred_seen: AtomicBool,
     vlinks: Mutex<VirtualLinks>,
     vlinks_nonempty: AtomicBool,
     exec_mmap_cache: Mutex<ExecMmapCache>,
@@ -2291,6 +2294,210 @@ fn finish_mprotect_anon_copy(ps: &mut ProcState, cr: &mut CaracalRegs) -> bool {
     true
 }
 
+fn handle_sysv_syscall(
+    cfg: &RunnerCfg,
+    ps: &mut ProcState,
+    cr: &mut CaracalRegs,
+    nr: libc::c_long,
+    from_sigsys: bool,
+) -> bool {
+    let finish_imm = |ps: &mut ProcState, cr: &mut CaracalRegs, ret: i64| -> bool {
+        if from_sigsys {
+            regs_set_ret(cr, ret);
+            let _ = regs_set(ps.pid, cr);
+            false
+        } else {
+            handle_emulate_ret(ps, cr, ret);
+            true
+        }
+    };
+
+    match nr {
+        sysv_ipc::SYS_SHMGET => {
+            let key = regs_get_arg(cr, 0) as i32;
+            let size = regs_get_arg(cr, 1) as usize;
+            let shmflg = regs_get_arg(cr, 2) as i32;
+            let ret = {
+                let paths = cfg.lock_paths();
+                cfg.sysv_ipc.shmget(ps.pid, &paths, key, size, shmflg)
+            };
+            finish_imm(ps, cr, ret)
+        }
+        sysv_ipc::SYS_SHMCTL => {
+            let shmid = regs_get_arg(cr, 0) as i32;
+            let cmd = regs_get_arg(cr, 1) as i32;
+            let buf = regs_get_arg(cr, 2);
+            let (uid, gid) = if cfg.cred.enabled {
+                (cfg.cred.uid, cfg.cred.gid)
+            } else {
+                (cfg.host_uid, cfg.host_gid)
+            };
+            let ret = {
+                let paths = cfg.lock_paths();
+                cfg.sysv_ipc
+                    .shmctl(ps.pid, &paths, shmid, cmd, buf, uid, gid)
+            };
+            finish_imm(ps, cr, ret)
+        }
+        sysv_ipc::SYS_SHMAT => {
+            let shmid = regs_get_arg(cr, 0) as i32;
+            let shmaddr = regs_get_arg(cr, 1);
+            let shmflg = regs_get_arg(cr, 2) as i32;
+            let prep = {
+                let paths = cfg.lock_paths();
+                cfg.sysv_ipc.prepare_shmat(ps.pid, &paths, shmid, shmflg)
+            };
+            let (host_path, size, prot) = match prep {
+                Ok(v) => v,
+                Err(e) => return finish_imm(ps, cr, -(e as i64)),
+            };
+            let scratch = regs_get_sp(cr).wrapping_sub(8192) & !15u64;
+            if mem_write_cstr(ps.pid, scratch, &host_path).is_err() {
+                return finish_imm(ps, cr, -(libc::EFAULT as i64));
+            }
+            ps.saved_regs = *cr;
+            ps.shmat_shmid = shmid;
+            ps.shmat_size = size;
+            ps.shmat_prot = prot;
+            ps.shmat_flags = shmflg;
+            ps.shmat_shmaddr = shmaddr;
+            ps.shmat_fd = -1;
+            ps.shmat_mapped_addr = 0;
+            if from_sigsys {
+                ps.pend = Pend::ShmatOpenSeccomp;
+                regs_rewind_syscall(cr);
+            } else {
+                ps.pend = Pend::ShmatOpenExit;
+            }
+            regs_set_nr(cr, libc::SYS_openat as u64);
+            regs_set_arg(cr, 0, libc::AT_FDCWD as i64 as u64);
+            regs_set_arg(cr, 1, scratch);
+            regs_set_arg(cr, 2, (libc::O_RDWR | libc::O_CLOEXEC) as u64);
+            regs_set_arg(cr, 3, 0);
+            let _ = regs_set(ps.pid, cr);
+            !from_sigsys
+        }
+        sysv_ipc::SYS_SHMDT => {
+            let addr = regs_get_arg(cr, 0);
+            let Some((_shmid, size)) = cfg.sysv_ipc.lookup_shmdt(ps.tgid, addr) else {
+                return finish_imm(ps, cr, -(libc::EINVAL as i64));
+            };
+            ps.saved_regs = *cr;
+            ps.shmdt_addr = addr;
+            if from_sigsys {
+                ps.pend = Pend::ShmdtEnter;
+                regs_rewind_syscall(cr);
+            } else {
+                ps.pend = Pend::ShmdtExit;
+            }
+            regs_set_nr(cr, libc::SYS_munmap as u64);
+            regs_set_arg(cr, 0, addr);
+            regs_set_arg(cr, 1, size as u64);
+            let _ = regs_set(ps.pid, cr);
+            true
+        }
+        sysv_ipc::SYS_SEMGET => {
+            let key = regs_get_arg(cr, 0) as i32;
+            let nsems = regs_get_arg(cr, 1) as i32;
+            let semflg = regs_get_arg(cr, 2) as i32;
+            let ret = {
+                let paths = cfg.lock_paths();
+                cfg.sysv_ipc.semget(ps.pid, &paths, key, nsems, semflg)
+            };
+            finish_imm(ps, cr, ret)
+        }
+        sysv_ipc::SYS_SEMCTL => {
+            let semid = regs_get_arg(cr, 0) as i32;
+            let semnum = regs_get_arg(cr, 1) as i32;
+            let cmd = regs_get_arg(cr, 2) as i32;
+            let arg = regs_get_arg(cr, 3) as usize;
+            let (uid, gid) = if cfg.cred.enabled {
+                (cfg.cred.uid, cfg.cred.gid)
+            } else {
+                (cfg.host_uid, cfg.host_gid)
+            };
+            let ret = {
+                let paths = cfg.lock_paths();
+                cfg.sysv_ipc
+                    .semctl(ps.pid, &paths, semid, semnum, cmd, arg, uid, gid)
+            };
+            finish_imm(ps, cr, ret)
+        }
+        sysv_ipc::SYS_SEMOP | sysv_ipc::SYS_SEMTIMEDOP => {
+            let semid = regs_get_arg(cr, 0) as i32;
+            let sops_addr = regs_get_arg(cr, 1);
+            let nsops = regs_get_arg(cr, 2) as usize;
+            let timeout_addr = if nr == sysv_ipc::SYS_SEMTIMEDOP {
+                regs_get_arg(cr, 3)
+            } else {
+                0
+            };
+            let sops = match sysv_ipc::SysvIpcManager::read_semops(ps.pid, sops_addr, nsops) {
+                Ok(v) => v,
+                Err(e) => return finish_imm(ps, cr, -(e as i64)),
+            };
+            if sops.is_empty() {
+                return finish_imm(ps, cr, 0);
+            }
+            let deadline = match sysv_ipc::SysvIpcManager::read_sem_timeout(ps.pid, timeout_addr) {
+                Ok(v) => v,
+                Err(e) => return finish_imm(ps, cr, -(e as i64)),
+            };
+            let try_res = {
+                let paths = cfg.lock_paths();
+                cfg.sysv_ipc.try_apply_semops(ps.pid, &paths, semid, &sops)
+            };
+            match try_res {
+                Ok(true) => return finish_imm(ps, cr, 0),
+                Err(e) => return finish_imm(ps, cr, -(e as i64)),
+                Ok(false) => {}
+            }
+            let nonblock = sops
+                .iter()
+                .any(|op| (i32::from(op.sem_flg) & sysv_ipc::IPC_NOWAIT) != 0);
+            if nonblock {
+                return finish_imm(ps, cr, -(libc::EAGAIN as i64));
+            }
+            let scratch_ts = regs_get_sp(cr).wrapping_sub(4096) & !15u64;
+            let mut ws = sysv_ipc::SemWaitState {
+                semid,
+                sops,
+                deadline,
+                slice_ms: 1,
+                scratch_ts_addr: scratch_ts,
+            };
+            let Some(ts) = ws.next_timespec() else {
+                return finish_imm(ps, cr, -(libc::EAGAIN as i64));
+            };
+            let ts_bytes = unsafe {
+                std::slice::from_raw_parts(
+                    (&ts as *const libc::timespec).cast::<u8>(),
+                    size_of::<libc::timespec>(),
+                )
+            };
+            if mem_write(ps.pid, scratch_ts, ts_bytes).is_err() {
+                return finish_imm(ps, cr, -(libc::EFAULT as i64));
+            }
+            ps.saved_regs = *cr;
+            ps.sem_wait = Some(ws);
+            if from_sigsys {
+                ps.pend = Pend::SemWaitEnter;
+                regs_rewind_syscall(cr);
+            } else {
+                ps.pend = Pend::SemWaitExit;
+            }
+            regs_set_nr(cr, libc::SYS_clock_nanosleep as u64);
+            regs_set_arg(cr, 0, libc::CLOCK_MONOTONIC as u64);
+            regs_set_arg(cr, 1, 0);
+            regs_set_arg(cr, 2, scratch_ts);
+            regs_set_arg(cr, 3, 0);
+            let _ = regs_set(ps.pid, cr);
+            true
+        }
+        _ => false,
+    }
+}
+
 fn handle_seccomp_stop(
     cfg: &RunnerCfg,
     ps: &mut ProcState,
@@ -2301,6 +2508,10 @@ fn handle_seccomp_stop(
         return -1;
     }
     let nr = regs_get_nr(&cr) as libc::c_long;
+    if ps.pend == Pend::ShmatOpenSeccomp {
+        ps.pend = Pend::ShmatOpenExit;
+        return nr;
+    }
     handle_seccomp_stop_inner(cfg, ps, cr, nr, exe_lookup);
     if ps.pend == Pend::None && ps.sigsys_restore_regs.is_some() {
         ps.pend = Pend::SigsysRestore;
@@ -2343,6 +2554,11 @@ fn handle_seccomp_stop_inner(
     }
     if cfg.anon_exec && nr == libc::SYS_mprotect {
         handle_mprotect_anon_exec_enter(ps, &mut cr);
+        return;
+    }
+
+    if sysv_ipc::SysvIpcManager::is_sysv_syscall(nr) {
+        let _ = handle_sysv_syscall(cfg, ps, &mut cr, nr, false);
         return;
     }
 
@@ -2505,6 +2721,92 @@ fn handle_seccomp_stop_inner(
                     ps.peercred_buf_addr = regs_get_arg(&cr, 3);
                     ps.peercred_len_addr = regs_get_arg(&cr, 4);
                     ps.pend = Pend::PeerCred;
+                }
+                return;
+            }
+            libc::SYS_setsockopt => {
+                if regs_get_arg(&cr, 1) == libc::SOL_SOCKET as u64
+                    && regs_get_arg(&cr, 2) == libc::SO_PASSCRED as u64
+                {
+                    cfg.passcred_seen.store(true, Ordering::Release);
+                }
+                return;
+            }
+            libc::SYS_sendmsg => {
+                if cfg.cred.uid != cfg.host_uid || cfg.cred.gid != cfg.host_gid {
+                    let msg_addr = regs_get_arg(&cr, 1);
+                    if msg_addr != 0 {
+                        let mut mh_bytes = [0u8; size_of::<libc::msghdr>()];
+                        if mem_read(ps.pid, msg_addr, &mut mh_bytes).is_ok() {
+                            let mut mh: libc::msghdr = unsafe {
+                                std::ptr::read_unaligned(mh_bytes.as_ptr().cast::<libc::msghdr>())
+                            };
+                            #[allow(clippy::unnecessary_cast)]
+                            let ctrl_len = mh.msg_controllen as usize;
+                            if !mh.msg_control.is_null()
+                                && ctrl_len >= size_of::<libc::cmsghdr>()
+                                && ctrl_len <= sysv_ipc::MAX_CTRL_COPY
+                            {
+                                let mut ctrl = vec![0u8; ctrl_len];
+                                if mem_read(ps.pid, mh.msg_control as usize as u64, &mut ctrl)
+                                    .is_ok()
+                                    && sysv_ipc::has_scm_credentials(&ctrl)
+                                    && sysv_ipc::rewrite_cmsg_ucreds(
+                                        &mut ctrl,
+                                        cfg.cred.uid,
+                                        cfg.host_uid,
+                                        cfg.cred.gid,
+                                        cfg.host_gid,
+                                    )
+                                {
+                                    let hdr_scratch = scratch2;
+                                    let ctrl_scratch =
+                                        (hdr_scratch.wrapping_sub(ctrl_len as u64)) & !15u64;
+                                    mh.msg_control = ctrl_scratch as usize as *mut libc::c_void;
+                                    let new_mh_bytes = unsafe {
+                                        std::slice::from_raw_parts(
+                                            (&mh as *const libc::msghdr).cast::<u8>(),
+                                            size_of::<libc::msghdr>(),
+                                        )
+                                    };
+                                    if mem_write(ps.pid, ctrl_scratch, &ctrl).is_ok()
+                                        && mem_write(ps.pid, hdr_scratch, new_mh_bytes).is_ok()
+                                    {
+                                        regs_set_arg(&mut cr, 1, hdr_scratch);
+                                        let _ = regs_set(ps.pid, &cr);
+                                        ps.restore_arg0_idx = Some(1);
+                                        ps.restore_arg0_val = msg_addr;
+                                        ps.pend = Pend::RestoreOne;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+            libc::SYS_recvmsg => {
+                if cfg.passcred_seen.load(Ordering::Acquire)
+                    && (cfg.cred.uid != cfg.host_uid || cfg.cred.gid != cfg.host_gid)
+                {
+                    let msg_addr = regs_get_arg(&cr, 1);
+                    if msg_addr != 0 {
+                        let mut mh_bytes = [0u8; size_of::<libc::msghdr>()];
+                        if mem_read(ps.pid, msg_addr, &mut mh_bytes).is_ok() {
+                            let mh: libc::msghdr = unsafe {
+                                std::ptr::read_unaligned(mh_bytes.as_ptr().cast::<libc::msghdr>())
+                            };
+                            #[allow(clippy::unnecessary_cast)]
+                            let ctrl_len = mh.msg_controllen as usize;
+                            if !mh.msg_control.is_null()
+                                && ctrl_len >= size_of::<libc::cmsghdr>()
+                                && ctrl_len <= sysv_ipc::MAX_CTRL_COPY
+                            {
+                                ps.recvmsg_hdr_addr = msg_addr;
+                                ps.pend = Pend::RecvmsgCred;
+                            }
+                        }
+                    }
                 }
                 return;
             }
@@ -3558,7 +3860,13 @@ fn is_v4l2_video0_guest_path(
 
 fn can_skip_exit_regs_get(kind: Pend, has_sigsys_restore: bool) -> bool {
     match kind {
-        Pend::MmapMprotectEnter | Pend::MprotectAnonFinalEnter | Pend::SigsysEnter => true,
+        Pend::MmapMprotectEnter
+        | Pend::MprotectAnonFinalEnter
+        | Pend::SigsysEnter
+        | Pend::ShmatMmapEnter
+        | Pend::ShmatCloseEnter
+        | Pend::ShmdtEnter
+        | Pend::SemWaitEnter => true,
         Pend::None | Pend::MmapMprotectExit => !has_sigsys_restore,
         // Pend::SigsysRestore and all other exit states must fall through to restore
         // `sigsys_restore_regs` or read/patch stopped registers.
@@ -3592,6 +3900,22 @@ fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
                 ps.pend = Pend::SigsysExit;
                 true
             }
+            Pend::ShmatMmapEnter => {
+                ps.pend = Pend::ShmatMmapExit;
+                true
+            }
+            Pend::ShmatCloseEnter => {
+                ps.pend = Pend::ShmatCloseExit;
+                true
+            }
+            Pend::ShmdtEnter => {
+                ps.pend = Pend::ShmdtExit;
+                true
+            }
+            Pend::SemWaitEnter => {
+                ps.pend = Pend::SemWaitExit;
+                true
+            }
             _ => unreachable!(),
         };
     }
@@ -3606,7 +3930,12 @@ fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
         | Pend::SigsysRestore
         | Pend::MmapMprotectEnter
         | Pend::MprotectAnonFinalEnter
-        | Pend::SigsysEnter => false,
+        | Pend::SigsysEnter
+        | Pend::ShmatOpenSeccomp
+        | Pend::ShmatMmapEnter
+        | Pend::ShmatCloseEnter
+        | Pend::ShmdtEnter
+        | Pend::SemWaitEnter => false,
         Pend::MmapMprotectExit => {
             let mut restored = ps.saved_regs;
             regs_set_ret(&mut restored, ps.mmap_mapped_addr as i64);
@@ -3932,6 +4261,174 @@ fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
             }
             false
         }
+        Pend::ShmatOpenExit => {
+            let fd = regs_get_ret(&cr);
+            if fd < 0 {
+                let mut restored = ps.saved_regs;
+                regs_set_ret(&mut restored, fd);
+                let _ = regs_set(ps.pid, &restored);
+                return false;
+            }
+            ps.shmat_fd = fd as libc::c_int;
+            let mflags = libc::MAP_SHARED
+                | if ps.shmat_shmaddr != 0 {
+                    libc::MAP_FIXED
+                } else {
+                    0
+                };
+            let align_addr = if (ps.shmat_flags & sysv_ipc::SHM_RND) != 0 && ps.shmat_shmaddr != 0 {
+                ps.shmat_shmaddr & !(host_page_size().saturating_sub(1))
+            } else {
+                ps.shmat_shmaddr
+            };
+            ps.pend = Pend::ShmatMmapEnter;
+            regs_rewind_syscall(&mut cr);
+            regs_set_nr(&mut cr, libc::SYS_mmap as u64);
+            regs_set_arg(&mut cr, 0, align_addr);
+            regs_set_arg(&mut cr, 1, ps.shmat_size as u64);
+            regs_set_arg(&mut cr, 2, ps.shmat_prot as u64);
+            regs_set_arg(&mut cr, 3, mflags as u64);
+            regs_set_arg(&mut cr, 4, fd as u64);
+            regs_set_arg(&mut cr, 5, 0);
+            let _ = regs_set(ps.pid, &cr);
+            true
+        }
+        Pend::ShmatMmapExit => {
+            let mapped = regs_get_ret(&cr);
+            ps.shmat_mapped_addr = mapped as u64;
+            let fd = ps.shmat_fd;
+            ps.shmat_fd = -1;
+            ps.pend = Pend::ShmatCloseEnter;
+            regs_rewind_syscall(&mut cr);
+            regs_set_nr(&mut cr, libc::SYS_close as u64);
+            regs_set_arg(&mut cr, 0, fd as u64);
+            let _ = regs_set(ps.pid, &cr);
+            true
+        }
+        Pend::ShmatCloseExit => {
+            let mapped = ps.shmat_mapped_addr as i64;
+            if !(-4095..0).contains(&mapped) {
+                cfg.sysv_ipc.record_shmat(
+                    ps.tgid,
+                    ps.pid,
+                    ps.shmat_mapped_addr,
+                    ps.shmat_shmid,
+                    ps.shmat_size,
+                );
+            }
+            let mut restored = ps.saved_regs;
+            regs_set_ret(&mut restored, mapped);
+            let _ = regs_set(ps.pid, &restored);
+            false
+        }
+        Pend::ShmdtExit => {
+            let ret = regs_get_ret(&cr);
+            if ret == 0 {
+                cfg.sysv_ipc.finish_shmdt(ps.tgid, ps.pid, ps.shmdt_addr);
+            }
+            let mut restored = ps.saved_regs;
+            regs_set_ret(&mut restored, ret);
+            let _ = regs_set(ps.pid, &restored);
+            false
+        }
+        Pend::SemWaitExit => {
+            let sleep_ret = regs_get_ret(&cr);
+            let Some(mut ws) = ps.sem_wait.take() else {
+                let mut restored = ps.saved_regs;
+                regs_set_ret(&mut restored, -(libc::EINTR as i64));
+                let _ = regs_set(ps.pid, &restored);
+                return false;
+            };
+            if sleep_ret == -(libc::EINTR as i64) {
+                let mut restored = ps.saved_regs;
+                regs_set_ret(&mut restored, -(libc::EINTR as i64));
+                let _ = regs_set(ps.pid, &restored);
+                return false;
+            }
+            let try_res = {
+                let paths = cfg.lock_paths();
+                cfg.sysv_ipc
+                    .try_apply_semops(ps.pid, &paths, ws.semid, &ws.sops)
+            };
+            match try_res {
+                Ok(true) => {
+                    let mut restored = ps.saved_regs;
+                    regs_set_ret(&mut restored, 0);
+                    let _ = regs_set(ps.pid, &restored);
+                    false
+                }
+                Err(e) => {
+                    let mut restored = ps.saved_regs;
+                    regs_set_ret(&mut restored, -(e as i64));
+                    let _ = regs_set(ps.pid, &restored);
+                    false
+                }
+                Ok(false) => {
+                    let Some(ts) = ws.next_timespec() else {
+                        let mut restored = ps.saved_regs;
+                        regs_set_ret(&mut restored, -(libc::EAGAIN as i64));
+                        let _ = regs_set(ps.pid, &restored);
+                        return false;
+                    };
+                    let ts_bytes = unsafe {
+                        std::slice::from_raw_parts(
+                            (&ts as *const libc::timespec).cast::<u8>(),
+                            size_of::<libc::timespec>(),
+                        )
+                    };
+                    if mem_write(ps.pid, ws.scratch_ts_addr, ts_bytes).is_err() {
+                        let mut restored = ps.saved_regs;
+                        regs_set_ret(&mut restored, -(libc::EFAULT as i64));
+                        let _ = regs_set(ps.pid, &restored);
+                        return false;
+                    }
+                    let scratch_ts = ws.scratch_ts_addr;
+                    ps.sem_wait = Some(ws);
+                    ps.pend = Pend::SemWaitEnter;
+                    regs_rewind_syscall(&mut cr);
+                    regs_set_nr(&mut cr, libc::SYS_clock_nanosleep as u64);
+                    regs_set_arg(&mut cr, 0, libc::CLOCK_MONOTONIC as u64);
+                    regs_set_arg(&mut cr, 1, 0);
+                    regs_set_arg(&mut cr, 2, scratch_ts);
+                    regs_set_arg(&mut cr, 3, 0);
+                    let _ = regs_set(ps.pid, &cr);
+                    true
+                }
+            }
+        }
+        Pend::RecvmsgCred => {
+            let hdr_addr = ps.recvmsg_hdr_addr;
+            ps.recvmsg_hdr_addr = 0;
+            if regs_get_ret(&cr) >= 0 && hdr_addr != 0 {
+                let mut mh_bytes = [0u8; size_of::<libc::msghdr>()];
+                if mem_read(ps.pid, hdr_addr, &mut mh_bytes).is_ok() {
+                    let mh: libc::msghdr = unsafe {
+                        std::ptr::read_unaligned(mh_bytes.as_ptr().cast::<libc::msghdr>())
+                    };
+                    #[allow(clippy::unnecessary_cast)]
+                    let ctrl_len = mh.msg_controllen as usize;
+                    if !mh.msg_control.is_null()
+                        && ctrl_len >= size_of::<libc::cmsghdr>()
+                        && ctrl_len <= sysv_ipc::MAX_CTRL_COPY
+                    {
+                        let mut ctrl = vec![0u8; ctrl_len];
+                        if mem_read(ps.pid, mh.msg_control as usize as u64, &mut ctrl).is_ok()
+                            && sysv_ipc::has_scm_credentials(&ctrl)
+                            && sysv_ipc::rewrite_cmsg_ucreds(
+                                &mut ctrl,
+                                cfg.host_uid,
+                                cfg.cred.uid,
+                                cfg.host_gid,
+                                cfg.cred.gid,
+                            )
+                        {
+                            let _ = mem_write(ps.pid, mh.msg_control as usize as u64, &ctrl);
+                        }
+                    }
+                }
+            }
+            false
+        }
     };
     if !need_more {
         if let Some(mut saved) = ps.sigsys_restore_regs.take() {
@@ -4150,6 +4647,8 @@ fn main() -> ExitCode {
         paths,
         rootfs_bytes,
         v4l2: v4l2::V4l2Manager::new(),
+        sysv_ipc: sysv_ipc::SysvIpcManager::new(),
+        passcred_seen: AtomicBool::new(false),
         vlinks: Mutex::new(VirtualLinks::default()),
         vlinks_nonempty: AtomicBool::new(false),
         exec_mmap_cache: Mutex::new(ExecMmapCache::new()),
@@ -4424,7 +4923,11 @@ fn main() -> ExitCode {
                     128 + libc::WTERMSIG(status)
                 };
             }
+            let exiting_tgid = procs.get(&pid).map_or(pid, |p| p.tgid);
             reconcile_exit_event(&mut procs, &mut early_exited, &mut alive, child, pid);
+            if !procs.values().any(|p| p.tgid == exiting_tgid) {
+                cfg.sysv_ipc.on_process_exit(exiting_tgid);
+            }
             cfg.lock_paths().remove_pid_cwd(pid);
             if let Some(prof) = profiler.as_mut() {
                 prof.last_nr.remove(&pid);
@@ -4451,7 +4954,11 @@ fn main() -> ExitCode {
                         .filter(|e| !e.is_empty())
                 })
                 .unwrap_or_default();
-            procs.insert(pid, ProcState::new_early_with_exe(pid, inherited_exe));
+            let mut ps = ProcState::new_early_with_exe(pid, inherited_exe);
+            if let Some(t) = tgid {
+                ps.tgid = t;
+            }
+            procs.insert(pid, ps);
         }
 
         if event == libc::PTRACE_EVENT_FORK
@@ -4468,9 +4975,9 @@ fn main() -> ExitCode {
                 )
             };
             if rc == 0 {
-                let parent_exe = procs
+                let (parent_exe, parent_tgid) = procs
                     .get(&pid)
-                    .map(|p| p.guest_exe.clone())
+                    .map(|p| (p.guest_exe.clone(), p.tgid))
                     .unwrap_or_default();
                 let new_pid = new_pid_val as libc::pid_t;
                 reconcile_fork_event(
@@ -4480,6 +4987,11 @@ fn main() -> ExitCode {
                     new_pid,
                     parent_exe,
                 );
+                if event == libc::PTRACE_EVENT_FORK || event == libc::PTRACE_EVENT_VFORK {
+                    cfg.sysv_ipc.on_fork(parent_tgid, new_pid);
+                } else if let Some(child_ps) = procs.get_mut(&new_pid) {
+                    child_ps.tgid = parent_tgid;
+                }
             }
             let req = resume_req_for(procs.get(&pid));
             unsafe {
@@ -4611,6 +5123,9 @@ fn main() -> ExitCode {
                     cfg.cred.uid,
                     cfg.cred.gid,
                     cfg.verbose,
+                    &mut |ps_inner, cr_inner, sysv_nr| {
+                        handle_sysv_syscall(&cfg, ps_inner, cr_inner, sysv_nr, true)
+                    },
                 )
             };
             let req = if need_more {
@@ -5677,6 +6192,8 @@ mod tests {
             paths: Arc::new(Mutex::new(paths)),
             rootfs_bytes,
             v4l2: v4l2::V4l2Manager::new(),
+            sysv_ipc: sysv_ipc::SysvIpcManager::new(),
+            passcred_seen: AtomicBool::new(false),
             vlinks: Mutex::new(VirtualLinks::default()),
             vlinks_nonempty: AtomicBool::new(false),
             exec_mmap_cache: Mutex::new(ExecMmapCache::new()),
@@ -5911,6 +6428,8 @@ mod tests {
             paths: Arc::new(Mutex::new(paths)),
             rootfs_bytes,
             v4l2: v4l2::V4l2Manager::new(),
+            sysv_ipc: sysv_ipc::SysvIpcManager::new(),
+            passcred_seen: AtomicBool::new(false),
             vlinks: Mutex::new(VirtualLinks::default()),
             vlinks_nonempty: AtomicBool::new(false),
             exec_mmap_cache: Mutex::new(ExecMmapCache::new()),

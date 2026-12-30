@@ -98,7 +98,6 @@ class CaracalGuestE2eInstrumentationTest {
             runGuest(
                 listOf(
                     "/usr/bin/env",
-                    "LD_PRELOAD=/usr/local/lib/libcaracal_shim.so",
                     "CARACAL_IPC_DIR=/tmp",
                     "/usr/local/bin/test_shim",
                 ),
@@ -110,7 +109,6 @@ class CaracalGuestE2eInstrumentationTest {
             runGuest(
                 listOf(
                     "/usr/bin/env",
-                    "LD_PRELOAD=/usr/local/lib/libcaracal_shim.so",
                     "CARACAL_IPC_DIR=/tmp",
                     "/usr/local/bin/test_compat",
                 ),

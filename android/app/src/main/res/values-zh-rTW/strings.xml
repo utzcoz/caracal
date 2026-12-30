@@ -283,7 +283,7 @@
 
     <!-- Open-Source License Component Summaries -->
     <string name="license_desc_caracal">Android 工作區主機、Wayland 合成器、系統呼叫執行環境與 GPU 隔離層。</string>
-    <string name="license_desc_caracal_shim">用於 SysV IPC、SCM_CREDENTIALS 與虛擬 UID/GID 查詢的精簡 no_std LD_PRELOAD 墊片。</string>
+    <string name="license_desc_caracal_shim">可選的主機側 no_std 相容函式庫，用於 SysV IPC 與 SCM_CREDENTIALS（預設不再注入）。</string>
     <string name="license_desc_androidx_jetpack">AndroidX 核心執行環境、生命週期、Activity 與 Compose UI 基礎程式庫。</string>
     <string name="license_desc_material3_compose">Material 3 Expressive 元件、圖示與自適應視窗版面工具。</string>
     <string name="license_desc_google_litert">用於可選神經網路視窗超分的裝置端機器學習執行環境。</string>

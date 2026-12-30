@@ -56,8 +56,8 @@ internal object LicenseRepository {
                 id = "caracal-shim",
                 name = "Caracal Guest IPC Shim",
                 componentSummary =
-                    "Minimal no_std LD_PRELOAD shim for SysV IPC, SCM_CREDENTIALS, " +
-                        "and virtual UID/GID lookup.",
+                    "Optional host-side no_std compatibility library for SysV IPC " +
+                        "and SCM_CREDENTIALS (no longer injected by default).",
                 category = LicenseCategory.CARACAL,
                 spdxId = "MIT OR Apache-2.0",
                 copyright = "Caracal Contributors",

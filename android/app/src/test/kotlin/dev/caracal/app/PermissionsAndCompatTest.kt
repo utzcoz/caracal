@@ -129,7 +129,7 @@ class PermissionsAndCompatTest {
         val compCmd =
             buildCompositorLaunchCommand("/run/session/comp.pid", "/usr/local/bin/comp", false, true)
         assertTrue(compCmd.contains("dbus-daemon --session --address=unix:path=/run/user/1000/bus --nofork"))
-        val guestCmd = buildGuestLaunchCommand("kate", false)
+        val guestCmd = buildGuestLaunchCommand("kate")
         assertTrue(guestCmd.contains("unix:path=/run/user/1000/bus"))
 
         val tmp = Files.createTempDirectory("caracal-caps-").toFile()

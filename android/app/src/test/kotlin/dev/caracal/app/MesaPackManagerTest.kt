@@ -77,7 +77,6 @@ class MesaPackManagerTest {
         val launchCmd =
             buildGuestLaunchCommand(
                 "kwrite",
-                shimPresent = true,
                 mesaLibDir = venusEnv["CARACAL_MESA_LIB_DIR"],
             )
         assertTrue(launchCmd.contains("LD_LIBRARY_PATH=/usr/local/lib/caracal/mesa/lib:/usr/local/lib"))

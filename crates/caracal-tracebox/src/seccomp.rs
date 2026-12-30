@@ -1,3 +1,6 @@
+use crate::sysv_ipc::{
+    SYS_SEMCTL, SYS_SEMGET, SYS_SEMOP, SYS_SEMTIMEDOP, SYS_SHMAT, SYS_SHMCTL, SYS_SHMDT, SYS_SHMGET,
+};
 use crate::v4l2::V4L2_IOCTL_CMDS;
 
 const BPF_LD: u16 = 0x00;
@@ -80,6 +83,7 @@ struct SockFprog {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SpecialRule {
     GetsockoptPeerCred,
+    SetsockoptPassCred,
     MmapAnonExec,
     MprotectAnonExec,
     PrctlDumpable,
@@ -196,7 +200,7 @@ fn emit_bst(
     rules: &[(u32, RuleKind)],
     allow_lbl: usize,
     trace_lbl: usize,
-    special_lbls: &[Option<usize>; 9],
+    special_lbls: &[Option<usize>; 10],
 ) {
     if rules.is_empty() {
         b.ret(SECCOMP_RET_ALLOW);
@@ -291,6 +295,16 @@ fn collect_rules(
     push_trace(libc::SYS_bind as u32);
     push_trace(libc::SYS_connect as u32);
 
+    // Emulate SysV shared memory and semaphores without LD_PRELOAD.
+    push_trace(SYS_SHMGET as u32);
+    push_trace(SYS_SHMAT as u32);
+    push_trace(SYS_SHMCTL as u32);
+    push_trace(SYS_SHMDT as u32);
+    push_trace(SYS_SEMGET as u32);
+    push_trace(SYS_SEMOP as u32);
+    push_trace(SYS_SEMTIMEDOP as u32);
+    push_trace(SYS_SEMCTL as u32);
+
     // Legacy x86_64 non-*at syscalls.
     #[cfg(target_arch = "x86_64")]
     {
@@ -333,9 +347,15 @@ fn collect_rules(
         push_trace(libc::SYS_fstat as u32);
         push_trace(libc::SYS_capget as u32);
         push_trace(libc::SYS_capset as u32);
+        push_trace(libc::SYS_sendmsg as u32);
+        push_trace(libc::SYS_recvmsg as u32);
         rules.push((
             libc::SYS_getsockopt as u32,
             RuleKind::Special(SpecialRule::GetsockoptPeerCred),
+        ));
+        rules.push((
+            libc::SYS_setsockopt as u32,
+            RuleKind::Special(SpecialRule::SetsockoptPassCred),
         ));
     }
 
@@ -424,7 +444,7 @@ fn build_seccomp_filter_inner(
     let mut b = BpfBuilder::new();
     let trace_lbl = b.new_label();
     let allow_lbl = b.new_label();
-    let mut special_lbls = [None; 9];
+    let mut special_lbls = [None; 10];
     for &(_, kind) in &rules {
         if let RuleKind::Special(sp) = kind {
             special_lbls[sp as usize] = Some(b.new_label());
@@ -449,6 +469,25 @@ fn build_seccomp_filter_inner(
         b.jmp(
             BPF_JEQ,
             libc::SO_PEERCRED as u32,
+            Target::Label(trace_lbl),
+            Target::Label(allow_lbl),
+        );
+    }
+
+    // Trap setsockopt(fd, SOL_SOCKET, SO_PASSCRED, ...) only.
+    if let Some(lbl) = special_lbls[SpecialRule::SetsockoptPassCred as usize] {
+        b.bind(lbl);
+        b.ld_abs(OFF_ARGS_1);
+        b.jmp(
+            BPF_JEQ,
+            libc::SOL_SOCKET as u32,
+            Target::Next,
+            Target::Label(allow_lbl),
+        );
+        b.ld_abs(OFF_ARGS_2);
+        b.jmp(
+            BPF_JEQ,
+            libc::SO_PASSCRED as u32,
             Target::Label(trace_lbl),
             Target::Label(allow_lbl),
         );
@@ -694,6 +733,15 @@ mod tests {
                     SECCOMP_RET_ALLOW
                 }
             }
+            RuleKind::Special(SpecialRule::SetsockoptPassCred) => {
+                if args[1] as u32 == libc::SOL_SOCKET as u32
+                    && args[2] as u32 == libc::SO_PASSCRED as u32
+                {
+                    SECCOMP_RET_TRACE
+                } else {
+                    SECCOMP_RET_ALLOW
+                }
+            }
             RuleKind::Special(SpecialRule::MmapAnonExec) => {
                 if (args[2] as u32 & libc::PROT_EXEC as u32) != 0
                     && (args[3] as u32 & libc::MAP_ANONYMOUS as u32) == 0
@@ -767,6 +815,14 @@ mod tests {
                 0,
                 libc::SOL_SOCKET as u64,
                 libc::SO_PEERCRED as u64,
+                0,
+                0,
+                0,
+            ],
+            [
+                0,
+                libc::SOL_SOCKET as u64,
+                libc::SO_PASSCRED as u64,
                 0,
                 0,
                 0,
@@ -923,6 +979,50 @@ mod tests {
                     0,
                     libc::IPPROTO_TCP as u64,
                     libc::SO_PEERCRED as u64,
+                    0,
+                    0,
+                    0
+                ],
+            ),
+            SECCOMP_RET_ALLOW
+        );
+        for nr in [
+            SYS_SHMGET,
+            SYS_SHMAT,
+            SYS_SHMCTL,
+            SYS_SHMDT,
+            SYS_SEMGET,
+            SYS_SEMOP,
+            SYS_SEMTIMEDOP,
+            SYS_SEMCTL,
+            libc::SYS_sendmsg,
+            libc::SYS_recvmsg,
+        ] {
+            assert_eq!(eval_bpf(&cred, nr as u32, [0; 6]), SECCOMP_RET_TRACE);
+        }
+        assert_eq!(
+            eval_bpf(
+                &cred,
+                libc::SYS_setsockopt as u32,
+                [
+                    0,
+                    libc::SOL_SOCKET as u64,
+                    libc::SO_PASSCRED as u64,
+                    0,
+                    0,
+                    0
+                ],
+            ),
+            SECCOMP_RET_TRACE
+        );
+        assert_eq!(
+            eval_bpf(
+                &cred,
+                libc::SYS_setsockopt as u32,
+                [
+                    0,
+                    libc::SOL_SOCKET as u64,
+                    libc::SO_REUSEADDR as u64,
                     0,
                     0,
                     0

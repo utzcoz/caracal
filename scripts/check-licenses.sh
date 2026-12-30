@@ -89,21 +89,11 @@ check_guest_dir() {
     fi
   done
   local shim="${dir}/usr/local/lib/libcaracal_shim.so"
-  if [[ ! -f "${shim}" ]]; then
-    echo "error: missing ${shim}" >&2
+  if [[ -e "${shim}" ]]; then
+    echo "error: ${shim} should not be staged inside guest/${arch} (SysV IPC now runs in tracebox)!" >&2
     exit 1
   fi
-  if "${reader}" -d "${shim}" | grep -q 'libgcc_s\.so'; then
-    echo "error: ${shim} unexpectedly links libgcc_s!" >&2
-    exit 1
-  fi
-  local shim_bytes
-  shim_bytes="$(wc -c < "${shim}" | tr -d ' ')"
-  if [[ "${shim_bytes}" -ge 131072 ]]; then
-    echo "error: ${shim} is ${shim_bytes} bytes (expected < 131072)!" >&2
-    exit 1
-  fi
-  echo "  -> OK guest/${arch} (zero DT_NEEDED on static musl helpers; libcaracal_shim.so=${shim_bytes}B, zero libgcc_s)"
+  echo "  -> OK guest/${arch} (zero DT_NEEDED on static musl helpers; no libcaracal_shim.so staged)"
 }
 
 if [[ "${CHECK_RUST}" -eq 1 ]]; then

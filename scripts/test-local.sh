@@ -155,17 +155,22 @@ out_pipe="$("${TRACEBOX[@]}" -- /bin/sh -c '/bin/echo caracal | /usr/bin/tr a A'
 echo "  -> ${out_pipe}"
 [[ "${out_pipe}" == "cArAcAl" ]]
 
-echo "=== 11. Debian 13: LD_PRELOAD libcaracal_shim.so SysV IPC ==="
+echo "=== 11. Debian 13: tracebox SysV IPC (zero LD_PRELOAD) ==="
 out_ipc="$("${TRACEBOX[@]}" -- /usr/bin/env \
-  LD_PRELOAD=/usr/local/lib/libcaracal_shim.so \
   CARACAL_IPC_DIR=/tmp \
   /usr/local/bin/test_shim)"
 echo "  -> ${out_ipc}"
 [[ "${out_ipc}" == "shim SysV IPC test PASS" ]]
 
-echo "=== 12. Debian 13: pthread + dlopen + SysV shm compat ==="
+echo "=== 11b. Debian 13: tracebox SCM_CREDENTIALS + SysV IPC (uid=1000, zero LD_PRELOAD) ==="
+out_ipc_user="$("${OUT}/libcaracal_tracebox.so" -r "${ROOTFS}" -l "${OUT}/libcaracal_loader.so" --uid 1000 --gid 1000 --anon-exec -- /usr/bin/env \
+  CARACAL_IPC_DIR=/tmp \
+  /usr/local/bin/test_shim)"
+echo "  -> ${out_ipc_user}"
+[[ "${out_ipc_user}" == "shim SysV IPC test PASS" ]]
+
+echo "=== 12. Debian 13: pthread + dlopen + SysV shm compat (zero LD_PRELOAD) ==="
 out_compat="$("${TRACEBOX[@]}" -- /usr/bin/env \
-  LD_PRELOAD=/usr/local/lib/libcaracal_shim.so \
   CARACAL_IPC_DIR=/tmp \
   /usr/local/bin/test_compat)"
 echo "  -> ${out_compat}"

@@ -834,6 +834,7 @@ impl V4l2Manager {
             }
             return;
         }
+        #[allow(clippy::unnecessary_cast)]
         let key = (st.st_dev as u64, st.st_ino as u64);
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         sessions.retain(|_, s| {
@@ -868,6 +869,7 @@ impl V4l2Manager {
         if unsafe { libc::stat(cpath.as_ptr(), &mut st) } != 0 {
             return None;
         }
+        #[allow(clippy::unnecessary_cast)]
         let key = (st.st_dev as u64, st.st_ino as u64);
         let session = {
             let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());

@@ -164,21 +164,13 @@ class CaracalLogicTest {
 
     @Test
     fun buildGuestLaunchCommandExportsGuestLinkerVarsInsideShell() {
-        val withShim = buildGuestLaunchCommand("libreoffice", shimPresent = true)
-        assertTrue(withShim.contains("cd '/home/caracal' 2>/dev/null || cd /; export PWD=$(pwd)"))
-        assertTrue(withShim.contains("LD_LIBRARY_PATH=/usr/local/lib"))
-        assertTrue(withShim.contains("LD_PRELOAD=/usr/local/lib/libcaracal_shim.so"))
-        assertTrue(withShim.contains(". /etc/profile.d/caracal-locale.sh"))
-        assertTrue(withShim.contains("exec dbus-run-session -- /bin/sh -c 'libreoffice'"))
-        assertTrue(withShim.endsWith("; libreoffice"))
-
-        val withoutShim = buildGuestLaunchCommand("libreoffice", shimPresent = false)
-        assertTrue(withoutShim.contains("cd '/home/caracal' 2>/dev/null || cd /; export PWD=$(pwd)"))
-        assertTrue(withoutShim.contains("LD_LIBRARY_PATH=/usr/local/lib"))
-        assertFalse(withoutShim.contains("LD_PRELOAD"))
-        assertTrue(withoutShim.contains(". /etc/profile.d/caracal-locale.sh"))
-        assertTrue(withoutShim.contains("exec dbus-run-session -- /bin/sh -c 'libreoffice'"))
-        assertTrue(withoutShim.endsWith("; libreoffice"))
+        val cmd = buildGuestLaunchCommand("libreoffice")
+        assertTrue(cmd.contains("cd '/home/caracal' 2>/dev/null || cd /; export PWD=$(pwd)"))
+        assertTrue(cmd.contains("LD_LIBRARY_PATH=/usr/local/lib"))
+        assertFalse(cmd.contains("LD_PRELOAD"))
+        assertTrue(cmd.contains(". /etc/profile.d/caracal-locale.sh"))
+        assertTrue(cmd.contains("exec dbus-run-session -- /bin/sh -c 'libreoffice'"))
+        assertTrue(cmd.endsWith("; libreoffice"))
     }
 
     @Test

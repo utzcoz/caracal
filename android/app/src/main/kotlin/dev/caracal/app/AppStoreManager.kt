@@ -396,7 +396,6 @@ private object StoreRuntime {
     private const val XWAYLAND_TIMEOUT_MS = 2_500L
     private const val POLL_MS = 50L
     private const val GUEST_PULSE_SERVER = "unix:/run/user/1000/pulse/native"
-    private const val GUEST_SHIM_SO = "/usr/local/lib/libcaracal_shim.so"
 
     fun notReadyResult(env: StoreEnvironment): StoreOpResult =
         StoreOpResult(
@@ -541,7 +540,6 @@ private object StoreRuntime {
                 extraArgs,
                 hasXwayland = xwaylandPresent,
             )
-        val shimPresent = File(env.rootfsDir, GUEST_SHIM_SO.removePrefix("/")).isFile
         val capBinds =
             resolveCapabilityBinds(
                 capsDir = capsDir,
@@ -554,7 +552,6 @@ private object StoreRuntime {
                 command =
                     buildGuestLaunchCommand(
                         exec = effectiveExec,
-                        shimPresent = shimPresent,
                         mesaLibDir = mesaEnv["CARACAL_MESA_LIB_DIR"],
                     ),
                 binds = listOf(xdgDir.absolutePath to AppStoreManager.GUEST_XDG_DIR) + capBinds + folderBinds,
@@ -667,19 +664,13 @@ private object StoreRuntime {
 
 internal fun buildGuestLaunchCommand(
     exec: String,
-    shimPresent: Boolean,
     workDir: String = SubsystemMigrator.DEFAULT_HOME,
     mesaLibDir: String? = null,
 ): String {
     val qDir = AppStoreManager.shellQuote(workDir)
     val qExec = AppStoreManager.shellQuote(exec)
     val libPath = if (mesaLibDir.isNullOrBlank()) "/usr/local/lib" else "$mesaLibDir:/usr/local/lib"
-    val ldVars =
-        if (shimPresent) {
-            "LD_LIBRARY_PATH=$libPath LD_PRELOAD=/usr/local/lib/libcaracal_shim.so"
-        } else {
-            "LD_LIBRARY_PATH=$libPath"
-        }
+    val ldVars = "LD_LIBRARY_PATH=$libPath"
     return "cd $qDir 2>/dev/null || cd /; export PWD=\$(pwd) $ldVars; " +
         "[ -f /etc/profile.d/caracal-locale.sh ] && . /etc/profile.d/caracal-locale.sh; " +
         "if [ -z \"\${DBUS_SESSION_BUS_ADDRESS:-}\" ] && [ -S /run/user/1000/bus ]; then " +
@@ -923,8 +914,6 @@ private object StoreProcessBuilder {
                     "USER" to SubsystemMigrator.DEFAULT_USER,
                     "LOGNAME" to SubsystemMigrator.DEFAULT_USER,
                     "HOME" to SubsystemMigrator.DEFAULT_HOME,
-                    "CARACAL_VIRT_UID" to "1000",
-                    "CARACAL_VIRT_GID" to "1000",
                     "TMPDIR" to "/tmp",
                     "TEMP" to "/tmp",
                     "TMP" to "/tmp",

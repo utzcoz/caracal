@@ -97,14 +97,12 @@ internal class SelfTestRunner(
                 "shim_ipc" to
                     listOf(
                         "/usr/bin/env",
-                        "LD_PRELOAD=/usr/local/lib/libcaracal_shim.so",
                         "CARACAL_IPC_DIR=/tmp",
                         "/usr/local/bin/test_shim",
                     ),
                 "compat" to
                     listOf(
                         "/usr/bin/env",
-                        "LD_PRELOAD=/usr/local/lib/libcaracal_shim.so",
                         "CARACAL_IPC_DIR=/tmp",
                         "/usr/local/bin/test_compat",
                     ),

@@ -251,12 +251,10 @@ build_host() {
     check_no_dt_needed "${out}/${b}"
   done
 
-  # Stage amd64 guest binaries for APK asset bundling (from-zero self-contained install).
+  # Stage amd64 guest binaries for APK asset bundling (zero LD_PRELOAD injection).
   local stage="${ROOT}/build/guest/amd64"
   rm -rf "${stage}"
-  mkdir -p "${stage}/usr/local/lib" "${stage}/usr/local/bin"
-  cp "${out}/libcaracal_shim.so" "${stage}/usr/local/lib/libcaracal_shim.so"
-  chmod 755 "${stage}/usr/local/lib/libcaracal_shim.so"
+  mkdir -p "${stage}/usr/local/bin"
   for b in test_shim test_compat test_v4l2_bridge caracal-compositor caracal-audio-fwd caracal-xdg-portal test_wl_client caracal-gpu-probe caracal-avf-agent; do
     cp "${out}/${b}" "${stage}/usr/local/bin/${b}"
     chmod 755 "${stage}/usr/local/bin/${b}"
@@ -304,9 +302,9 @@ build_android() {
 build_guest_arm64() {
   local triple="aarch64-unknown-linux-gnu"
   local musl_triple="aarch64-unknown-linux-musl"
-  if ! command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
-    echo "error: aarch64-linux-gnu-gcc not found (install gcc-aarch64-linux-gnu libc6-dev-arm64-cross)" >&2
-    exit 1
+  local have_gnu_cross=0
+  if command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
+    have_gnu_cross=1
   fi
 
   local out="${ROOT}/target/${triple}/release"
@@ -325,14 +323,13 @@ build_guest_arm64() {
     test_v4l2_bridge
   )
 
-  echo "[guest:arm64] cross-compiling caracal-shim (gnu) and standalone guest helpers (static musl)..."
+  echo "[guest:arm64] cross-compiling standalone guest helpers (static musl)..."
   (
     cd "${ROOT}"
-    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
-      cargo build --release --target "${triple}" -p caracal-shim --bin test_shim --bin test_compat
-    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
-      RUSTFLAGS="-C link-arg=-Wl,--as-needed" \
-      cargo build --release --target "${triple}" -p caracal-shim --lib
+    if [[ "${have_gnu_cross}" -eq 1 ]]; then
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+        cargo build --release --target "${triple}" -p caracal-shim --bin test_shim --bin test_compat
+    fi
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
       RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
       cargo build --release --target "${musl_triple}" \
@@ -354,24 +351,23 @@ build_guest_arm64() {
   for b in "${musl_bins[@]}"; do
     check_no_dt_needed "${musl_out}/${b}"
   done
-  check_no_libgcc "${out}/libcaracal_shim.so"
 
   local stage="${ROOT}/build/guest/arm64"
   rm -rf "${stage}"
-  mkdir -p "${stage}/usr/local/lib" "${stage}/usr/local/bin"
-  cp "${out}/libcaracal_shim.so" "${stage}/usr/local/lib/libcaracal_shim.so"
-  chmod 755 "${stage}/usr/local/lib/libcaracal_shim.so"
-  for b in "${gnu_bins[@]}"; do
-    cp "${out}/${b}" "${stage}/usr/local/bin/${b}"
-    chmod 755 "${stage}/usr/local/bin/${b}"
-  done
+  mkdir -p "${stage}/usr/local/bin"
+  if [[ "${have_gnu_cross}" -eq 1 ]]; then
+    for b in "${gnu_bins[@]}"; do
+      cp "${out}/${b}" "${stage}/usr/local/bin/${b}"
+      chmod 755 "${stage}/usr/local/bin/${b}"
+    done
+  fi
   for b in "${musl_bins[@]}"; do
     cp "${musl_out}/${b}" "${stage}/usr/local/bin/${b}"
     chmod 755 "${stage}/usr/local/bin/${b}"
   done
 
   echo "[guest:arm64] OK -> ${stage}"
-  ls -lh "${stage}/usr/local/lib/libcaracal_shim.so" "${stage}/usr/local/bin/"
+  ls -lh "${stage}/usr/local/bin/"
 }
 
 case "${MODE}" in
