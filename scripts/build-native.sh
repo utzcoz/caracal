@@ -136,8 +136,25 @@ build_host_via_docker() {
     bash -lc '
       set -euo pipefail
       cargo build --release --workspace --exclude caracal-host --exclude caracal-shim
-      cargo build --release -p caracal-shim --bins
+      cargo build --release -p caracal-shim --bin test_shim --bin test_compat
       RUSTFLAGS="-C link-arg=-Wl,--as-needed" cargo build --release -p caracal-shim --lib
+      rustup target add x86_64-unknown-linux-musl
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+        RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
+        cargo build --release --target x86_64-unknown-linux-musl \
+          -p caracal-compositor --bin caracal-compositor --bin caracal-audio-fwd --bin caracal-xdg-portal --bin test_wl_client
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+        RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
+        cargo build --release --target x86_64-unknown-linux-musl \
+          -p caracal-gpu --bin caracal-gpu-probe
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+        RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
+        cargo build --release --target x86_64-unknown-linux-musl \
+          -p caracal-avf-agent --bin caracal-avf-agent
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+        RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
+        cargo build --release --target x86_64-unknown-linux-musl \
+          -p caracal-shim --bin test_v4l2_bridge
       out=/src/build/host
       mkdir -p "${out}"
       for pair in \
@@ -145,23 +162,30 @@ build_host_via_docker() {
         "libcaracal_shim.so:libcaracal_shim.so" \
         "test_shim:test_shim" \
         "test_compat:test_compat" \
-        "test_v4l2_bridge:test_v4l2_bridge" \
         "caracal-loader:libcaracal_loader.so" \
         "caracal-tracebox:libcaracal_tracebox.so" \
-        "caracal-compositor:caracal-compositor" \
-        "caracal-audio-fwd:caracal-audio-fwd" \
-        "caracal-xdg-portal:caracal-xdg-portal" \
-        "test_wl_client:test_wl_client" \
         "test_compositor_host:test_compositor_host" \
-        "test_gpu_host:test_gpu_host" \
-        "caracal-gpu-probe:caracal-gpu-probe" \
-        "caracal-avf-agent:caracal-avf-agent"; do
+        "test_gpu_host:test_gpu_host"; do
         src="${pair%%:*}"
         dst="${pair##*:}"
         cp "/tmp/caracal-host-target/release/${src}" "${out}/${dst}"
       done
+      for b in \
+        caracal-compositor \
+        caracal-audio-fwd \
+        caracal-xdg-portal \
+        test_wl_client \
+        caracal-gpu-probe \
+        caracal-avf-agent \
+        test_v4l2_bridge; do
+        cp "/tmp/caracal-host-target/x86_64-unknown-linux-musl/release/${b}" "${out}/${b}"
+      done
     '
   check_no_dt_needed "${ROOT}/build/host/libcaracal_loader.so" "${NDK}/toolchains/llvm/prebuilt/${NDK_HOST_TAG}/bin"
+  check_no_libgcc "${ROOT}/build/host/libcaracal_shim.so" "${NDK}/toolchains/llvm/prebuilt/${NDK_HOST_TAG}/bin"
+  for b in caracal-compositor caracal-audio-fwd caracal-xdg-portal test_wl_client caracal-gpu-probe caracal-avf-agent test_v4l2_bridge; do
+    check_no_dt_needed "${ROOT}/build/host/${b}" "${NDK}/toolchains/llvm/prebuilt/${NDK_HOST_TAG}/bin"
+  done
   echo "[host] OK -> ${ROOT}/build/host"
 }
 
@@ -174,32 +198,58 @@ build_host() {
   local out="${ROOT}/build/host"
   mkdir -p "${out}"
 
-  echo "[host] building pure-Rust workspace (release)..."
+  local musl_triple="x86_64-unknown-linux-musl"
+  local musl_bins=(
+    caracal-compositor
+    caracal-audio-fwd
+    caracal-xdg-portal
+    test_wl_client
+    caracal-gpu-probe
+    caracal-avf-agent
+    test_v4l2_bridge
+  )
+
+  echo "[host] building pure-Rust workspace (release gnu + static musl guest helpers)..."
   (
     cd "${ROOT}"
     cargo build --release --workspace --exclude caracal-host --exclude caracal-shim
-    cargo build --release -p caracal-shim --bins
+    cargo build --release -p caracal-shim --bin test_shim --bin test_compat
     RUSTFLAGS="-C link-arg=-Wl,--as-needed" cargo build --release -p caracal-shim --lib
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+      RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
+      cargo build --release --target "${musl_triple}" \
+        -p caracal-compositor --bin caracal-compositor --bin caracal-audio-fwd --bin caracal-xdg-portal --bin test_wl_client
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+      RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
+      cargo build --release --target "${musl_triple}" \
+        -p caracal-gpu --bin caracal-gpu-probe
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+      RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
+      cargo build --release --target "${musl_triple}" \
+        -p caracal-avf-agent --bin caracal-avf-agent
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+      RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
+      cargo build --release --target "${musl_triple}" \
+        -p caracal-shim --bin test_v4l2_bridge
   )
 
   cp "${ROOT}/target/release/caracal-fuzz-proto" "${out}/caracal-fuzz-proto"
   cp "${ROOT}/target/release/libcaracal_shim.so" "${out}/libcaracal_shim.so"
   cp "${ROOT}/target/release/test_shim" "${out}/test_shim"
   cp "${ROOT}/target/release/test_compat" "${out}/test_compat"
-  cp "${ROOT}/target/release/test_v4l2_bridge" "${out}/test_v4l2_bridge"
   cp "${ROOT}/target/release/caracal-loader" "${out}/libcaracal_loader.so"
   cp "${ROOT}/target/release/caracal-tracebox" "${out}/libcaracal_tracebox.so"
-  cp "${ROOT}/target/release/caracal-compositor" "${out}/caracal-compositor"
-  cp "${ROOT}/target/release/caracal-audio-fwd" "${out}/caracal-audio-fwd"
-  cp "${ROOT}/target/release/caracal-xdg-portal" "${out}/caracal-xdg-portal"
-  cp "${ROOT}/target/release/test_wl_client" "${out}/test_wl_client"
   cp "${ROOT}/target/release/test_compositor_host" "${out}/test_compositor_host"
   cp "${ROOT}/target/release/test_gpu_host" "${out}/test_gpu_host"
-  cp "${ROOT}/target/release/caracal-gpu-probe" "${out}/caracal-gpu-probe"
-  cp "${ROOT}/target/release/caracal-avf-agent" "${out}/caracal-avf-agent"
+  for b in "${musl_bins[@]}"; do
+    cp "${ROOT}/target/${musl_triple}/release/${b}" "${out}/${b}"
+  done
 
   check_no_dt_needed "${out}/libcaracal_loader.so"
   check_no_libgcc "${out}/libcaracal_shim.so"
+  for b in "${musl_bins[@]}"; do
+    check_no_dt_needed "${out}/${b}"
+  done
 
   # Stage amd64 guest binaries for APK asset bundling (from-zero self-contained install).
   local stage="${ROOT}/build/guest/amd64"
@@ -244,8 +294,7 @@ build_android() {
     cp "${ROOT}/target/${triple}/release/libcaracal_host.so" "${out}/libcaracal_host.so"
     cp "${ROOT}/target/${triple}/release/libcaracal_gpu.so" "${out}/libcaracal_gpu.so"
 
-    check_no_dt_needed "${out}/libcaracal_loader.so"
-  check_no_libgcc "${out}/libcaracal_shim.so" "${bin}"
+    check_no_dt_needed "${out}/libcaracal_loader.so" "${bin}"
 
     echo "[android:${abi}] OK:"
     ls -lh "${out}"/libcaracal_*.so
@@ -254,38 +303,56 @@ build_android() {
 
 build_guest_arm64() {
   local triple="aarch64-unknown-linux-gnu"
+  local musl_triple="aarch64-unknown-linux-musl"
   if ! command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
     echo "error: aarch64-linux-gnu-gcc not found (install gcc-aarch64-linux-gnu libc6-dev-arm64-cross)" >&2
     exit 1
   fi
 
   local out="${ROOT}/target/${triple}/release"
-  echo "[guest:arm64] cross-compiling caracal-shim, caracal-compositor, and caracal-gpu..."
-  (
-    cd "${ROOT}"
-    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
-      cargo build --release --target "${triple}" -p caracal-compositor -p caracal-gpu -p caracal-avf-agent
-    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
-      cargo build --release --target "${triple}" -p caracal-shim --bins
-    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
-      RUSTFLAGS="-C link-arg=-Wl,--as-needed" \
-      cargo build --release --target "${triple}" -p caracal-shim --lib
-  )
-
-  local bins=(
+  local musl_out="${ROOT}/target/${musl_triple}/release"
+  local gnu_bins=(
     test_shim
     test_compat
-    test_v4l2_bridge
+  )
+  local musl_bins=(
     caracal-compositor
     caracal-audio-fwd
     caracal-xdg-portal
     test_wl_client
     caracal-gpu-probe
     caracal-avf-agent
+    test_v4l2_bridge
   )
 
-  for b in caracal-compositor test_wl_client caracal-audio-fwd caracal-xdg-portal; do
-    check_no_c_wayland_deps "${out}/${b}"
+  echo "[guest:arm64] cross-compiling caracal-shim (gnu) and standalone guest helpers (static musl)..."
+  (
+    cd "${ROOT}"
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+      cargo build --release --target "${triple}" -p caracal-shim --bin test_shim --bin test_compat
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+      RUSTFLAGS="-C link-arg=-Wl,--as-needed" \
+      cargo build --release --target "${triple}" -p caracal-shim --lib
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+      RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
+      cargo build --release --target "${musl_triple}" \
+        -p caracal-compositor --bin caracal-compositor --bin caracal-audio-fwd --bin caracal-xdg-portal --bin test_wl_client
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+      RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
+      cargo build --release --target "${musl_triple}" \
+        -p caracal-gpu --bin caracal-gpu-probe
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+      RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
+      cargo build --release --target "${musl_triple}" \
+        -p caracal-avf-agent --bin caracal-avf-agent
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+      RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
+      cargo build --release --target "${musl_triple}" \
+        -p caracal-shim --bin test_v4l2_bridge
+  )
+
+  for b in "${musl_bins[@]}"; do
+    check_no_dt_needed "${musl_out}/${b}"
   done
   check_no_libgcc "${out}/libcaracal_shim.so"
 
@@ -294,8 +361,12 @@ build_guest_arm64() {
   mkdir -p "${stage}/usr/local/lib" "${stage}/usr/local/bin"
   cp "${out}/libcaracal_shim.so" "${stage}/usr/local/lib/libcaracal_shim.so"
   chmod 755 "${stage}/usr/local/lib/libcaracal_shim.so"
-  for b in "${bins[@]}"; do
+  for b in "${gnu_bins[@]}"; do
     cp "${out}/${b}" "${stage}/usr/local/bin/${b}"
+    chmod 755 "${stage}/usr/local/bin/${b}"
+  done
+  for b in "${musl_bins[@]}"; do
+    cp "${musl_out}/${b}" "${stage}/usr/local/bin/${b}"
     chmod 755 "${stage}/usr/local/bin/${b}"
   done
 

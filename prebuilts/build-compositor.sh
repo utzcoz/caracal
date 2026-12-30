@@ -11,20 +11,38 @@ export SOURCE_DATE_EPOCH
 
 mkdir -p "${OUT_DIR}"
 
-echo "Building caracal-compositor and caracal-shim (release)..."
+ARCH="${1:-$(uname -m)}"
+case "${ARCH}" in
+    x86_64|amd64)
+        MUSL_TRIPLE="x86_64-unknown-linux-musl"
+        ;;
+    aarch64|arm64)
+        MUSL_TRIPLE="aarch64-unknown-linux-musl"
+        ;;
+    *)
+        echo "error: unsupported arch '${ARCH}' (expected x86_64 or aarch64)" >&2
+        exit 1
+        ;;
+esac
+
+echo "Building static musl caracal-compositor and no_std caracal-shim (release)..."
 (
     cd "${REPO_ROOT}"
-    cargo build --release -p caracal-compositor
+    if [[ "${MUSL_TRIPLE}" == "x86_64-unknown-linux-musl" ]]; then
+        CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+            RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
+            cargo build --release --target "${MUSL_TRIPLE}" \
+            -p caracal-compositor --bin caracal-compositor --bin caracal-audio-fwd
+    else
+        CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+            RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
+            cargo build --release --target "${MUSL_TRIPLE}" \
+            -p caracal-compositor --bin caracal-compositor --bin caracal-audio-fwd
+    fi
     RUSTFLAGS="-C link-arg=-Wl,--as-needed" cargo build --release -p caracal-shim --lib
 )
 
-TARGET_DIR="${CARGO_TARGET_DIR:-${REPO_ROOT}/target}/release"
-BINS=(
-    "caracal-compositor"
-    "caracal-audio-fwd"
-    "libcaracal_shim.so"
-)
-
+TARGET_DIR="${CARGO_TARGET_DIR:-${REPO_ROOT}/target}"
 sha256_file() {
     if command -v sha256sum >/dev/null 2>&1; then
         sha256sum "$1"
@@ -39,11 +57,15 @@ sha256_file() {
 SUMS_FILE="${OUT_DIR}/SHA256SUMS"
 : > "${SUMS_FILE}"
 
-for bin in "${BINS[@]}"; do
-    SRC="${TARGET_DIR}/${bin}"
+for entry in \
+    "${MUSL_TRIPLE}/release/caracal-compositor:caracal-compositor" \
+    "${MUSL_TRIPLE}/release/caracal-audio-fwd:caracal-audio-fwd" \
+    "release/libcaracal_shim.so:libcaracal_shim.so"; do
+    SRC="${TARGET_DIR}/${entry%%:*}"
+    DST="${OUT_DIR}/${entry##*:}"
     if [[ -f "${SRC}" ]]; then
-        cp -f "${SRC}" "${OUT_DIR}/${bin}"
-        sha256_file "${OUT_DIR}/${bin}" >> "${SUMS_FILE}"
+        cp -f "${SRC}" "${DST}"
+        sha256_file "${DST}" >> "${SUMS_FILE}"
     else
         echo "warning: expected release artifact not found: ${SRC}" >&2
     fi

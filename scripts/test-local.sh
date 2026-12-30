@@ -70,15 +70,24 @@ echo "=== 3. Tracebox capability probe ==="
 echo "=== 4. Static-PIE loader direct check ==="
 "${OUT}/libcaracal_loader.so" /bin/sh /lib64/ld-linux-x86-64.so.2 sh -c 'echo loader-direct-ok'
 
-echo "=== 5. Verify pure-Rust Wayland binaries (no libwayland/pixman/ffi) ==="
-for b in caracal-compositor test_wl_client caracal-audio-fwd; do
-  if ldd "${OUT}/${b}" | grep -qE 'libwayland|libpixman|libffi'; then
-    echo "error: ${b} unexpectedly links C Wayland/pixman/ffi library!" >&2
-    ldd "${OUT}/${b}" >&2
+echo "=== 5. Verify static musl guest helpers (zero DT_NEEDED) and no_std shim ==="
+for b in caracal-compositor caracal-audio-fwd caracal-xdg-portal test_wl_client caracal-gpu-probe caracal-avf-agent test_v4l2_bridge; do
+  if readelf -d "${OUT}/${b}" | grep -q NEEDED; then
+    echo "error: ${b} has unexpected DT_NEEDED entries!" >&2
+    readelf -d "${OUT}/${b}" >&2
     exit 1
   fi
 done
-echo "  -> zero libwayland/libpixman/libffi runtime deps"
+if readelf -d "${OUT}/libcaracal_shim.so" | grep -q 'libgcc_s\.so'; then
+  echo "error: libcaracal_shim.so unexpectedly links libgcc_s!" >&2
+  exit 1
+fi
+shim_bytes="$(wc -c < "${OUT}/libcaracal_shim.so" | tr -d ' ')"
+if [[ "${shim_bytes}" -ge 131072 ]]; then
+  echo "error: libcaracal_shim.so is ${shim_bytes} bytes (expected < 131072)!" >&2
+  exit 1
+fi
+echo "  -> zero DT_NEEDED on static musl helpers; libcaracal_shim.so=${shim_bytes}B with zero libgcc_s"
 
 echo "=== 6. Prepare Debian 13 (trixie/slim amd64) test rootfs ==="
 if [[ ! -f "${ROOTFS}/etc/debian_version" ]]; then

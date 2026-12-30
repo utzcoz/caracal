@@ -1968,7 +1968,7 @@ fn write_all_vectored(fd: RawFd, hdr: &[u8], body: &[u8]) -> Result<(), i32> {
         };
         let mut msg: libc::msghdr = unsafe { zeroed() };
         msg.msg_iov = iovs.as_mut_ptr();
-        msg.msg_iovlen = iov_len;
+        msg.msg_iovlen = iov_len as _;
         let n = unsafe { libc::sendmsg(fd, &msg, libc::MSG_NOSIGNAL) };
         if n < 0 {
             let err = last_errno();

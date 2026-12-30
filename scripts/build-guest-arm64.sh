@@ -40,16 +40,21 @@ for arg in "$@"; do
 done
 
 REL_DIR="${BUILD_DIR}/target/aarch64-unknown-linux-gnu/release"
-GUEST_BINS=(
+MUSL_REL_DIR="${BUILD_DIR}/target/aarch64-unknown-linux-musl/release"
+GNU_BINS=(
   test_shim
   test_compat
+)
+MUSL_BINS=(
   test_v4l2_bridge
   caracal-compositor
   caracal-audio-fwd
   caracal-xdg-portal
   test_wl_client
   caracal-gpu-probe
+  caracal-avf-agent
 )
+GUEST_BINS=("${GNU_BINS[@]}" "${MUSL_BINS[@]}")
 
 verify_sha256() {
   local expected="$1"
@@ -82,7 +87,7 @@ if [[ "${SKIP_BUILD}" -eq 0 ]]; then
     bash -lc '
       set -euo pipefail
       export PATH="/usr/local/cargo/bin:${PATH}"
-      rustup target add aarch64-unknown-linux-gnu
+      rustup target add aarch64-unknown-linux-gnu aarch64-unknown-linux-musl
       if [ "$(uname -m)" != "aarch64" ]; then
         if ! command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
           apt-get update -qq
@@ -90,18 +95,45 @@ if [[ "${SKIP_BUILD}" -eq 0 ]]; then
         fi
         export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
       fi
-      cargo build --release --target aarch64-unknown-linux-gnu -p caracal-compositor -p caracal-gpu
-      cargo build --release --target aarch64-unknown-linux-gnu -p caracal-shim --bins
+      cargo build --release --target aarch64-unknown-linux-gnu -p caracal-shim --bin test_shim --bin test_compat
       RUSTFLAGS="-C link-arg=-Wl,--as-needed" cargo build --release --target aarch64-unknown-linux-gnu -p caracal-shim --lib
-      chmod -R a+rX /build/target/aarch64-unknown-linux-gnu/release
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+        RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
+        cargo build --release --target aarch64-unknown-linux-musl \
+          -p caracal-compositor --bin caracal-compositor --bin caracal-audio-fwd --bin caracal-xdg-portal --bin test_wl_client
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+        RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
+        cargo build --release --target aarch64-unknown-linux-musl \
+          -p caracal-gpu --bin caracal-gpu-probe
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+        RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
+        cargo build --release --target aarch64-unknown-linux-musl \
+          -p caracal-avf-agent --bin caracal-avf-agent
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+        RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static" \
+        cargo build --release --target aarch64-unknown-linux-musl \
+          -p caracal-shim --bin test_v4l2_bridge
+      chmod -R a+rX /build/target/aarch64-unknown-linux-gnu/release /build/target/aarch64-unknown-linux-musl/release
     '
 else
   echo "=== 1. Skipping Docker build (--skip-build) ==="
 fi
 
 echo "=== 2. Verifying aarch64 ELF artifacts ==="
+artifact_path() {
+  local name="$1"
+  local b
+  for b in "${MUSL_BINS[@]}"; do
+    if [[ "${name}" == "${b}" ]]; then
+      echo "${MUSL_REL_DIR}/${name}"
+      return 0
+    fi
+  done
+  echo "${REL_DIR}/${name}"
+}
+
 for artifact in libcaracal_shim.so "${GUEST_BINS[@]}"; do
-  path="${REL_DIR}/${artifact}"
+  path="$(artifact_path "${artifact}")"
   if [[ ! -f "${path}" ]]; then
     echo "error: missing expected arm64 artifact: ${path}" >&2
     exit 1
@@ -115,13 +147,17 @@ for artifact in libcaracal_shim.so "${GUEST_BINS[@]}"; do
 done
 
 if command -v aarch64-linux-gnu-readelf >/dev/null 2>&1; then
-  for b in caracal-compositor test_wl_client caracal-audio-fwd caracal-xdg-portal; do
-    if aarch64-linux-gnu-readelf -d "${REL_DIR}/${b}" | grep -qE 'libwayland|libpixman|libffi'; then
-      echo "error: ${b} unexpectedly links C Wayland/pixman/ffi library!" >&2
+  for b in "${MUSL_BINS[@]}"; do
+    if aarch64-linux-gnu-readelf -d "${MUSL_REL_DIR}/${b}" | grep -q NEEDED; then
+      echo "error: ${b} has unexpected DT_NEEDED entries!" >&2
       exit 1
     fi
   done
-  echo "  -> zero libwayland/libpixman/libffi runtime deps"
+  if aarch64-linux-gnu-readelf -d "${REL_DIR}/libcaracal_shim.so" | grep -q 'libgcc_s\.so'; then
+    echo "error: libcaracal_shim.so unexpectedly links libgcc_s!" >&2
+    exit 1
+  fi
+  echo "  -> zero DT_NEEDED on static musl helpers and zero libgcc_s on shim"
 fi
 
 echo "=== 3. Preparing pinned Debian 13 (trixie/slim arm64) rootfs ==="
@@ -148,8 +184,12 @@ ln -sf caracal-apt "${ROOTFS_DIR}/usr/local/bin/apt-cache"
 
 mkdir -p "${ROOTFS_DIR}/usr/local/lib" "${ROOTFS_DIR}/usr/local/bin"
 cp "${REL_DIR}/libcaracal_shim.so" "${ROOTFS_DIR}/usr/local/lib/libcaracal_shim.so"
-for b in "${GUEST_BINS[@]}"; do
+for b in "${GNU_BINS[@]}"; do
   cp "${REL_DIR}/${b}" "${ROOTFS_DIR}/usr/local/bin/${b}"
+  chmod +x "${ROOTFS_DIR}/usr/local/bin/${b}"
+done
+for b in "${MUSL_BINS[@]}"; do
+  cp "${MUSL_REL_DIR}/${b}" "${ROOTFS_DIR}/usr/local/bin/${b}"
   chmod +x "${ROOTFS_DIR}/usr/local/bin/${b}"
 done
 
@@ -159,8 +199,12 @@ rm -rf "${STAGE_DIR}"
 mkdir -p "${STAGE_DIR}/usr/local/lib" "${STAGE_DIR}/usr/local/bin"
 cp "${REL_DIR}/libcaracal_shim.so" "${STAGE_DIR}/usr/local/lib/libcaracal_shim.so"
 chmod 755 "${STAGE_DIR}/usr/local/lib/libcaracal_shim.so"
-for b in "${GUEST_BINS[@]}"; do
+for b in "${GNU_BINS[@]}"; do
   cp "${REL_DIR}/${b}" "${STAGE_DIR}/usr/local/bin/${b}"
+  chmod 755 "${STAGE_DIR}/usr/local/bin/${b}"
+done
+for b in "${MUSL_BINS[@]}"; do
+  cp "${MUSL_REL_DIR}/${b}" "${STAGE_DIR}/usr/local/bin/${b}"
   chmod 755 "${STAGE_DIR}/usr/local/bin/${b}"
 done
 
