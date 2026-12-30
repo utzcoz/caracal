@@ -1597,7 +1597,13 @@ fn handle_emulate_ret(ps: &mut ProcState, cr: &mut CaracalRegs, ret: i64) {
     let _ = regs_skip_syscall(ps.pid, cr);
 }
 
-fn handle_execve(cfg: &RunnerCfg, ps: &mut ProcState, cr: &mut CaracalRegs, is_execveat: bool) {
+fn handle_execve(
+    cfg: &RunnerCfg,
+    ps: &mut ProcState,
+    cr: &mut CaracalRegs,
+    is_execveat: bool,
+    exe_lookup: &dyn Fn(libc::pid_t) -> Option<Vec<u8>>,
+) {
     let dirfd = if is_execveat {
         regs_get_arg(cr, 0) as libc::c_int
     } else {
@@ -1626,12 +1632,14 @@ fn handle_execve(cfg: &RunnerCfg, ps: &mut ProcState, cr: &mut CaracalRegs, is_e
         return;
     }
 
-    let self_exe = format!("/proc/{}/exe", ps.pid);
-    let guest_path = if (raw_guest_path == b"/proc/self/exe"
-        || raw_guest_path == self_exe.as_bytes())
-        && !ps.guest_exe.is_empty()
-    {
-        ps.guest_exe.clone()
+    let guest_path = if let Some(target_pid) = parse_proc_exe_target_pid(&raw_guest_path, ps.pid) {
+        if target_pid == ps.pid && !ps.guest_exe.is_empty() {
+            ps.guest_exe.clone()
+        } else if let Some(exe) = exe_lookup(target_pid).filter(|e| !e.is_empty()) {
+            exe
+        } else {
+            raw_guest_path
+        }
     } else {
         raw_guest_path
     };
@@ -1858,22 +1866,113 @@ fn handle_execve(cfg: &RunnerCfg, ps: &mut ProcState, cr: &mut CaracalRegs, is_e
     let _ = regs_set(ps.pid, cr);
 }
 
-fn handle_readlink_proc_exe(
+fn handle_readlink_proc_exe_bytes(
     ps: &mut ProcState,
     cr: &mut CaracalRegs,
     buf_addr: u64,
     buf_len: u64,
+    guest_exe: &[u8],
 ) -> bool {
-    if ps.guest_exe.is_empty() {
+    if guest_exe.is_empty() {
         return false;
     }
-    let copy_len = ps.guest_exe.len().min(buf_len as usize);
-    if mem_write(ps.pid, buf_addr, &ps.guest_exe[..copy_len]).is_err() {
+    let copy_len = guest_exe.len().min(buf_len as usize);
+    if mem_write(ps.pid, buf_addr, &guest_exe[..copy_len]).is_err() {
         handle_emulate_ret(ps, cr, -(libc::EFAULT as i64));
     } else {
         handle_emulate_ret(ps, cr, copy_len as i64);
     }
     true
+}
+
+fn parse_proc_exe_target_pid(path: &[u8], self_pid: libc::pid_t) -> Option<libc::pid_t> {
+    if path == b"/proc/self/exe" || path == b"/proc/thread-self/exe" {
+        return Some(self_pid);
+    }
+    let rest = path.strip_prefix(b"/proc/")?.strip_suffix(b"/exe")?;
+    if rest.is_empty() || !rest.iter().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut val = 0i64;
+    for &b in rest {
+        val = val.checked_mul(10)?.checked_add(i64::from(b - b'0'))?;
+        if val > i64::from(i32::MAX) {
+            return None;
+        }
+    }
+    libc::pid_t::try_from(val).ok().filter(|&p| p > 0)
+}
+
+fn parse_pid_field_bytes(bytes: &[u8]) -> Option<libc::pid_t> {
+    let mut i = 0usize;
+    while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+        i += 1;
+    }
+    let start = i;
+    let mut val = 0i64;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        val = val
+            .checked_mul(10)?
+            .checked_add(i64::from(bytes[i] - b'0'))?;
+        if val > i64::from(i32::MAX) {
+            return None;
+        }
+        i += 1;
+    }
+    if i == start || val <= 0 {
+        return None;
+    }
+    libc::pid_t::try_from(val).ok()
+}
+
+fn parse_proc_status_tgid_ppid_bytes(buf: &[u8]) -> (Option<libc::pid_t>, Option<libc::pid_t>) {
+    let mut tgid = None;
+    let mut ppid = None;
+    for line in buf.split(|&b| b == b'\n') {
+        if let Some(rest) = line.strip_prefix(b"Tgid:") {
+            tgid = parse_pid_field_bytes(rest);
+        } else if let Some(rest) = line.strip_prefix(b"PPid:") {
+            ppid = parse_pid_field_bytes(rest);
+        }
+        if tgid.is_some() && ppid.is_some() {
+            break;
+        }
+    }
+    (tgid, ppid)
+}
+
+fn read_proc_status_tgid_ppid(pid: libc::pid_t) -> (Option<libc::pid_t>, Option<libc::pid_t>) {
+    let mut p = [0u8; 48];
+    let prefix = b"/proc/";
+    p[..prefix.len()].copy_from_slice(prefix);
+    let Some(mut pos) = write_dec_i64(&mut p, prefix.len(), i64::from(pid)) else {
+        return (None, None);
+    };
+    let suffix = b"/status\0";
+    if pos + suffix.len() > p.len() {
+        return (None, None);
+    }
+    p[pos..pos + suffix.len()].copy_from_slice(suffix);
+    pos += suffix.len();
+    let fd = unsafe { libc::open(p[..pos].as_ptr().cast(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return (None, None);
+    }
+    let mut buf = [0u8; 1024];
+    let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+    unsafe {
+        libc::close(fd);
+    }
+    if n <= 0 {
+        return (None, None);
+    }
+    parse_proc_status_tgid_ppid_bytes(&buf[..n as usize])
+}
+
+fn rewind_sigsys_enter_regs(cr: &mut CaracalRegs) {
+    let orig_nr = regs_get_nr(cr);
+    regs_set_nr(cr, orig_nr);
+    regs_rewind_syscall(cr);
 }
 
 fn handle_mmap_anon_exec_enter(ps: &mut ProcState, cr: &mut CaracalRegs) {
@@ -2154,13 +2253,17 @@ fn finish_mprotect_anon_copy(ps: &mut ProcState, cr: &mut CaracalRegs) -> bool {
     true
 }
 
-fn handle_seccomp_stop(cfg: &RunnerCfg, ps: &mut ProcState) -> libc::c_long {
+fn handle_seccomp_stop(
+    cfg: &RunnerCfg,
+    ps: &mut ProcState,
+    exe_lookup: &dyn Fn(libc::pid_t) -> Option<Vec<u8>>,
+) -> libc::c_long {
     let mut cr = CaracalRegs::default();
     if regs_get(ps.pid, &mut cr).is_err() {
         return -1;
     }
     let nr = regs_get_nr(&cr) as libc::c_long;
-    handle_seccomp_stop_inner(cfg, ps, cr, nr);
+    handle_seccomp_stop_inner(cfg, ps, cr, nr, exe_lookup);
     if ps.pend == Pend::None && ps.sigsys_restore_regs.is_some() {
         ps.pend = Pend::SigsysRestore;
     }
@@ -2172,6 +2275,7 @@ fn handle_seccomp_stop_inner(
     ps: &mut ProcState,
     mut cr: CaracalRegs,
     nr: libc::c_long,
+    exe_lookup: &dyn Fn(libc::pid_t) -> Option<Vec<u8>>,
 ) {
     if matches!(
         ps.pend,
@@ -2187,11 +2291,11 @@ fn handle_seccomp_stop_inner(
     let scratch2 = scratch.wrapping_sub(4096) & !15u64;
 
     if nr == libc::SYS_execve {
-        handle_execve(cfg, ps, &mut cr, false);
+        handle_execve(cfg, ps, &mut cr, false, exe_lookup);
         return;
     }
     if nr == libc::SYS_execveat {
-        handle_execve(cfg, ps, &mut cr, true);
+        handle_execve(cfg, ps, &mut cr, true, exe_lookup);
         return;
     }
 
@@ -2506,12 +2610,21 @@ fn handle_seccomp_stop_inner(
         let b_idx = if is_at { 2 } else { 1 };
         let l_idx = if is_at { 3 } else { 2 };
         if let Ok(gp) = mem_read_cstr(ps.pid, regs_get_arg(&cr, p_idx), PATH_MAX) {
-            let self_exe = format!("/proc/{}/exe", ps.pid);
-            if gp == b"/proc/self/exe" || gp == self_exe.as_bytes() {
+            if let Some(target_pid) = parse_proc_exe_target_pid(&gp, ps.pid) {
                 let buf_addr = regs_get_arg(&cr, b_idx);
                 let buf_len = regs_get_arg(&cr, l_idx);
-                if handle_readlink_proc_exe(ps, &mut cr, buf_addr, buf_len) {
-                    return;
+                if target_pid == ps.pid {
+                    let exe = std::mem::take(&mut ps.guest_exe);
+                    let handled =
+                        handle_readlink_proc_exe_bytes(ps, &mut cr, buf_addr, buf_len, &exe);
+                    ps.guest_exe = exe;
+                    if handled {
+                        return;
+                    }
+                } else if let Some(exe) = exe_lookup(target_pid) {
+                    if handle_readlink_proc_exe_bytes(ps, &mut cr, buf_addr, buf_len, &exe) {
+                        return;
+                    }
                 }
             }
             if cfg!(target_os = "android")
@@ -4052,9 +4165,20 @@ fn main() -> ExitCode {
         let sig = libc::WSTOPSIG(status);
         let event = (status >> 16) & 0xFFFF;
 
-        procs
-            .entry(pid)
-            .or_insert_with(|| ProcState::new_early(pid));
+        if !procs.contains_key(&pid) {
+            let (tgid, ppid) = read_proc_status_tgid_ppid(pid);
+            let inherited_exe = tgid
+                .and_then(|t| procs.get(&t))
+                .map(|p| p.guest_exe.clone())
+                .filter(|e| !e.is_empty())
+                .or_else(|| {
+                    ppid.and_then(|t| procs.get(&t))
+                        .map(|p| p.guest_exe.clone())
+                        .filter(|e| !e.is_empty())
+                })
+                .unwrap_or_default();
+            procs.insert(pid, ProcState::new_early_with_exe(pid, inherited_exe));
+        }
 
         if event == libc::PTRACE_EVENT_FORK
             || event == libc::PTRACE_EVENT_VFORK
@@ -4122,20 +4246,26 @@ fn main() -> ExitCode {
         }
 
         if event == libc::PTRACE_EVENT_SECCOMP {
+            let Some(mut ps) = procs.remove(&pid) else {
+                continue;
+            };
+            let exe_lookup = |target_pid: libc::pid_t| {
+                procs
+                    .get(&target_pid)
+                    .filter(|p| !p.guest_exe.is_empty())
+                    .map(|p| p.guest_exe.clone())
+            };
             let need_syscall = if let Some(prof) = profiler.as_mut() {
                 let t0 = std::time::Instant::now();
-                let (nr, need) = {
-                    let ps = procs.get_mut(&pid).expect("proc entry exists");
-                    let nr = handle_seccomp_stop(&cfg, ps);
-                    (nr, ps.pend != Pend::None)
-                };
+                let nr = handle_seccomp_stop(&cfg, &mut ps, &exe_lookup);
+                let need = ps.pend != Pend::None;
                 prof.record_entry(pid, nr, t0.elapsed().as_nanos() as u64);
                 need
             } else {
-                let ps = procs.get_mut(&pid).expect("proc entry exists");
-                handle_seccomp_stop(&cfg, ps);
+                handle_seccomp_stop(&cfg, &mut ps, &exe_lookup);
                 ps.pend != Pend::None
             };
+            procs.insert(pid, ps);
             let req = if need_syscall {
                 libc::PTRACE_SYSCALL
             } else {
@@ -4233,7 +4363,16 @@ fn main() -> ExitCode {
         // deferring async signals while an injected syscall sequence is active.
         let fwd_sig = if sig == libc::SIGSTOP { 0 } else { sig };
         let (req, deliver_sig) = if let Some(ps) = procs.get_mut(&pid) {
-            if ps.pend.is_injected_syscall() && fwd_sig != 0 && !is_sync_or_fatal_signal(fwd_sig) {
+            if ps.pend == Pend::SigsysEnter && fwd_sig != 0 && !is_sync_or_fatal_signal(fwd_sig) {
+                let mut cr = ps.saved_regs;
+                rewind_sigsys_enter_regs(&mut cr);
+                let _ = regs_set(pid, &cr);
+                ps.pend = Pend::None;
+                (libc::PTRACE_CONT, fwd_sig)
+            } else if ps.pend.is_injected_syscall()
+                && fwd_sig != 0
+                && !is_sync_or_fatal_signal(fwd_sig)
+            {
                 if ps.deferred_signals.len() < 64 {
                     ps.deferred_signals.push(fwd_sig);
                 }
@@ -5530,5 +5669,61 @@ mod tests {
         assert_eq!(cache.max_entries, 128);
         assert_eq!(cache.max_total_bytes, 256 * 1024 * 1024);
         assert_eq!(MAX_EXEC_MMAP_SINGLE_BYTES, 64 * 1024 * 1024);
+    }
+
+    #[test]
+    fn proc_exe_target_and_status_tgid_ppid_parsing() {
+        assert_eq!(parse_proc_exe_target_pid(b"/proc/self/exe", 42), Some(42));
+        assert_eq!(
+            parse_proc_exe_target_pid(b"/proc/thread-self/exe", 42),
+            Some(42)
+        );
+        assert_eq!(parse_proc_exe_target_pid(b"/proc/1234/exe", 42), Some(1234));
+        assert_eq!(parse_proc_exe_target_pid(b"/proc/0/exe", 42), None);
+        assert_eq!(parse_proc_exe_target_pid(b"/proc/abc/exe", 42), None);
+        assert_eq!(parse_proc_exe_target_pid(b"/proc/1234/maps", 42), None);
+        assert_eq!(parse_proc_exe_target_pid(b"/usr/bin/env", 42), None);
+
+        let status = b"Name:\tqq\nState:\tS (sleeping)\nTgid:\t4100\nPid:\t4112\nPPid:\t3900\n";
+        assert_eq!(
+            parse_proc_status_tgid_ppid_bytes(status),
+            (Some(4100), Some(3900))
+        );
+        assert_eq!(
+            parse_proc_status_tgid_ppid_bytes(b"Name:\tqq\n"),
+            (None, None)
+        );
+        assert_eq!(
+            parse_proc_status_tgid_ppid_bytes(b"Tgid:\tbad\nPPid:\t0\n"),
+            (None, None)
+        );
+
+        let early = ProcState::new_early_with_exe(4112, b"/opt/QQ/qq".to_vec());
+        assert_eq!(early.guest_exe, b"/opt/QQ/qq");
+        assert!(!early.known_from_fork);
+    }
+
+    #[test]
+    fn rewind_sigsys_enter_regs_restores_original_nr_and_pc() {
+        let mut cr = CaracalRegs::default();
+        #[cfg(target_arch = "x86_64")]
+        {
+            cr.r.orig_rax = libc::SYS_poll as u64;
+            cr.r.rip = 0x5002;
+            rewind_sigsys_enter_regs(&mut cr);
+            assert_eq!(cr.r.orig_rax, libc::SYS_poll as u64);
+            assert_eq!(cr.r.rax, libc::SYS_poll as u64);
+            assert_eq!(cr.r.rip, 0x5000);
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            cr.r.regs[8] = libc::SYS_ppoll as u64;
+            cr.r.pc = 0x5004;
+            rewind_sigsys_enter_regs(&mut cr);
+            assert_eq!(cr.r.regs[8], libc::SYS_ppoll as u64);
+            assert_eq!(cr.pending_nr, libc::SYS_ppoll as i32);
+            assert!(cr.nr_dirty);
+            assert_eq!(cr.r.pc, 0x5000);
+        }
     }
 }

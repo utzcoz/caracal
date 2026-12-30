@@ -105,8 +105,13 @@ impl ProcState {
         Self::new_inner(pid, guest_exe, true)
     }
 
+    pub fn new_early_with_exe(pid: libc::pid_t, guest_exe: Vec<u8>) -> Self {
+        Self::new_inner(pid, guest_exe, false)
+    }
+
+    #[cfg(test)]
     pub fn new_early(pid: libc::pid_t) -> Self {
-        Self::new_inner(pid, Vec::new(), false)
+        Self::new_early_with_exe(pid, Vec::new())
     }
 
     fn new_inner(pid: libc::pid_t, guest_exe: Vec<u8>, known_from_fork: bool) -> Self {
