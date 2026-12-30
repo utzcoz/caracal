@@ -165,14 +165,25 @@ val copyCatalogAssets =
     }
 
 val guestBinsSrc = rootProject.file("../build/guest")
-val guestBinsOut = layout.buildDirectory.dir("generated/guestBinAssets")
-val copyGuestBins =
-    tasks.register<Copy>("copyGuestBins") {
+val guestBinsDebugOut = layout.buildDirectory.dir("generated/guestBinAssetsDebug")
+val copyGuestBinsDebug =
+    tasks.register<Copy>("copyGuestBinsDebug") {
         from(guestBinsSrc)
-        into(guestBinsOut.map { it.dir("guest-bins") })
+        into(guestBinsDebugOut.map { it.dir("guest-bins") })
         doFirst {
-            guestBinsOut.get().asFile.deleteRecursively()
-            guestBinsOut.get().dir("guest-bins").asFile.mkdirs()
+            guestBinsDebugOut.get().asFile.deleteRecursively()
+            guestBinsDebugOut.get().dir("guest-bins").asFile.mkdirs()
+        }
+    }
+
+val guestBinsReleaseOut = layout.buildDirectory.dir("generated/guestBinAssetsRelease")
+val copyGuestBinsRelease =
+    tasks.register<Copy>("copyGuestBinsRelease") {
+        from(guestBinsSrc) { exclude("**/usr/local/bin/test_*") }
+        into(guestBinsReleaseOut.map { it.dir("guest-bins") })
+        doFirst {
+            guestBinsReleaseOut.get().asFile.deleteRecursively()
+            guestBinsReleaseOut.get().dir("guest-bins").asFile.mkdirs()
         }
     }
 
@@ -180,15 +191,19 @@ val licenseAssetsOut = layout.buildDirectory.dir("generated/licenseAssets")
 val copyLicenseAsset =
     tasks.register<Copy>("copyLicenseAsset") {
         from(rootProject.file("../LICENSE")) { rename { "APACHE-2.0.txt" } }
+        from(rootProject.file("../NOTICE")) { rename { "NOTICE.txt" } }
         into(licenseAssetsOut.map { it.dir("licenses") })
     }
 
 android.sourceSets.named("main") {
     assets.directories.add(guestOverlayOut.get().asFile.absolutePath)
     assets.directories.add(catalogAssetsOut.get().asFile.absolutePath)
-    assets.directories.add(guestBinsOut.get().asFile.absolutePath)
     assets.directories.add(licenseAssetsOut.get().asFile.absolutePath)
 }
+
+android.sourceSets.named("debug") { assets.directories.add(guestBinsDebugOut.get().asFile.absolutePath) }
+
+android.sourceSets.named("release") { assets.directories.add(guestBinsReleaseOut.get().asFile.absolutePath) }
 
 tasks
     .matching {
@@ -200,7 +215,8 @@ tasks
     .configureEach {
         dependsOn(copyGuestOverlay)
         dependsOn(copyCatalogAssets)
-        dependsOn(copyGuestBins)
+        dependsOn(copyGuestBinsDebug)
+        dependsOn(copyGuestBinsRelease)
         dependsOn(copyLicenseAsset)
     }
 
@@ -285,11 +301,6 @@ tasks.register("checkReleaseLicenses") {
             }
             val licenses = extractLicenses(pom)
             if (licenses.isEmpty()) {
-                // Google Maven POMs (androidx.*, com.google.*) occasionally omit <licenses> in
-                // parentless marker artifacts; allow only known Apache-2.0 namespaces with notice.
-                if (g.startsWith("androidx.") || g.startsWith("com.google.ai.edge.litert")) {
-                    continue
-                }
                 failures.add("$g:$a:$v -> no <license> metadata in POM")
                 continue
             }

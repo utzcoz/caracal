@@ -84,6 +84,15 @@ class CaracalLogicTest {
         val text = LicenseRepository.loadLicenseText(context, LicenseTextId.APACHE_2_0)
         assertTrue(text.contains("Apache License"))
         assertTrue(text.contains("Version 2.0, January 2004"))
+
+        val notice = LicenseRepository.loadNoticeText(context)
+        assertTrue(notice.contains("Caracal Desktop Runtime"))
+        assertTrue(notice.contains("musl libc"))
+
+        val combined = LicenseRepository.loadLicenseText(context, LicenseTextId.CARACAL_APACHE_WITH_NOTICE)
+        assertTrue(combined.contains("Caracal Desktop Runtime"))
+        assertTrue(combined.contains("musl libc"))
+        assertTrue(combined.contains("Version 2.0, January 2004"))
     }
 
     @Test

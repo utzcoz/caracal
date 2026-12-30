@@ -5,6 +5,10 @@ set -euo pipefail
 # mount so no root-owned files are written into the workspace) and packs a
 # SHA-256-verified Debian 13 (trixie/slim arm64) rootfs bundle tarball.
 #
+# Compliance notice: the packed Debian 13 bundle tarball includes Debian
+# GPL/LGPL packages and is strictly for local/device testing. Do NOT
+# redistribute it without matching Debian deb-src source archives.
+#
 # Optional environment overrides:
 #   CARACAL_ARM64_DOCKER_IMAGE  Docker image with rustc + aarch64-linux-gnu-gcc
 #   CARACAL_ARM64_BUILD_DIR     Host output dir for Cargo target cache
@@ -208,7 +212,7 @@ for b in "${MUSL_BINS[@]}"; do
   chmod 755 "${STAGE_DIR}/usr/local/bin/${b}"
 done
 
-echo "=== 4. Packing arm64 bundle tarball ==="
+echo "=== 4. Packing arm64 bundle tarball (local/testing only; includes Debian GPL/LGPL packages) ==="
 tar -czf "${BUNDLE_TAR}" -C "${ROOTFS_DIR}" .
 ls -lh "${BUNDLE_TAR}"
-echo "=== ARM64 GUEST BUNDLE READY ==="
+echo "=== ARM64 GUEST BUNDLE READY (do not redistribute without matching Debian deb-src) ==="

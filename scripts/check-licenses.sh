@@ -3,31 +3,108 @@ set -euo pipefail
 
 # Permissive-only license and binary-dependency gate for Caracal.
 # Usage:
-#   ./scripts/check-licenses.sh [--rust] [--elf] [--all]
+#   ./scripts/check-licenses.sh [--rust] [--elf] [--guest <amd64|arm64>] [--all]
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CHECK_RUST=0
 CHECK_ELF=0
+GUEST_ARCHES=()
 
 if [[ "$#" -eq 0 ]]; then
   CHECK_RUST=1
 else
-  for arg in "$@"; do
-    case "${arg}" in
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
       --rust) CHECK_RUST=1 ;;
       --elf) CHECK_ELF=1 ;;
+      --guest)
+        shift
+        if [[ "$#" -eq 0 || ( "$1" != "amd64" && "$1" != "arm64" ) ]]; then
+          echo "usage: $0 [--rust] [--elf] [--guest <amd64|arm64>] [--all]" >&2
+          exit 2
+        fi
+        GUEST_ARCHES+=("$1")
+        ;;
       --all) CHECK_RUST=1; CHECK_ELF=1 ;;
       -h|--help)
         sed -n '4,6p' "$0"
         exit 0
         ;;
       *)
-        echo "usage: $0 [--rust] [--elf] [--all]" >&2
+        echo "usage: $0 [--rust] [--elf] [--guest <amd64|arm64>] [--all]" >&2
         exit 2
         ;;
     esac
+    shift
   done
 fi
+
+pick_readelf() {
+  local arch="${1:-}"
+  if [[ "${arch}" == "arm64" ]] && command -v aarch64-linux-gnu-readelf >/dev/null 2>&1; then
+    echo "aarch64-linux-gnu-readelf"
+  elif command -v readelf >/dev/null 2>&1; then
+    echo "readelf"
+  elif command -v llvm-readelf >/dev/null 2>&1; then
+    echo "llvm-readelf"
+  else
+    echo "error: no readelf/llvm-readelf found" >&2
+    exit 1
+  fi
+}
+
+check_guest_dir() {
+  local arch="$1"
+  local dir="$2"
+  local reader
+  reader="$(pick_readelf "${arch}")"
+  if [[ ! -d "${dir}" ]]; then
+    echo "error: guest staging dir not found: ${dir}" >&2
+    exit 1
+  fi
+  local b path
+  for b in \
+    caracal-compositor \
+    caracal-audio-fwd \
+    caracal-xdg-portal \
+    caracal-gpu-probe \
+    caracal-avf-agent; do
+    path="${dir}/usr/local/bin/${b}"
+    if [[ ! -f "${path}" ]]; then
+      echo "error: missing ${path}" >&2
+      exit 1
+    fi
+    if "${reader}" -d "${path}" | grep -q NEEDED; then
+      echo "error: ${path} has unexpected DT_NEEDED entries!" >&2
+      "${reader}" -d "${path}" >&2
+      exit 1
+    fi
+  done
+  for b in test_wl_client test_v4l2_bridge; do
+    path="${dir}/usr/local/bin/${b}"
+    if [[ -f "${path}" ]] && "${reader}" -d "${path}" | grep -q NEEDED; then
+      echo "error: ${path} has unexpected DT_NEEDED entries!" >&2
+      "${reader}" -d "${path}" >&2
+      exit 1
+    fi
+  done
+  local shim="${dir}/usr/local/lib/libcaracal_shim.so"
+  if [[ ! -f "${shim}" ]]; then
+    echo "error: missing ${shim}" >&2
+    exit 1
+  fi
+  if "${reader}" -d "${shim}" | grep -q 'libgcc_s\.so'; then
+    echo "error: ${shim} unexpectedly links libgcc_s!" >&2
+    exit 1
+  fi
+  local shim_bytes
+  shim_bytes="$(wc -c < "${shim}" | tr -d ' ')"
+  if [[ "${shim_bytes}" -ge 131072 ]]; then
+    echo "error: ${shim} is ${shim_bytes} bytes (expected < 131072)!" >&2
+    exit 1
+  fi
+  echo "  -> OK guest/${arch} (zero DT_NEEDED on static musl helpers; libcaracal_shim.so=${shim_bytes}B, zero libgcc_s)"
+}
 
 if [[ "${CHECK_RUST}" -eq 1 ]]; then
   echo "=== Checking Cargo dependency licenses (permissive allowlist) ==="
@@ -201,6 +278,16 @@ if [[ "${CHECK_ELF}" -eq 1 ]]; then
     exit 1
   fi
   echo "  -> OK (zero DT_NEEDED on loader + 7 static musl helpers; libcaracal_shim.so=${shim_bytes}B, zero libgcc_s)"
+  if [[ -d "${ROOT}/build/guest/amd64" ]]; then
+    check_guest_dir "amd64" "${ROOT}/build/guest/amd64"
+  fi
+fi
+
+if [[ "${#GUEST_ARCHES[@]}" -gt 0 ]]; then
+  echo "=== Checking staged guest binary ELF dependencies ==="
+  for arch in "${GUEST_ARCHES[@]}"; do
+    check_guest_dir "${arch}" "${ROOT}/build/guest/${arch}"
+  done
 fi
 
 echo "=== LICENSE CHECK PASS ==="

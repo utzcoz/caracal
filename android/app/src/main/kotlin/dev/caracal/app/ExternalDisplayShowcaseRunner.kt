@@ -256,7 +256,12 @@ internal class ExternalDisplayShowcaseRunner(
         val guestBin =
             listOf("/usr/local/bin/$name", "/usr/bin/$name").firstOrNull {
                 File(dirs.rootfs, it.removePrefix("/")).exists()
-            } ?: error("Missing guest binary $name")
+            }
+                ?: if (name == "test_wl_client" && !BuildConfig.DEBUG) {
+                    error("test_wl_client is debug-only and not bundled in release builds")
+                } else {
+                    error("Missing guest binary $name")
+                }
         val args =
             listOf(
                 backend.traceboxFile.absolutePath,

@@ -105,6 +105,8 @@ jobs:
         run: ./scripts/build-native.sh --host
       - name: Cross-compile arm64 guest binaries
         run: ./scripts/build-native.sh --guest-arm64
+      - name: Verify staged guest binary ELF dependencies (amd64 + arm64)
+        run: ./scripts/check-licenses.sh --guest amd64 --guest arm64
       - name: Cross-compile Android Rust libraries (x86_64 + arm64-v8a)
         run: ./scripts/build-native.sh --android
       - name: Verify signed app catalog
@@ -150,12 +152,18 @@ jobs:
               "lib/arm64-v8a/libcaracal_tracebox.so" \
               "lib/x86_64/libcaracal_tracebox.so" \
               "assets/guest-bins/arm64/usr/local/bin/caracal-compositor" \
-              "assets/guest-bins/amd64/usr/local/bin/caracal-compositor"; do
+              "assets/guest-bins/amd64/usr/local/bin/caracal-compositor" \
+              "assets/licenses/APACHE-2.0.txt" \
+              "assets/licenses/NOTICE.txt"; do
               if ! grep -q "${required}" <<<"${entries}"; then
                 echo "::error::Universal APK ${apk} is missing ${required}"
                 exit 1
               fi
             done
+            if grep -qE 'assets/guest-bins/[^/]+/usr/local/bin/test_' <<<"${entries}"; then
+              echo "::error::Release APK ${apk} must not bundle debug-only test_* guest binaries"
+              exit 1
+            fi
             echo "Verified universal contents (arm64-v8a + x86_64): ${apk}"
           done
           (cd release-dist && sha256sum caracal-* > SHA256SUMS.txt)

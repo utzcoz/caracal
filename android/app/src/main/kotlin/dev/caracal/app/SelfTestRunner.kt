@@ -24,6 +24,11 @@ internal class SelfTestRunner(
         }
 
         for ((name, cmd) in SELF_TEST_CHECKS) {
+            val debugOnlyHelper = DEBUG_ONLY_HELPERS[name]
+            if (debugOnlyHelper != null && !BuildConfig.DEBUG && !File(rootfs, debugOnlyHelper).exists()) {
+                log("check[$name] skipped (debug-only helper not bundled in release build)")
+                continue
+            }
             val res =
                 backend.runCommand(
                     SpawnSpec(
@@ -73,6 +78,12 @@ internal class SelfTestRunner(
     companion object {
         private const val MIN_EXTRACTED_FILES = 100
         private const val POLICY_RC_EXIT_CODE = 101
+
+        private val DEBUG_ONLY_HELPERS: Map<String, String> =
+            mapOf(
+                "shim_ipc" to "usr/local/bin/test_shim",
+                "compat" to "usr/local/bin/test_compat",
+            )
 
         private val SELF_TEST_CHECKS: List<Pair<String, List<String>>> =
             listOf(

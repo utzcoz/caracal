@@ -148,8 +148,13 @@ internal class BridgesDemoRunner(
     private fun verifyV4l2Bridge(rootfs: File, capsDir: File): CameraResult {
         val bin = resolveGuestBinary(rootfs, "test_v4l2_bridge")
         if (bin == null) {
-            log("Bridges: missing test_v4l2_bridge in rootfs")
-            return CameraResult(ok = false, sessions = 0, activeAfter = -1)
+            return if (!BuildConfig.DEBUG) {
+                log("Bridges: test_v4l2_bridge not bundled in release build (skipping)")
+                CameraResult(ok = true, sessions = 0, activeAfter = 0)
+            } else {
+                log("Bridges: missing test_v4l2_bridge in rootfs")
+                CameraResult(ok = false, sessions = 0, activeAfter = -1)
+            }
         }
         val args =
             buildTraceboxArgs(backend, rootfs, capsDir) +

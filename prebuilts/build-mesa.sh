@@ -2,6 +2,8 @@
 set -euo pipefail
 
 # Reproducible build skeleton for Debian 13 (trixie) Mesa with Zink + Freedreno/Virtio Vulkan.
+# License policy: MIT-only configuration (-Dllvm=disabled, -Dvideo-codecs=). Do not enable
+# GPL/patent-encumbered codecs or link libLLVM into redistributed Mesa tarballs.
 # Usage:
 #   MESA_VERSION=25.0.0 MESA_SHA256=<64-hex> ./prebuilts/build-mesa.sh [amd64|arm64]
 # Optional env:
@@ -108,6 +110,16 @@ echo "Building Mesa (${ARCH})..."
 ninja -C "${BUILD_DIR}"
 echo "Installing Mesa (${ARCH}) to ${OUT_DIR}/sysroot..."
 DESTDIR="${OUT_DIR}/sysroot" ninja -C "${BUILD_DIR}" install
+
+if command -v readelf >/dev/null 2>&1 || command -v llvm-readelf >/dev/null 2>&1; then
+    READELF_BIN="$(command -v readelf || command -v llvm-readelf)"
+    while IFS= read -r -d '' so; do
+        if "${READELF_BIN}" -d "${so}" 2>/dev/null | grep -qi 'libLLVM'; then
+            echo "error: ${so} unexpectedly links libLLVM (violates MIT-only Mesa policy)" >&2
+            exit 1
+        fi
+    done < <(find "${OUT_DIR}/sysroot" -type f -name '*.so*' -print0)
+fi
 
 GNU_TAR="$(resolve_gnu_tar)"
 ARCHIVE_XZ="${OUT_DIR}/caracal-mesa-${MESA_VERSION}-${ARCH}.tar.xz"

@@ -89,7 +89,13 @@ internal class CompositorDemoRunner(
                 !ensureRootfs(rootfs) -> null
                 !startHostBroker(sessionDir) -> null
                 compBin == null || clientBin == null -> {
-                    log("CARACAL_COMPOSITOR_FAIL missing compositor=$compBin or client=$clientBin in rootfs")
+                    val msg =
+                        if (clientBin == null && !BuildConfig.DEBUG) {
+                            "CARACAL_COMPOSITOR_FAIL test_wl_client is debug-only and not bundled in release"
+                        } else {
+                            "CARACAL_COMPOSITOR_FAIL missing compositor=$compBin or client=$clientBin in rootfs"
+                        }
+                    log(msg)
                     null
                 }
                 else -> SessionPaths(sessionDir, xdgDir, capsDir, compBin, clientBin)

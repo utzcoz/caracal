@@ -12,6 +12,7 @@ internal enum class LicenseCategory(val label: String) {
 }
 
 internal enum class LicenseTextId {
+    CARACAL_APACHE_WITH_NOTICE,
     APACHE_2_0,
     MIT,
     BSD_3_CLAUSE,
@@ -36,6 +37,7 @@ internal data class LicenseEntry(
 internal object LicenseRepository {
     const val CARACAL_ID = "caracal"
     private const val APACHE_ASSET_PATH = "licenses/APACHE-2.0.txt"
+    private const val NOTICE_ASSET_PATH = "licenses/NOTICE.txt"
 
     private val ENTRIES: List<LicenseEntry> =
         listOf(
@@ -48,7 +50,7 @@ internal object LicenseRepository {
                 spdxId = "Apache-2.0",
                 copyright = "Caracal Contributors",
                 homepageUrl = "https://github.com/utzcoz/caracal",
-                licenseTextId = LicenseTextId.APACHE_2_0,
+                licenseTextId = LicenseTextId.CARACAL_APACHE_WITH_NOTICE,
             ),
             LicenseEntry(
                 id = "androidx-jetpack",
@@ -237,6 +239,8 @@ internal object LicenseRepository {
 
     fun loadLicenseText(context: Context, textId: LicenseTextId): String =
         when (textId) {
+            LicenseTextId.CARACAL_APACHE_WITH_NOTICE ->
+                "${loadNoticeText(context)}\n\n--- APACHE LICENSE 2.0 ---\n\n${readApacheLicense(context)}"
             LicenseTextId.APACHE_2_0 -> readApacheLicense(context)
             LicenseTextId.MIT -> MIT_LICENSE_TEXT
             LicenseTextId.BSD_3_CLAUSE -> BSD_3_CLAUSE_LICENSE_TEXT
@@ -249,6 +253,13 @@ internal object LicenseRepository {
             LicenseTextId.UNICODE_3_0 -> UNICODE_3_0_NOTICE_TEXT
             LicenseTextId.DEBIAN_NOTICE -> DEBIAN_NOTICE_TEXT
             LicenseTextId.LGPL_2_1_NOTICE -> LGPL_2_1_NOTICE_TEXT
+        }
+
+    fun loadNoticeText(context: Context): String =
+        try {
+            context.assets.open(NOTICE_ASSET_PATH).bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } catch (_: IOException) {
+            NOTICE_FALLBACK_TEXT
         }
 
     private fun readApacheLicense(context: Context): String =
@@ -385,6 +396,16 @@ internal object LicenseRepository {
 
         Upstream source code is published at:
             https://www.freedesktop.org/wiki/Software/PulseAudio/
+        """
+            .trimIndent()
+
+    private val NOTICE_FALLBACK_TEXT =
+        """
+        Caracal Desktop Runtime
+        Copyright Caracal Contributors
+
+        Licensed under the Apache License, Version 2.0 (see APACHE-2.0.txt).
+        Third-party notices: see NOTICE in https://github.com/utzcoz/caracal
         """
             .trimIndent()
 
