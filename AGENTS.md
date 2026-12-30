@@ -14,11 +14,11 @@ Caracal is a clean-room, open-source Linux desktop runtime that runs GPU-acceler
 - `crates/` — 100% pure-Rust native workspace (`edition = "2021"`):
   - `caracal-proto`: shared wire protocol, layout asserts, RW-lock, `SCM_RIGHTS`, fuzzer
   - `caracal-loader`: `#![no_std]` static-PIE ELF loader (zero `DT_NEEDED`, `x86_64` + `aarch64`)
-  - `caracal-tracebox`: `ptrace` + `seccomp-BPF` + Landlock + `SIGSYS` + `--anon-exec` + `CRLB` late-binds
-  - `caracal-shim`: `LD_PRELOAD` `cdylib` (`libcaracal_shim.so`: SysV IPC, V4L2 camera, `CARACAL_VIRT_UID`/`GID` fast path)
+  - `caracal-tracebox`: `ptrace` + `seccomp-BPF` + Landlock + `SIGSYS` + `--anon-exec` + `CRLB` late-binds + virtual `/dev/video0` V4L2 bridge
+  - `caracal-shim`: minimal `#![no_std]` `Apache-2.0` `LD_PRELOAD` `cdylib` (`libcaracal_shim.so`: SysV IPC, `SCM_CREDENTIALS`, `CARACAL_VIRT_UID`/`GID` fast path, zero `libgcc_s.so.1`)
   - `caracal-host`: Android JNI `cdylib` (broker, swapchain, `ANativeWindow`, AAudio, bridges)
   - `caracal-gpu`: isolated `:gpu` `CRGS` Vulkan/`AHardwareBuffer` RPC server and probe
-  - `caracal-compositor`: pure-Rust Wayland compositor, quirks, XWayland/IME, clipboard, `caracal-xdg-portal`, `caracal-audio-fwd`
+  - `caracal-compositor`: pure-Rust Wayland compositor, quirks, XWayland/IME, clipboard, `caracal-xdg-portal`, `caracal-audio-fwd` (static `musl` guest helpers)
 - `android/` — Kotlin Android project (Gradle, AGP, Jetpack Compose, Material 3, Robolectric, Android NDK, `play` & `foss` flavors):
   - `:core-protocol`, `:backend-api`, `:backend-tracebox`, `:backend-shizuku`, `:backend-avf`, `:backend-root`, `:gpu-host`, `:bridge-template`, `:app`
 - `catalog/` — Ed25519-signed v2 app store catalog (`catalog.json`, `schema.json`, `catalog.sig`, `pubkey.ed25519`, `verify-catalog.sh`)
@@ -60,8 +60,8 @@ Caracal is a clean-room, open-source Linux desktop runtime that runs GPU-acceler
 Before making or pushing commits, run the matching local checks from `.github/workflows/ci.yml` and `.github/workflows/release.yml`:
 
 1. **`commit-message-check`:** Validate every commit with `./scripts/check-commit-msg.sh --commit HEAD` (and `--range origin/main..HEAD` before finishing).
-2. **`rust-host-and-tests` (any Rust, catalog, or prebuilt change):** Using the latest installed stable toolchain (`+<latest>`, e.g. `+1.99.1`), run `cargo +<latest> fmt --all -- --check`, all three `cargo +<latest> clippy ... -D warnings` commands, all six `cargo +<latest> test -p ...` crates, `./scripts/build-native.sh --host`, `./build/host/caracal-fuzz-proto --seconds 15`, `LD_PRELOAD=./build/host/libcaracal_shim.so ./build/host/test_shim`, `./build/host/test_compositor_host`, `./build/host/test_gpu_host`, `bash -n prebuilts/*.sh scripts/*.sh`, `LD_PRELOAD=./build/host/libcaracal_shim.so ./build/host/test_v4l2_bridge`, and `./catalog/verify-catalog.sh`.
-3. **`android-build` & release lint (any Android, native, or catalog change):** Run `./scripts/build-native.sh --android`, `./catalog/verify-catalog.sh`, and in `android/` run `gradle spotlessCheck detekt :core-protocol:testDebugUnitTest :backend-tracebox:testDebugUnitTest :bridge-template:testDebugUnitTest :backend-shizuku:testDebugUnitTest :backend-avf:testDebugUnitTest :backend-root:testDebugUnitTest :app:testPlayDebugUnitTest :app:lintPlayDebug :app:lintFossDebug :app:lintVitalPlayRelease :app:lintVitalFossRelease :app:assemblePlayDebug :app:assembleFossDebug --no-daemon`.
+2. **`rust-host-and-tests` (any Rust, catalog, or prebuilt change):** Using the latest installed stable toolchain (`+<latest>`, e.g. `+1.101.0`), run `cargo +<latest> fmt --all -- --check`, all three `cargo +<latest> clippy ... -D warnings` commands (plus `cargo +<latest> clippy --release -p caracal-shim --lib -- -D warnings`), all `cargo +<latest> test -p ...` crates, `./scripts/build-native.sh --host`, `./build/host/caracal-fuzz-proto --seconds 15`, `LD_PRELOAD=./build/host/libcaracal_shim.so ./build/host/test_shim`, `./build/host/test_compositor_host`, `./build/host/test_gpu_host`, `bash -n prebuilts/*.sh scripts/*.sh`, `CARACAL_CAPS_DIR="$(mktemp -d)" ./build/host/libcaracal_tracebox.so -r / -l ./build/host/libcaracal_loader.so -- ./build/host/test_v4l2_bridge`, `./scripts/check-licenses.sh --rust --elf`, and `./catalog/verify-catalog.sh`.
+3. **`android-build` & release lint (any Android, native, or catalog change):** Run `./scripts/build-native.sh --android`, `./catalog/verify-catalog.sh`, and in `android/` run `gradle spotlessCheck detekt :app:checkReleaseLicenses :core-protocol:testDebugUnitTest :backend-tracebox:testDebugUnitTest :bridge-template:testDebugUnitTest :backend-shizuku:testDebugUnitTest :backend-avf:testDebugUnitTest :backend-root:testDebugUnitTest :app:testPlayDebugUnitTest :app:lintPlayDebug :app:lintFossDebug :app:lintVitalPlayRelease :app:lintVitalFossRelease :app:assemblePlayDebug :app:assembleFossDebug --no-daemon`.
 
 ## Build, Lint & Test Commands
 
