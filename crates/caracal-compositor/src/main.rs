@@ -1520,6 +1520,17 @@ fn encode_toplevel_states(w: i32, h: i32, is_maximized: bool, is_fullscreen: boo
     out
 }
 
+fn empty_commit_actions(
+    initial_configure_sent: bool,
+    has_toplevel: bool,
+    present_ready: bool,
+    created: bool,
+) -> (bool, bool) {
+    let send_init_cfg = !initial_configure_sent && has_toplevel;
+    let fire_callbacks = present_ready || !created;
+    (send_init_cfg, fire_callbacks)
+}
+
 fn compute_crop_rect(
     buf_w: u32,
     buf_h: u32,
@@ -3800,11 +3811,24 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                     win.active_callbacks.append(&mut p);
                     let pb = win.pending_buffer.take();
                     match pb {
-                        None => (
-                            None,
-                            !win.initial_configure_sent && win.xdg_toplevel.is_some(),
-                            win.present_ready,
-                        ),
+                        None => {
+                            let (init_cfg, fire_empty) = empty_commit_actions(
+                                win.initial_configure_sent,
+                                win.xdg_toplevel.is_some(),
+                                win.present_ready,
+                                win.created,
+                            );
+                            (None, init_cfg, fire_empty)
+                        }
+                        Some(None) => {
+                            let (init_cfg, fire_empty) = empty_commit_actions(
+                                win.initial_configure_sent,
+                                win.xdg_toplevel.is_some(),
+                                win.present_ready,
+                                win.created,
+                            );
+                            (Some(None), init_cfg, fire_empty)
+                        }
                         Some(b) => (Some(b), false, false),
                     }
                 };
@@ -3903,6 +3927,9 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                 }
 
                 let Some(buffer) = pending_buf.unwrap() else {
+                    if should_send_init_cfg {
+                        state.send_toplevel_configure(win_id, 0, 0);
+                    }
                     let unmap_xw = state.windows.get(&win_id).is_some_and(|win| {
                         win.is_xwayland_surface && win.xdg_toplevel.is_none() && win.created
                     });
@@ -3916,8 +3943,10 @@ impl Dispatch<wl_surface::WlSurface, u64> for CompState {
                             win.destroyed_sent = false;
                         }
                     }
-                    if let Some(win) = state.windows.get_mut(&win_id) {
-                        win.fire_active_callbacks(now_ms);
+                    if should_fire_empty || unmap_xw {
+                        if let Some(win) = state.windows.get_mut(&win_id) {
+                            win.fire_active_callbacks(now_ms);
+                        }
                     }
                     return;
                 };
@@ -6291,5 +6320,31 @@ mod tests {
             Some(gpu_ref)
         );
         assert_eq!(from_bytes_copy::<PresentDamage>(&buf[64..96]), Some(dmg));
+    }
+
+    #[test]
+    fn empty_commit_actions_cover_initial_configure_and_pre_first_frame_callbacks() {
+        // Before initial configure on a toplevel: send configure and fire callbacks.
+        assert_eq!(
+            empty_commit_actions(false, true, false, false),
+            (true, true)
+        );
+        // Already configured, not yet created: do not resend configure, still fire callbacks.
+        assert_eq!(
+            empty_commit_actions(true, true, false, false),
+            (false, true)
+        );
+        // Created but waiting for present.sock handshake: defer callbacks until present_ready.
+        assert_eq!(
+            empty_commit_actions(true, true, false, true),
+            (false, false)
+        );
+        // Created and present_ready: fire callbacks immediately.
+        assert_eq!(empty_commit_actions(true, true, true, true), (false, true));
+        // Non-toplevel uncreated surface: never send toplevel configure, still fire callbacks.
+        assert_eq!(
+            empty_commit_actions(false, false, false, false),
+            (false, true)
+        );
     }
 }
