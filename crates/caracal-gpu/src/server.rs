@@ -1101,6 +1101,7 @@ const RX_SCRATCH_SHRINK_THRESHOLD: usize = 256 * 1024;
 
 fn handle_client(sock_fd: RawFd, shared: Arc<SharedState>) {
     let _guard = ActiveClientGuard::new(Arc::clone(&shared));
+    set_socket_rcvtimeo(sock_fd, CLIENT_POLL_MS);
     let client_id = shared.next_client_id.fetch_add(1, Ordering::Relaxed);
     let mut state = ClientState::new(client_id);
     let mut rx_scratch: Vec<u8> = Vec::new();
@@ -1122,12 +1123,7 @@ fn handle_client(sock_fd: RawFd, shared: Arc<SharedState>) {
                     if payload_len == 0 {
                         ok_resp(0, 0, 0)
                     } else if let Some(dst) = res.as_mut_slice() {
-                        if !recv_exact_capturing_fd(
-                            sock_fd,
-                            &mut dst[offset..end],
-                            &shared.stop_flag,
-                            &mut recvd_fd,
-                        ) {
+                        if !recv_exact_no_fds(sock_fd, &mut dst[offset..end], &shared.stop_flag) {
                             close_fd_opt(&mut recvd_fd);
                             break;
                         }
@@ -1135,11 +1131,10 @@ fn handle_client(sock_fd: RawFd, shared: Arc<SharedState>) {
                         ok_resp(payload_len as u64, 0, 0)
                     } else {
                         rx_scratch.resize(payload_len, 0);
-                        if !recv_exact_capturing_fd(
+                        if !recv_exact_no_fds(
                             sock_fd,
                             &mut rx_scratch[..payload_len],
                             &shared.stop_flag,
-                            &mut recvd_fd,
                         ) {
                             close_fd_opt(&mut recvd_fd);
                             break;
@@ -1752,28 +1747,42 @@ fn handle_transfer_from_host(
     (ok_resp(bytes.len() as u64, 0, bytes.len()), bytes, None)
 }
 
-fn wait_readable(sock_fd: RawFd, stop_flag: &AtomicBool) -> bool {
-    loop {
+fn set_socket_rcvtimeo(sock_fd: RawFd, timeout_ms: i32) {
+    let tv = libc::timeval {
+        tv_sec: (timeout_ms / 1000) as _,
+        tv_usec: ((timeout_ms % 1000) * 1000) as _,
+    };
+    unsafe {
+        let _ = libc::setsockopt(
+            sock_fd,
+            libc::SOL_SOCKET,
+            libc::SO_RCVTIMEO,
+            (&tv as *const libc::timeval).cast(),
+            size_of::<libc::timeval>() as libc::socklen_t,
+        );
+    }
+}
+
+fn recv_exact_no_fds(sock_fd: RawFd, buf: &mut [u8], stop_flag: &AtomicBool) -> bool {
+    let mut off = 0usize;
+    while off < buf.len() {
         if stop_flag.load(Ordering::Acquire) {
             return false;
         }
-        let mut pfd = libc::pollfd {
-            fd: sock_fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let prc = unsafe { libc::poll(&mut pfd, 1, CLIENT_POLL_MS) };
-        if prc < 0 {
-            if last_errno() == libc::EINTR {
+        let n = unsafe { libc::recv(sock_fd, buf[off..].as_mut_ptr().cast(), buf.len() - off, 0) };
+        if n > 0 {
+            off += n as usize;
+        } else if n == 0 {
+            return false;
+        } else {
+            let e = last_errno();
+            if e == libc::EINTR || e == libc::EAGAIN || e == libc::EWOULDBLOCK {
                 continue;
             }
             return false;
         }
-        if prc == 0 {
-            continue;
-        }
-        return (pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0;
     }
+    true
 }
 
 fn recv_exact_capturing_fd(
@@ -1784,12 +1793,14 @@ fn recv_exact_capturing_fd(
 ) -> bool {
     let mut off = 0usize;
     while off < buf.len() {
-        if !wait_readable(sock_fd, stop_flag) {
+        if stop_flag.load(Ordering::Acquire) {
             return false;
         }
         let mut fds = [-1 as RawFd; 4];
-        let Ok((n, fd_count)) = recv_with_fds(sock_fd, &mut buf[off..], &mut fds) else {
-            return false;
+        let (n, fd_count) = match recv_with_fds(sock_fd, &mut buf[off..], &mut fds) {
+            Ok(res) => res,
+            Err(e) if e == -libc::EAGAIN || e == -libc::EWOULDBLOCK => continue,
+            Err(_) => return false,
         };
         for &fd in &fds[..fd_count] {
             if captured_fd.is_none() && fd >= 0 {
