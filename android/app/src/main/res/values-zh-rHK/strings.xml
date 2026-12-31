@@ -76,6 +76,9 @@
     <string name="badge_available">可安裝</string>
     <string name="uninstall_dialog_title">解除安裝 %1$s？</string>
     <string name="uninstall_dialog_body">這會從你的 Linux 環境中移除已安裝的軟件包，主目錄中的個人檔案將會保留。</string>
+    <string name="external_deb_dialog_title">從第三方來源安裝 %1$s？</string>
+    <string name="external_deb_dialog_body">此應用程式將直接從 %1$s 下載官方 Debian 軟件庫以外的 Debian 軟件包。僅在你信任該廠商並同意其條款時繼續。</string>
+    <string name="external_deb_dialog_confirm">繼續安裝</string>
 
     <!-- Store & Categories -->
     <string name="store_title">應用程式商店</string>

@@ -107,6 +107,7 @@ internal fun StoreScreen(
     var selectedAppId by remember { mutableStateOf<String?>(null) }
     var dialogApp by remember { mutableStateOf<CatalogManager.CatalogApp?>(null) }
     var pendingUninstall by remember { mutableStateOf<CatalogManager.CatalogApp?>(null) }
+    var pendingExternalInstall by remember { mutableStateOf<Pair<CatalogManager.CatalogApp, String>?>(null) }
 
     val context = LocalContext.current
     val filteredApps =
@@ -137,7 +138,12 @@ internal fun StoreScreen(
         AppActionCallbacks(
             onInstall = { app ->
                 selectedAppId = app.id
-                actions.onInstall(app)
+                val debUrl = if (app.supports(hostArch)) app.resolveFor(hostArch).debUrl else null
+                if (debUrl != null) {
+                    pendingExternalInstall = app to DebUrlResolver.extractVendorHost(debUrl)
+                } else {
+                    actions.onInstall(app)
+                }
             },
             onUninstall = { app ->
                 selectedAppId = app.id
@@ -157,6 +163,18 @@ internal fun StoreScreen(
             onConfirm = {
                 pendingUninstall = null
                 actions.onUninstall(app)
+            },
+        )
+    }
+
+    pendingExternalInstall?.let { (app, vendorHost) ->
+        ExternalDebInstallConfirmationDialog(
+            app = app,
+            vendorHost = vendorHost,
+            onDismiss = { pendingExternalInstall = null },
+            onConfirm = {
+                pendingExternalInstall = null
+                actions.onInstall(app)
             },
         )
     }

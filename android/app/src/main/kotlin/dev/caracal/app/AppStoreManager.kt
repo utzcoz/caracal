@@ -1149,7 +1149,7 @@ private object StorePackages {
         val debFile = File(stageDir, "${spec.app.id}-${spec.hostArch.catalogArch}.deb")
         return try {
             onOutput("Downloading ${spec.app.name} (${spec.hostArch.catalogArch})...")
-            downloadDeb(debUrl, debFile)
+            downloadDeb(debUrl, debFile, spec.debSha256)
             val guestDeb = "${AppStoreManager.GUEST_STAGE_DIR}/${debFile.name}"
             val archOpt = AppStoreManager.shellQuote("APT::Architecture=${spec.hostArch.debianArch}")
             val optionalCmd = buildOptionalExtrasCommand(resolveExtraRuntimePackages(spec), archOpt)
@@ -1188,12 +1188,13 @@ private object StorePackages {
                 "fi; done)"
         }
 
-    private fun downloadDeb(urlString: String, target: File) {
+    private fun downloadDeb(urlString: String, target: File, expectedSha256: String?) {
         DebUrlResolver.resolveAndDownloadDeb(
             urlString = urlString,
             target = target,
             connectTimeoutMs = CONNECT_TIMEOUT_MS,
             readTimeoutMs = READ_TIMEOUT_MS,
+            expectedSha256 = expectedSha256,
         )
     }
 }

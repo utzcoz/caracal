@@ -15,6 +15,7 @@ object CatalogManager {
         val packages: List<String>? = null,
         val exec: String? = null,
         val debUrl: String? = null,
+        val debSha256: String? = null,
     )
 
     data class ResolvedAppSpec(
@@ -23,6 +24,7 @@ object CatalogManager {
         val packages: List<String>,
         val exec: String,
         val debUrl: String?,
+        val debSha256: String? = null,
     )
 
     data class CatalogApp(
@@ -51,6 +53,7 @@ object CatalogManager {
                 packages = resolvedPackages,
                 exec = resolvedExec,
                 debUrl = override?.debUrl?.takeIf { it.isNotBlank() },
+                debSha256 = override?.debSha256?.takeIf { it.isNotBlank() },
             )
         }
     }
@@ -161,7 +164,14 @@ object CatalogManager {
                 val packages = parseStringList(entry["packages"]).takeIf { it.isNotEmpty() }
                 val exec = (entry["exec"] as? String)?.takeIf { it.isNotBlank() }
                 val debUrl = (entry["debUrl"] as? String)?.takeIf { it.isNotBlank() }
-                map[arch] = ArchPackageSpec(packages = packages, exec = exec, debUrl = debUrl)
+                val debSha256 = (entry["debSha256"] as? String)?.takeIf { it.isNotBlank() }
+                map[arch] =
+                    ArchPackageSpec(
+                        packages = packages,
+                        exec = exec,
+                        debUrl = debUrl,
+                        debSha256 = debSha256,
+                    )
             }
         }
         return map

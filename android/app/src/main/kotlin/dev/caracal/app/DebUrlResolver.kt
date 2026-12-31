@@ -9,6 +9,7 @@ import java.io.PushbackInputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.security.MessageDigest
 import java.util.Locale
 
 internal object DebUrlResolver {
@@ -23,6 +24,7 @@ internal object DebUrlResolver {
             '>'.code.toByte(),
             '\n'.code.toByte(),
         )
+    const val MAX_DEB_BYTES: Long = 512L * 1024L * 1024L
     private const val MAX_JSON_DEPTH = 2
     private const val MAX_JSON_BYTES = 2 * 1024 * 1024
     private const val READ_BUF_BYTES = 8192
@@ -53,6 +55,12 @@ internal object DebUrlResolver {
         return host == QQ_DL_HOST && !uri.rawQuery.orEmpty().contains("sign=")
     }
 
+    fun extractVendorHost(urlString: String): String {
+        val (base, _) = splitUrlFragment(urlString.trim())
+        val host = runCatching { URI(base).host }.getOrNull()?.lowercase(Locale.ROOT)
+        return host?.takeIf { it.isNotBlank() } ?: base
+    }
+
     fun extractDownloadUrlFromJson(jsonText: String, fragmentPath: String?): String? {
         val root = runCatching { CatalogJson.parseObject(jsonText) }.getOrNull() ?: return null
         val candidate =
@@ -65,7 +73,7 @@ internal object DebUrlResolver {
                     ?: (root["download_link"] as? String)
                     ?: (root["url"] as? String)
             }
-        return validateHttpUrl(candidate)
+        return validateHttpsUrl(candidate)
     }
 
     fun resolveAndDownloadDeb(
@@ -73,6 +81,7 @@ internal object DebUrlResolver {
         target: File,
         connectTimeoutMs: Int,
         readTimeoutMs: Int,
+        expectedSha256: String? = null,
     ) {
         var currentUrl = urlString
         var jsonSteps = 0
@@ -91,6 +100,7 @@ internal object DebUrlResolver {
                     target = target,
                     connectTimeoutMs = connectTimeoutMs,
                     readTimeoutMs = readTimeoutMs,
+                    expectedSha256 = expectedSha256,
                 ) ?: return
             jsonSteps++
             if (jsonSteps > MAX_JSON_DEPTH) {
@@ -100,14 +110,22 @@ internal object DebUrlResolver {
         }
     }
 
+    internal fun copyBoundedAndHash(
+        input: InputStream,
+        target: File,
+        maxBytes: Long = MAX_DEB_BYTES,
+        expectedSha256: String? = null,
+    ): String = copyBoundedAndHashInternal(input, target, maxBytes, expectedSha256)
+
     private fun fetchDebOrNextUrl(
         requestUrl: String,
         fragment: String?,
         target: File,
         connectTimeoutMs: Int,
         readTimeoutMs: Int,
+        expectedSha256: String?,
     ): String? {
-        val conn = openConnection(requestUrl, connectTimeoutMs, readTimeoutMs)
+        val conn = openHttpsConnection(requestUrl, connectTimeoutMs, readTimeoutMs)
         try {
             val code = conn.responseCode
             if (code !in HTTP_OK_START..HTTP_OK_END) {
@@ -126,10 +144,10 @@ internal object DebUrlResolver {
             return if (isJson) {
                 val jsonText = readBoundedUtf8(pushback)
                 extractDownloadUrlFromJson(jsonText, fragment)
-                    ?: throw IOException("No valid download URL in JSON response from $requestUrl")
+                    ?: throw IOException("No valid HTTPS download URL in JSON response from $requestUrl")
             } else {
                 checkDebHeader(header, headerLen, requestUrl)
-                FileOutputStream(target).use { output -> pushback.copyTo(output) }
+                copyBoundedAndHashInternal(pushback, target, MAX_DEB_BYTES, expectedSha256)
                 null
             }
         } finally {
@@ -144,37 +162,28 @@ internal object DebUrlResolver {
     }
 
     private fun signQqUrl(rawUrl: String, connectTimeoutMs: Int, readTimeoutMs: Int): String {
-        val conn = openConnection(QQ_SIGN_ENDPOINT, connectTimeoutMs, readTimeoutMs)
-        conn.requestMethod = "POST"
-        conn.doOutput = true
-        conn.setRequestProperty("Content-Type", "application/json")
-        conn.setRequestProperty("x-oidb", QQ_OIDB_HEADER)
+        val escaped = rawUrl.replace("\\", "\\\\").replace("\"", "\\\"")
+        val payload = "{\"url\":\"$escaped\"}".toByteArray(Charsets.UTF_8)
+        val conn =
+            openHttpsConnection(QQ_SIGN_ENDPOINT, connectTimeoutMs, readTimeoutMs) { c ->
+                c.requestMethod = "POST"
+                c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/json")
+                c.setRequestProperty("x-oidb", QQ_OIDB_HEADER)
+                c.outputStream.use { it.write(payload) }
+            }
         try {
-            val escaped = rawUrl.replace("\\", "\\\\").replace("\"", "\\\"")
-            val payload = "{\"url\":\"$escaped\"}".toByteArray(Charsets.UTF_8)
-            conn.outputStream.use { it.write(payload) }
             val code = conn.responseCode
             if (code !in HTTP_OK_START..HTTP_OK_END) {
                 throw IOException("HTTP $code signing QQ download URL")
             }
             val body = conn.inputStream.use { readBoundedUtf8(it) }
             return extractDownloadUrlFromJson(body, "data.url")
-                ?: throw IOException("QQ UrlSign response did not include a signed data.url")
+                ?: throw IOException("QQ UrlSign response did not include a signed HTTPS data.url")
         } finally {
             conn.disconnect()
         }
     }
-
-    private fun openConnection(
-        urlString: String,
-        connectTimeoutMs: Int,
-        readTimeoutMs: Int,
-    ): HttpURLConnection =
-        (URL(urlString).openConnection() as HttpURLConnection).apply {
-            instanceFollowRedirects = true
-            connectTimeout = connectTimeoutMs
-            readTimeout = readTimeoutMs
-        }
 
     private fun readBoundedUtf8(input: InputStream): String {
         val out = ByteArrayOutputStream()
@@ -193,6 +202,108 @@ internal object DebUrlResolver {
     }
 }
 
+private val DEB_SHA256_REGEX = Regex("^[0-9a-fA-F]{64}$")
+private val DEB_REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+private const val DEB_MAX_REDIRECTS = 5
+private const val DEB_COPY_BUF_BYTES = 8192
+
+private fun normalizeExpectedSha256(expectedSha256: String?): String? {
+    val normalized = expectedSha256?.trim()?.takeIf { it.isNotEmpty() }?.lowercase(Locale.ROOT)
+    if (normalized != null && !DEB_SHA256_REGEX.matches(normalized)) {
+        throw SecurityException("Invalid expected SHA-256 digest: $normalized")
+    }
+    return normalized
+}
+
+private fun copyBoundedAndHashInternal(
+    input: InputStream,
+    target: File,
+    maxBytes: Long,
+    expectedSha256: String?,
+): String {
+    val normalizedExpected = normalizeExpectedSha256(expectedSha256)
+    val digest = MessageDigest.getInstance("SHA-256")
+    val buf = ByteArray(DEB_COPY_BUF_BYTES)
+    var total = 0L
+    try {
+        FileOutputStream(target).use { output ->
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > maxBytes) {
+                    throw IOException("Debian archive exceeded $maxBytes bytes")
+                }
+                digest.update(buf, 0, n)
+                output.write(buf, 0, n)
+            }
+        }
+    } catch (e: IOException) {
+        target.delete()
+        throw e
+    }
+    return verifyDigestOrDelete(target, digest, normalizedExpected)
+}
+
+private fun verifyDigestOrDelete(
+    target: File,
+    digest: MessageDigest,
+    normalizedExpected: String?,
+): String {
+    val actual = digest.digest().joinToString("") { "%02x".format(it) }
+    if (normalizedExpected != null && actual != normalizedExpected) {
+        target.delete()
+        throw SecurityException("SHA-256 mismatch: expected $normalizedExpected, got $actual")
+    }
+    return actual
+}
+
+private fun openHttpsConnection(
+    urlString: String,
+    connectTimeoutMs: Int,
+    readTimeoutMs: Int,
+    configure: (HttpURLConnection) -> Unit = {},
+): HttpURLConnection {
+    var current = urlString
+    var redirects = 0
+    while (true) {
+        requireHttpsUrl(current)
+        val conn =
+            (URL(current).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
+            }
+        val code = openAndReadCode(conn, configure)
+        if (code !in DEB_REDIRECT_CODES) return conn
+        val location = conn.getHeaderField("Location").orEmpty()
+        conn.disconnect()
+        if (location.isBlank() || redirects >= DEB_MAX_REDIRECTS) {
+            throw IOException("Invalid or excessive redirect ($code) for $current")
+        }
+        current = URI(current).resolve(location).toString()
+        redirects++
+    }
+}
+
+private fun requireHttpsUrl(url: String) {
+    if (validateHttpsUrl(url) == null) {
+        throw IOException("Refusing non-HTTPS URL: $url")
+    }
+}
+
+private fun openAndReadCode(
+    conn: HttpURLConnection,
+    configure: (HttpURLConnection) -> Unit,
+): Int =
+    try {
+        configure(conn)
+        conn.responseCode
+    } catch (e: IOException) {
+        conn.disconnect()
+        throw e
+    }
+
 private fun walkJsonPath(root: Map<*, *>, path: String): String? {
     var current: Any? = root
     for (segment in path.split('.')) {
@@ -203,11 +314,11 @@ private fun walkJsonPath(root: Map<*, *>, path: String): String? {
     return current as? String
 }
 
-private fun validateHttpUrl(raw: String?): String? {
+private fun validateHttpsUrl(raw: String?): String? {
     val trimmed = raw?.trim().orEmpty()
     val uri = if (trimmed.isNotEmpty()) runCatching { URI(trimmed) }.getOrNull() else null
     val scheme = uri?.scheme?.lowercase(Locale.ROOT)
-    return trimmed.takeIf { (scheme == "https" || scheme == "http") && !uri.host.isNullOrBlank() }
+    return trimmed.takeIf { scheme == "https" && !uri.host.isNullOrBlank() }
 }
 
 private fun isJsonObjectStart(header: ByteArray, length: Int): Boolean {

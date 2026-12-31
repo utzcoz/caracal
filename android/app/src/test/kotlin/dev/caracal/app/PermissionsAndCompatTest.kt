@@ -1,6 +1,7 @@
 package dev.caracal.app
 
 import android.content.Context
+import android.content.Intent
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -34,8 +35,20 @@ class PermissionsAndCompatTest {
         assertTrue(mainManifest.contains("android.hardware.camera"))
         assertTrue(mainManifest.contains("android.hardware.microphone"))
         assertTrue(mainManifest.contains(".PortalFileChooserActivity"))
+        assertTrue(mainManifest.contains("android:networkSecurityConfig=\"@xml/network_security_config\""))
         assertTrue(mainManifest.contains("MANAGE_EXTERNAL_STORAGE"))
         assertTrue(mainManifest.contains("REQUEST_INSTALL_PACKAGES"))
+
+        val netConfig = locateManifest("src/main/res/xml/network_security_config.xml").readText()
+        assertTrue(netConfig.contains("cleartextTrafficPermitted=\"false\""))
+    }
+
+    @Test
+    fun autostartIntentsAreGatedToDebugBuilds() {
+        val intent = Intent().putExtra("autostart_showcase_test", true)
+        assertFalse(hasAutostartIntent(intent, debugBuild = false))
+        assertTrue(hasAutostartIntent(intent, debugBuild = true))
+        assertFalse(hasAutostartIntent(Intent(), debugBuild = true))
     }
 
     @Test

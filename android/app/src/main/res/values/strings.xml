@@ -78,6 +78,9 @@
     <string name="badge_available">Available</string>
     <string name="uninstall_dialog_title">Uninstall %1$s?</string>
     <string name="uninstall_dialog_body">This removes the installed package from your Linux environment. Personal files in your home folder are preserved.</string>
+    <string name="external_deb_dialog_title">Install %1$s from third-party source?</string>
+    <string name="external_deb_dialog_body">This app downloads a Debian package directly from %1$s outside official Debian repositories. Only continue if you trust the vendor and agree to their terms.</string>
+    <string name="external_deb_dialog_confirm">Continue install</string>
 
     <!-- Store & Categories -->
     <string name="store_title">App Store</string>

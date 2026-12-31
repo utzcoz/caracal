@@ -1,5 +1,9 @@
 package dev.caracal.app
 
+import java.io.ByteArrayInputStream
+import java.io.IOException
+import java.nio.file.Files
+import java.security.MessageDigest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -123,7 +127,17 @@ class AppStoreManagerTest {
 
         val badScheme = """{"data":{"download_link":"file:///etc/passwd"}}"""
         assertEquals(null, DebUrlResolver.extractDownloadUrlFromJson(badScheme, null))
+        val httpScheme = """{"data":{"download_link":"http://example.com/app.deb"}}"""
+        assertEquals(null, DebUrlResolver.extractDownloadUrlFromJson(httpScheme, null))
         assertEquals(null, DebUrlResolver.extractDownloadUrlFromJson("not json", null))
+
+        assertEquals(
+            "qq-web.cdn-go.cn",
+            DebUrlResolver.extractVendorHost(
+                "https://qq-web.cdn-go.cn/im.qq.com_new/latest/rainbow/pcConfig.json" +
+                    "#Linux.x64DownloadUrl.deb",
+            ),
+        )
 
         assertTrue(DebUrlResolver.needsQqUrlSign("https://qqdl.gtimg.cn/qqfile/QQ_amd64.deb"))
         assertFalse(DebUrlResolver.needsQqUrlSign("https://qqdl.gtimg.cn/qqfile/QQ_amd64.deb?sign=abc&t=1"))
@@ -133,5 +147,57 @@ class AppStoreManagerTest {
         assertTrue(DebUrlResolver.isDebArchiveHeader(validMagic, validMagic.size))
         assertFalse(DebUrlResolver.isDebArchiveHeader("{\"data\":".toByteArray(Charsets.US_ASCII), 8))
         assertFalse(DebUrlResolver.isDebArchiveHeader(validMagic, 4))
+    }
+
+    @Test
+    fun debUrlResolverEnforcesBoundedSizeAndSha256() {
+        val dir = Files.createTempDirectory("caracal-deb-hash-").toFile()
+        try {
+            val payload = "!<arch>\ndemo-deb-payload".toByteArray(Charsets.US_ASCII)
+            val expected =
+                MessageDigest.getInstance("SHA-256").digest(payload).joinToString("") { "%02x".format(it) }
+            val okTarget = dir.resolve("ok.deb")
+            val actual =
+                DebUrlResolver.copyBoundedAndHash(
+                    ByteArrayInputStream(payload),
+                    okTarget,
+                    maxBytes = 1024L,
+                    expectedSha256 = expected,
+                )
+            assertEquals(expected, actual)
+            assertTrue(okTarget.isFile)
+
+            val badHashTarget = dir.resolve("bad-hash.deb")
+            val wrongHash = "0".repeat(64)
+            var hashFailed = false
+            try {
+                DebUrlResolver.copyBoundedAndHash(
+                    ByteArrayInputStream(payload),
+                    badHashTarget,
+                    maxBytes = 1024L,
+                    expectedSha256 = wrongHash,
+                )
+            } catch (_: SecurityException) {
+                hashFailed = true
+            }
+            assertTrue(hashFailed)
+            assertFalse(badHashTarget.exists())
+
+            val bigTarget = dir.resolve("big.deb")
+            var sizeFailed = false
+            try {
+                DebUrlResolver.copyBoundedAndHash(
+                    ByteArrayInputStream(payload),
+                    bigTarget,
+                    maxBytes = 8L,
+                )
+            } catch (_: IOException) {
+                sizeFailed = true
+            }
+            assertTrue(sizeFailed)
+            assertFalse(bigTarget.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

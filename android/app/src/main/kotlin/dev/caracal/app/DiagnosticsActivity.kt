@@ -66,8 +66,11 @@ import java.io.IOException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
-internal fun hasAutostartIntent(intent: Intent?): Boolean {
-    if (intent == null) return false
+internal fun hasAutostartIntent(
+    intent: Intent?,
+    debugBuild: Boolean = BuildConfig.DEBUG,
+): Boolean {
+    if (!debugBuild || intent == null) return false
     val keys =
         listOf(
             "autostart_media_capture",
@@ -88,7 +91,9 @@ internal fun dispatchAutostartIntent(
     executor: ExecutorService,
     appendLog: (String) -> Unit,
     runInPty: (String) -> Pair<Int, String>,
+    debugBuild: Boolean = BuildConfig.DEBUG,
 ) {
+    if (!debugBuild) return
     val intent = activity.intent ?: return
     val ctx = activity.applicationContext
     when {

@@ -83,11 +83,32 @@ object DebianMirrorConfig {
     private const val SIGNED_BY_PATH = "/usr/share/keyrings/debian-archive-keyring.pgp"
     private const val APT_SOURCES_REL = "etc/apt/sources.list.d/debian.sources"
     private const val LEGACY_SOURCES_REL = "etc/apt/sources.list"
+    private const val CA_CERTS_REL = "etc/ssl/certs/ca-certificates.crt"
     private const val APT_USER_AGENT = "Debian APT-HTTP/1.3 (2.9.30) non-interactive"
     private const val DEFAULT_PROBE_TIMEOUT_MS = 4_000
     private const val HTTP_OK_START = 200
     private const val HTTP_REDIRECT_END = 399
     private const val NANOS_PER_MS = 1_000_000L
+    private val BUILT_IN_HTTPS_HOSTS =
+        setOf(
+            "deb.debian.org",
+            "mirrors.tuna.tsinghua.edu.cn",
+            "mirrors.ustc.edu.cn",
+            "mirrors.aliyun.com",
+            "mirrors.bfsu.edu.cn",
+            "mirrors.cloud.tencent.com",
+            "mirrors.nju.edu.cn",
+        )
+
+    fun upgradeBuiltInUriToHttps(raw: String): String {
+        val trimmed = raw.trim()
+        val parsed = runCatching { URI(trimmed) }.getOrNull()
+        val host = parsed?.host?.lowercase()
+        val upgrade = parsed?.scheme?.lowercase() == "http" && host != null && host in BUILT_IN_HTTPS_HOSTS
+        return if (upgrade) "https://" + trimmed.removePrefix("http://").removePrefix("HTTP://") else trimmed
+    }
+
+    fun hasCaCertificates(rootfsDir: File): Boolean = File(rootfsDir, CA_CERTS_REL).isFile
 
     fun isValidHttpUrl(raw: String): Boolean {
         val trimmed = raw.trim()
@@ -160,9 +181,14 @@ object DebianMirrorConfig {
         return candidates.toList()
     }
 
-    fun formatDebianSources(selection: DebianMirrorSelection): String {
-        val aptUri = effectiveAptUri(selection)
-        val securityUri = effectiveSecurityUri(selection)
+    fun formatDebianSources(
+        selection: DebianMirrorSelection,
+        useHttpsForBuiltIn: Boolean = false,
+    ): String {
+        val rawAptUri = effectiveAptUri(selection)
+        val rawSecurityUri = effectiveSecurityUri(selection)
+        val aptUri = if (useHttpsForBuiltIn) upgradeBuiltInUriToHttps(rawAptUri) else rawAptUri
+        val securityUri = if (useHttpsForBuiltIn) upgradeBuiltInUriToHttps(rawSecurityUri) else rawSecurityUri
         return buildString {
             appendLine("Types: deb")
             appendLine("URIs: $aptUri")
@@ -180,7 +206,11 @@ object DebianMirrorConfig {
 
     fun applyAptSources(rootfsDir: File, selection: DebianMirrorSelection) {
         val sourcesFile = File(rootfsDir, APT_SOURCES_REL)
-        SubsystemMigrator.writeTextAtomic(sourcesFile, formatDebianSources(selection))
+        val useHttps = hasCaCertificates(rootfsDir)
+        SubsystemMigrator.writeTextAtomic(
+            sourcesFile,
+            formatDebianSources(selection, useHttpsForBuiltIn = useHttps),
+        )
         val legacyFile = File(rootfsDir, LEGACY_SOURCES_REL)
         if (legacyFile.isFile && isDefaultOrCommentOnlySourcesList(legacyFile)) {
             SubsystemMigrator.writeTextAtomic(
@@ -192,7 +222,8 @@ object DebianMirrorConfig {
 
     fun probeLatencyMs(aptUri: String, timeoutMs: Int = DEFAULT_PROBE_TIMEOUT_MS): Long? {
         if (!isValidHttpUrl(aptUri)) return null
-        val url = "${normalizeUrl(aptUri)}/dists/trixie/InRelease"
+        val normalized = upgradeBuiltInUriToHttps(normalizeUrl(aptUri))
+        val url = "$normalized/dists/trixie/InRelease"
         val startNs = System.nanoTime()
         return try {
             val conn = URL(url).openConnection() as HttpURLConnection

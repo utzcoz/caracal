@@ -132,4 +132,38 @@ class DebianMirrorConfigTest {
             rootfs.deleteRecursively()
         }
     }
+
+    @Test
+    fun upgradesBuiltInMirrorsToHttpsWhenCaCertificatesPresent() {
+        assertEquals(
+            "https://deb.debian.org/debian",
+            DebianMirrorConfig.upgradeBuiltInUriToHttps("http://deb.debian.org/debian"),
+        )
+        assertEquals(
+            "https://mirrors.tuna.tsinghua.edu.cn/debian",
+            DebianMirrorConfig.upgradeBuiltInUriToHttps("http://mirrors.tuna.tsinghua.edu.cn/debian"),
+        )
+        assertEquals(
+            "http://custom.internal/debian",
+            DebianMirrorConfig.upgradeBuiltInUriToHttps("http://custom.internal/debian"),
+        )
+
+        val rootfs = Files.createTempDirectory("caracal-mirror-https-").toFile()
+        try {
+            val sel = DebianMirrorSelection(preset = DebianMirrorPreset.TUNA)
+            DebianMirrorConfig.applyAptSources(rootfs, sel)
+            val httpSources = File(rootfs, "etc/apt/sources.list.d/debian.sources").readText(Charsets.UTF_8)
+            assertTrue(httpSources.contains("URIs: http://mirrors.tuna.tsinghua.edu.cn/debian"))
+
+            val caBundle = File(rootfs, "etc/ssl/certs/ca-certificates.crt")
+            caBundle.parentFile?.mkdirs()
+            caBundle.writeText("cert")
+            DebianMirrorConfig.applyAptSources(rootfs, sel)
+            val httpsSources = File(rootfs, "etc/apt/sources.list.d/debian.sources").readText(Charsets.UTF_8)
+            assertTrue(httpsSources.contains("URIs: https://mirrors.tuna.tsinghua.edu.cn/debian"))
+            assertTrue(httpsSources.contains("URIs: https://mirrors.tuna.tsinghua.edu.cn/debian-security"))
+        } finally {
+            rootfs.deleteRecursively()
+        }
+    }
 }

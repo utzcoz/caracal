@@ -761,9 +761,13 @@ private fun runAutostartFlow(
         "probe: available=${caps.available} abi=${caps.abi} " +
             "pageSize=${caps.pageSizeBytes} landlockAbi=${caps.landlockAbi} note=${caps.note}",
     )
-    dispatchAutostartIntent(activity, backend, executor, appendLog) { cmd ->
-        runGuestPtyCommand(activity, backend, cmd, appendLog)
-    }
+    dispatchAutostartIntent(
+        activity = activity,
+        backend = backend,
+        executor = executor,
+        appendLog = appendLog,
+        runInPty = { cmd -> runGuestPtyCommand(activity, backend, cmd, appendLog) },
+    )
 }
 
 private fun executeSetupPipeline(

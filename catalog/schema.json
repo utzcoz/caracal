@@ -48,6 +48,10 @@
           "type": "string",
           "format": "uri",
           "minLength": 1
+        },
+        "debSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{64}$"
         }
       }
     },
