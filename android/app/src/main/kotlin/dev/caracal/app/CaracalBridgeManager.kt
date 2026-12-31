@@ -77,7 +77,7 @@ class CaracalBridgeManager(
                 JSONObject()
                     .put("vendorId", device.vendorId)
                     .put("productId", device.productId)
-                    .put("name", device.deviceName ?: "")
+                    .put("name", device.deviceName)
             array.put(item)
         }
         return array.toString()

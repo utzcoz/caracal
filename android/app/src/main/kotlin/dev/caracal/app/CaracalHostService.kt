@@ -184,7 +184,7 @@ class CaracalHostService : Service() {
         try {
             CaracalHostNative.nativeSetFrameUpscaler(null)
         } catch (_: UnsatisfiedLinkError) {
-            Unit
+            // Native host library may not be loaded in unit/service teardown tests.
         }
         frameUpscaler?.close()
         frameUpscaler = null

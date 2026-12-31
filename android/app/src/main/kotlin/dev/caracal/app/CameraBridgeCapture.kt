@@ -212,7 +212,7 @@ internal class CameraBridgeCapture(
         try {
             session?.close()
         } catch (_: IllegalStateException) {
-            Unit
+            // Capture session was already closed.
         }
         device?.close()
         reader?.close()

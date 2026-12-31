@@ -431,7 +431,7 @@ class MainActivity : ComponentActivity() {
                                     try {
                                         CaracalHostNative.nativeSetUpscaleEnabled(enabled)
                                     } catch (_: UnsatisfiedLinkError) {
-                                        Unit
+                                        // Native host library may not be loaded yet.
                                     }
                                 },
                                 onSelectLanguage = { language ->

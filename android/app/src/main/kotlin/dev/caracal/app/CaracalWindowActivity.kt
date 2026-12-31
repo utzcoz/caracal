@@ -182,7 +182,7 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
             try {
                 CaracalHostNative.nativeSetWindowOutputSize(windowToken, width, height)
             } catch (_: UnsatisfiedLinkError) {
-                Unit
+                // Native host library may not be loaded yet.
             }
             if (logicalW > 0 && logicalH > 0) {
                 CaracalHostNative.nativeSendResize(windowToken, logicalW, logicalH, activeScale)

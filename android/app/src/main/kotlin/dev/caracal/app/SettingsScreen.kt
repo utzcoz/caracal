@@ -128,9 +128,9 @@ internal fun SettingsScreen(
         try {
             context.startActivity(PhantomProcessDetector.devOptionsIntent())
         } catch (_: ActivityNotFoundException) {
-            Unit
+            // Developer Options activity unavailable on this device.
         } catch (_: SecurityException) {
-            Unit
+            // Device policy blocks launching Developer Options directly.
         }
     }
 

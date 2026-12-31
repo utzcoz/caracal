@@ -306,7 +306,7 @@ private object CompositorLifecycle {
             try {
                 Os.kill(pid, OsConstants.SIGKILL)
             } catch (_: ErrnoException) {
-                Unit
+                // Process already exited before SIGKILL arrived.
             }
         }
     }

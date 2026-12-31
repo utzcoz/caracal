@@ -2,12 +2,12 @@ package dev.caracal.app
 
 import android.content.Context
 import android.util.Log
+import com.google.ai.edge.litert.Accelerator
+import com.google.ai.edge.litert.CompiledModel
+import com.google.ai.edge.litert.TensorBuffer
 import dev.caracal.protocol.CaracalHostNative
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import org.tensorflow.lite.Interpreter
-import org.tensorflow.lite.gpu.CompatibilityList
-import org.tensorflow.lite.gpu.GpuDelegate
 
 internal data class UpscaleFrameGeom(
     val srcWidth: Int,
@@ -95,8 +95,9 @@ internal class LiteRtFrameUpscaler(
     )
 
     private val lock = Any()
-    private var interpreter: Interpreter? = null
-    private var gpuDelegate: GpuDelegate? = null
+    private var compiledModel: CompiledModel? = null
+    private var inputBuffers: List<TensorBuffer> = emptyList()
+    private var outputBuffers: List<TensorBuffer> = emptyList()
     private var inputFloats =
         FloatArray(
             UpscaleTilePlanner.INPUT_TILE_SIZE *
@@ -109,8 +110,6 @@ internal class LiteRtFrameUpscaler(
                 UpscaleTilePlanner.OUTPUT_TILE_SIZE *
                 UpscaleTilePlanner.RGB_CHANNELS,
         )
-    private val inputByteBuf: ByteBuffer =
-        ByteBuffer.allocateDirect(inputFloats.size * FLOAT_BYTES).order(ByteOrder.nativeOrder())
     private val outputByteBuf: ByteBuffer =
         ByteBuffer.allocateDirect(outputFloats.size * FLOAT_BYTES).order(ByteOrder.nativeOrder())
     private val rowScratch = ByteArray(UpscaleTilePlanner.INPUT_TILE_SIZE * RGBA_BYTES)
@@ -144,11 +143,15 @@ internal class LiteRtFrameUpscaler(
             if (!validateBuffers(src, dst, geom)) return false
             syncCacheGeometry(geom)
             val tiles = UpscaleTilePlanner.planTiles(srcWidth, srcHeight, dstWidth, dstHeight)
-            val activeInterpreter = interpreter
-            var ok = tiles.isNotEmpty() && activeInterpreter != null
-            if (ok && activeInterpreter != null) {
+            val activeModel = compiledModel
+            var ok =
+                tiles.isNotEmpty() &&
+                    activeModel != null &&
+                    inputBuffers.isNotEmpty() &&
+                    outputBuffers.isNotEmpty()
+            if (ok && activeModel != null) {
                 for (tile in tiles) {
-                    if (!processTile(activeInterpreter, src, dst, geom, tile)) {
+                    if (!processTile(activeModel, src, dst, geom, tile)) {
                         ok = false
                         break
                     }
@@ -159,10 +162,10 @@ internal class LiteRtFrameUpscaler(
 
     override fun close() {
         synchronized(lock) {
-            runCatching { interpreter?.close() }
-            interpreter = null
-            runCatching { gpuDelegate?.close() }
-            gpuDelegate = null
+            closeLiteRtResources(inputBuffers, outputBuffers, compiledModel)
+            inputBuffers = emptyList()
+            outputBuffers = emptyList()
+            compiledModel = null
             tileCache.clear()
             cachedGeom = null
             activeAcceleratorName = "none"
@@ -171,16 +174,10 @@ internal class LiteRtFrameUpscaler(
 
     internal fun acceleratorLabel(): String = synchronized(lock) { activeAcceleratorName }
 
-    @Suppress("TooGenericExceptionCaught")
     private fun ensureModelLocked(): Boolean {
-        var ready = interpreter != null
+        var ready = compiledModel != null
         if (!ready && !initFailed) {
-            try {
-                val modelBuf = loadModelAsset(context, MODEL_ASSET_PATH)
-                ready = tryInitGpu(modelBuf) || tryInitCpu(modelBuf)
-            } catch (err: Throwable) {
-                Log.w(TAG, "LiteRT model asset load failed: ${err.message}")
-            }
+            ready = tryInitGpu() || tryInitCpu()
             if (!ready) {
                 initFailed = true
                 Log.w(TAG, "LiteRT unavailable; falling back to native CAS upscaler")
@@ -189,43 +186,44 @@ internal class LiteRtFrameUpscaler(
         return ready
     }
 
+    private fun tryInitGpu(): Boolean =
+        tryInitWithOptions(
+            options = CompiledModel.Options(Accelerator.GPU),
+            label = "GPU",
+        )
+
+    private fun tryInitCpu(): Boolean =
+        tryInitWithOptions(
+            options =
+                CompiledModel.Options(Accelerator.CPU).apply {
+                    cpuOptions = CompiledModel.CpuOptions(numThreads = NUM_THREADS)
+                },
+            label = "CPU",
+        )
+
     @Suppress("TooGenericExceptionCaught")
-    private fun tryInitGpu(modelBuf: ByteBuffer): Boolean {
-        var delegate: GpuDelegate? = null
+    private fun tryInitWithOptions(options: CompiledModel.Options, label: String): Boolean {
+        var model: CompiledModel? = null
+        var inputs: List<TensorBuffer> = emptyList()
+        var outputs: List<TensorBuffer> = emptyList()
         return try {
-            val compat = CompatibilityList()
-            if (!compat.isDelegateSupportedOnThisDevice) {
-                false
-            } else {
-                delegate = GpuDelegate()
-                val options = Interpreter.Options().addDelegate(delegate).setNumThreads(NUM_THREADS)
-                modelBuf.rewind()
-                interpreter = Interpreter(modelBuf, options)
-                gpuDelegate = delegate
-                activeAcceleratorName = "GPU"
-                Log.i(TAG, "LiteRtFrameUpscaler ready (model=$MODEL_ASSET_PATH, accel=GPU)")
-                true
-            }
+            model = CompiledModel.create(context.assets, MODEL_ASSET_PATH, options)
+            inputs = model.createInputBuffers()
+            outputs = model.createOutputBuffers()
+            check(inputs.isNotEmpty() && outputs.isNotEmpty()) { "LiteRT model exposed no tensor buffers" }
+            compiledModel = model
+            inputBuffers = inputs
+            outputBuffers = outputs
+            val effectiveLabel = if (label == "GPU" && !model.isNonCpuFullyAccelerated()) "CPU" else label
+            activeAcceleratorName = effectiveLabel
+            Log.i(TAG, "LiteRtFrameUpscaler ready (model=$MODEL_ASSET_PATH, accel=$effectiveLabel)")
+            true
         } catch (err: Throwable) {
-            runCatching { delegate?.close() }
-            Log.w(TAG, "LiteRT GPU delegate unavailable: ${err.message}")
+            closeLiteRtResources(inputs, outputs, model)
+            Log.w(TAG, "LiteRT $label accelerator unavailable: ${err.message}")
             false
         }
     }
-
-    @Suppress("TooGenericExceptionCaught")
-    private fun tryInitCpu(modelBuf: ByteBuffer): Boolean =
-        try {
-            val options = Interpreter.Options().setNumThreads(NUM_THREADS)
-            modelBuf.rewind()
-            interpreter = Interpreter(modelBuf, options)
-            activeAcceleratorName = "CPU"
-            Log.i(TAG, "LiteRtFrameUpscaler ready (model=$MODEL_ASSET_PATH, accel=CPU)")
-            true
-        } catch (err: Throwable) {
-            Log.w(TAG, "LiteRT CPU init unavailable: ${err.message}")
-            false
-        }
 
     private fun syncCacheGeometry(geom: UpscaleFrameGeom) {
         if (cachedGeom != geom) {
@@ -238,7 +236,7 @@ internal class LiteRtFrameUpscaler(
 
     @Suppress("TooGenericExceptionCaught")
     private fun processTile(
-        activeInterpreter: Interpreter,
+        activeModel: CompiledModel,
         src: ByteBuffer,
         dst: ByteBuffer,
         geom: UpscaleFrameGeom,
@@ -253,10 +251,10 @@ internal class LiteRtFrameUpscaler(
         }
         return try {
             packInputTile(src, geom, tile)
-            inputByteBuf.rewind()
-            inputByteBuf.asFloatBuffer().put(inputFloats)
+            inputBuffers[0].writeFloat(inputFloats)
+            activeModel.run(inputBuffers, outputBuffers)
             outputByteBuf.rewind()
-            activeInterpreter.run(inputByteBuf, outputByteBuf)
+            outputBuffers[0].read(outputByteBuf)
             outputByteBuf.rewind()
             outputByteBuf.asFloatBuffer().get(outputFloats)
             val tileRgba = resampleOutputTile(outputFloats, src, geom, tile)
@@ -342,14 +340,6 @@ private const val TILE_RGBA_BYTES = 4
 private const val FNV_OFFSET_BASIS = -3750763034362895579L
 private const val FNV_PRIME = 1099511628211L
 
-private fun loadModelAsset(context: Context, assetPath: String): ByteBuffer {
-    val bytes = context.assets.open(assetPath).use { it.readBytes() }
-    val buffer = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
-    buffer.put(bytes)
-    buffer.rewind()
-    return buffer
-}
-
 internal fun hashSourceTileBulk(
     src: ByteBuffer,
     geom: UpscaleFrameGeom,
@@ -395,3 +385,13 @@ internal fun blitCachedTileBulk(
 
 private fun floatToByte(value: Float): Byte =
     (value * TILE_BYTE_MAX_FLOAT).toInt().coerceIn(0, TILE_BYTE_MAX).toByte()
+
+private fun closeLiteRtResources(
+    inputs: List<TensorBuffer>,
+    outputs: List<TensorBuffer>,
+    model: CompiledModel?,
+) {
+    inputs.forEach { buf -> runCatching { buf.close() } }
+    outputs.forEach { buf -> runCatching { buf.close() } }
+    runCatching { model?.close() }
+}
