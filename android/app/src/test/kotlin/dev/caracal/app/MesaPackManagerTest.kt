@@ -67,14 +67,20 @@ class MesaPackManagerTest {
             "/usr/local/lib/caracal/mesa/share/vulkan/icd.d/virtio_icd.json",
             venusEnv["VK_ICD_FILENAMES"],
         )
+        assertEquals(
+            "/usr/local/lib/caracal/mesa/share/glvnd/egl_vendor.d",
+            venusEnv["__EGL_VENDOR_LIBRARY_DIRS"],
+        )
         assertEquals("zink", venusEnv["GALLIUM_DRIVER"])
         assertEquals("zink", venusEnv["MESA_LOADER_DRIVER_OVERRIDE"])
         assertEquals("vtest", venusEnv["VN_DEBUG"])
+        assertEquals("no_fence_feedback,no_event_feedback,no_query_feedback", venusEnv["VN_PERF"])
         assertEquals("/run/caracal-host/caps/venus.sock", venusEnv["VTEST_SOCKET_NAME"])
         assertEquals("/usr/local/lib/caracal/mesa/lib", venusEnv["CARACAL_MESA_LIB_DIR"])
         val venusNoSock =
             MesaPackManager.resolveMesaGpuEnv(rootfs, turnipEnabled = false, venusSocketPresent = false)
         assertFalse(venusNoSock.containsKey("VN_DEBUG"))
+        assertFalse(venusNoSock.containsKey("VN_PERF"))
         assertFalse(venusNoSock.containsKey("VTEST_SOCKET_NAME"))
         val turnipEnv =
             MesaPackManager.resolveMesaGpuEnv(rootfs, turnipEnabled = true, venusSocketPresent = true)
@@ -83,6 +89,7 @@ class MesaPackManagerTest {
             turnipEnv["VK_ICD_FILENAMES"],
         )
         assertFalse(turnipEnv.containsKey("VN_DEBUG"))
+        assertFalse(turnipEnv.containsKey("VN_PERF"))
         assertFalse(turnipEnv.containsKey("VTEST_SOCKET_NAME"))
         val quirkEnv =
             resolveQuirkLaunchEnv(
@@ -93,6 +100,7 @@ class MesaPackManagerTest {
             )
         assertEquals(venusEnv["VK_ICD_FILENAMES"], quirkEnv["VK_ICD_FILENAMES"])
         assertEquals("vtest", quirkEnv["VN_DEBUG"])
+        assertEquals("no_fence_feedback,no_event_feedback,no_query_feedback", quirkEnv["VN_PERF"])
         assertEquals("/run/caracal-host/caps/venus.sock", quirkEnv["VTEST_SOCKET_NAME"])
         assertFalse(quirkEnv.containsKey("LIBGL_ALWAYS_SOFTWARE"))
         val launchCmd =
@@ -152,7 +160,12 @@ class MesaPackManagerTest {
     @Test
     fun bundledMesaSyncInstallsUpgradesAndPreservesCustomPack() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        assertFalse(BundledMesaPackInstaller.isBundled(context, HostArchitecture.ARM64))
+        val bundled = BundledMesaPackInstaller.isBundled(context, HostArchitecture.ARM64)
+        val bundledMeta = BundledMesaPackInstaller.readBundledMeta(context, HostArchitecture.ARM64)
+        assertEquals(bundled, bundledMeta != null)
+        if (bundledMeta != null) {
+            assertTrue(bundledMeta.version.isNotBlank())
+        }
 
         val rootfs = Files.createTempDirectory("caracal-mesa-bundled-").toFile()
         try {

@@ -44,7 +44,6 @@ while [[ $# -gt 0 ]]; do
 done
 
 PKG="dev.caracal.app"
-APK="${ROOT}/android/app/build/outputs/apk/debug/app-universal-debug.apk"
 ASSEMBLE_TASK="assembleDebug"
 
 if [[ -z "${SERIAL}" ]]; then
@@ -57,27 +56,41 @@ if [[ "$(adb -s "${SERIAL}" get-state 2>/dev/null || true)" != "device" ]]; then
   exit 1
 fi
 
-if [[ ! -f "${APK}" ]]; then
-  echo "error: missing APK ${APK}; build with gradle :app:${ASSEMBLE_TASK}" >&2
-  exit 1
-fi
-
 TMP_STAGE="/data/local/tmp/caracal-showcase-rootfs.tar.gz"
+TMP_APK="/data/local/tmp/caracal-install.apk"
 cleanup() {
-  adb -s "${SERIAL}" shell "rm -f ${TMP_STAGE}" >/dev/null 2>&1 || true
+  adb -s "${SERIAL}" shell "rm -f ${TMP_STAGE} ${TMP_APK}" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
 adb_install() {
   local apk="$1"
   if ! adb -s "${SERIAL}" install -r --no-streaming "${apk}"; then
-    echo "warn: retrying install (--no-streaming) for ${apk}..." >&2
-    sleep 2
-    adb -s "${SERIAL}" install -r --no-streaming "${apk}"
+    echo "warn: retrying install via push + pm install for ${apk}..." >&2
+    adb -s "${SERIAL}" wait-for-device
+    adb -s "${SERIAL}" push "${apk}" "${TMP_APK}"
+    local pm_out
+    pm_out="$(adb -s "${SERIAL}" shell "pm install -r ${TMP_APK}" | tr -d '\r')"
+    adb -s "${SERIAL}" shell "rm -f ${TMP_APK}" >/dev/null 2>&1 || true
+    echo "${pm_out}"
+    if ! grep -q "Success" <<<"${pm_out}"; then
+      echo "error: pm install failed for ${apk}" >&2
+      exit 1
+    fi
   fi
 }
 
 ABI="$(adb -s "${SERIAL}" shell getprop ro.product.cpu.abi | tr -d '\r\n')"
+APK_ABI="${ROOT}/android/app/build/outputs/apk/debug/app-${ABI}-debug.apk"
+if [[ -f "${APK_ABI}" ]]; then
+  APK="${APK_ABI}"
+else
+  APK="${ROOT}/android/app/build/outputs/apk/debug/app-universal-debug.apk"
+fi
+if [[ ! -f "${APK}" ]]; then
+  echo "error: missing APK ${APK}; build with gradle :app:${ASSEMBLE_TASK}" >&2
+  exit 1
+fi
 case "${ABI}" in
   arm64-v8a)
     BUNDLE_TAR="${CARACAL_ARM64_BUNDLE_TAR:-/tmp/caracal-arm64-rootfs-bundle.tar.gz}"

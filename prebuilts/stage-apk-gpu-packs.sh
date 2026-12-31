@@ -54,6 +54,68 @@ build_mesa_in_docker() {
         echo "error: docker is required for --build-mesa" >&2
         exit 1
     fi
+    local host_arch
+    host_arch="$(uname -m)"
+    local host_uid
+    host_uid="$(id -u)"
+    local host_gid
+    host_gid="$(id -g)"
+    if [[ "${arch}" == "arm64" && "${host_arch}" == "x86_64" ]]; then
+        echo "[stage] cross-building MIT-only Mesa ${MESA_VERSION} (arm64 on x86_64) in debian:trixie-slim..."
+        docker run --rm --platform linux/amd64 \
+            -v "${REPO_ROOT}:/src" \
+            -w /src \
+            -e MESA_VERSION="${MESA_VERSION}" \
+            -e WORK_DIR="/tmp/mesa-work" \
+            -e HOST_UID="${host_uid}" \
+            -e HOST_GID="${host_gid}" \
+            debian:trixie-slim \
+            bash -lc '
+                set -euo pipefail
+                dpkg --add-architecture arm64
+                apt-get update
+                DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+                    bison flex meson ninja-build python3 python3-mako python3-packaging \
+                    python3-yaml wayland-protocols libwayland-bin pkg-config \
+                    crossbuild-essential-arm64 curl \
+                    ca-certificates xz-utils tar openssl binutils binutils-aarch64-linux-gnu \
+                    glslang-tools \
+                    libdrm-dev:arm64 libelf-dev:arm64 libexpat1-dev:arm64 \
+                    libwayland-dev:arm64 libwayland-egl-backend-dev:arm64 \
+                    libx11-dev:arm64 libx11-xcb-dev:arm64 libxcb-dri2-0-dev:arm64 \
+                    libxcb-dri3-dev:arm64 libxcb-glx0-dev:arm64 libxcb-present-dev:arm64 \
+                    libxcb-randr0-dev:arm64 libxcb-shm0-dev:arm64 libxcb-sync-dev:arm64 \
+                    libxcb-xfixes0-dev:arm64 libxext-dev:arm64 libxfixes-dev:arm64 \
+                    libxshmfence-dev:arm64 libxxf86vm-dev:arm64 libzstd-dev:arm64 \
+                    zlib1g-dev:arm64 libglvnd-dev:arm64 libxrandr-dev:arm64
+                cat > /tmp/mesa-arm64-cross.ini <<EOF
+[binaries]
+c = '\''aarch64-linux-gnu-gcc'\''
+cpp = '\''aarch64-linux-gnu-g++'\''
+ar = '\''aarch64-linux-gnu-ar'\''
+nm = '\''aarch64-linux-gnu-nm'\''
+readelf = '\''aarch64-linux-gnu-readelf'\''
+strip = '\''aarch64-linux-gnu-strip'\''
+pkg-config = '\''/usr/bin/pkg-config'\''
+wayland-scanner = '\''/usr/bin/wayland-scanner'\''
+
+[properties]
+pkg_config_libdir = '\''/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig'\''
+
+[host_machine]
+system = '\''linux'\''
+cpu_family = '\''aarch64'\''
+cpu = '\''aarch64'\''
+endian = '\''little'\''
+EOF
+                CROSS_FILE=/tmp/mesa-arm64-cross.ini ./prebuilts/build-mesa.sh arm64 --stage-apk
+                chown -R "${HOST_UID}:${HOST_GID}" \
+                    /src/prebuilts/out/mesa-arm64 \
+                    /src/prebuilts/cache \
+                    /src/build/mesa/arm64
+            '
+        return 0
+    fi
     local platform="linux/amd64"
     if [[ "${arch}" == "arm64" ]]; then
         platform="linux/arm64"
@@ -63,21 +125,29 @@ build_mesa_in_docker() {
         -v "${REPO_ROOT}:/src" \
         -w /src \
         -e MESA_VERSION="${MESA_VERSION}" \
+        -e TARGET_ARCH="${arch}" \
+        -e WORK_DIR="/tmp/mesa-work" \
+        -e HOST_UID="${host_uid}" \
+        -e HOST_GID="${host_gid}" \
         debian:trixie-slim \
-        bash -lc "
+        bash -lc '
             set -euo pipefail
             apt-get update
             DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
                 bison build-essential ca-certificates curl flex git libdrm-dev libelf-dev \
-                libexpat1-dev libwayland-dev libwayland-egl-backend-dev libx11-dev \
-                libx11-xcb-dev libxcb-dri2-0-dev libxcb-dri3-dev libxcb-glx0-dev \
-                libxcb-present-dev libxcb-randr0-dev libxcb-shm0-dev libxcb-sync-dev \
-                libxcb-xfixes0-dev libxext-dev libxfixes-dev libxshmfence-dev libxxf86vm-dev \
-                libzstd-dev meson ninja-build openssl pkg-config python3 python3-mako \
-                python3-packaging python3-yaml wayland-protocols xz-utils zlib1g-dev \
-                binutils tar
-            ./prebuilts/build-mesa.sh ${arch} --stage-apk
-        "
+                libexpat1-dev libglvnd-dev libwayland-bin libwayland-dev \
+                libwayland-egl-backend-dev libx11-dev libx11-xcb-dev libxcb-dri2-0-dev \
+                libxcb-dri3-dev libxcb-glx0-dev libxcb-present-dev libxcb-randr0-dev \
+                libxcb-shm0-dev libxcb-sync-dev libxcb-xfixes0-dev libxext-dev \
+                libxfixes-dev libxshmfence-dev libxxf86vm-dev libzstd-dev meson \
+                ninja-build openssl pkg-config python3 python3-mako python3-packaging \
+                python3-yaml wayland-protocols xz-utils zlib1g-dev binutils tar libxrandr-dev
+            ./prebuilts/build-mesa.sh "${TARGET_ARCH}" --stage-apk
+            chown -R "${HOST_UID}:${HOST_GID}" \
+                "/src/prebuilts/out/mesa-${TARGET_ARCH}" \
+                /src/prebuilts/cache \
+                "/src/build/mesa/${TARGET_ARCH}"
+        '
 }
 
 if [[ -n "${BUILD_MESA_MODE}" ]]; then

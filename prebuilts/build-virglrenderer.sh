@@ -118,9 +118,7 @@ MESON_ARGS=(
     --default-library=static
     --buildtype=release
     -Dvenus=true
-    -Dplatforms=auto
     -Drender-server-worker=thread
-    -Dminigbm_allocation=false
     -Dtests=false
     -Dvalgrind=false
     -Dvideo=false
@@ -128,6 +126,7 @@ MESON_ARGS=(
 
 READELF_BIN=""
 if [[ "${TARGET}" == android-* ]]; then
+    MESON_ARGS+=(-Dplatforms=[] -Dminigbm_allocation=true)
     NDK_ROOT="$(resolve_ndk)"
     HOST_OS="$(uname -s)"
     if [[ "${HOST_OS}" == "Darwin" ]]; then
@@ -231,6 +230,250 @@ static inline int property_get(const char *key, char *value, const char *default
 #endif
 EOF
 
+        # Minimal NDK AHardwareBuffer DMA-BUF shim implementing the subset of gbm/minigbm used
+        # by virglrenderer Venus (vkr_physical_device.c + vkr_device_memory.c).
+        mkdir -p "${SYSROOT}/include/minigbm" "${SYSROOT}/lib"
+        cat > "${SYSROOT}/include/gbm.h" <<'EOF'
+#ifndef CARACAL_AHB_GBM_H
+#define CARACAL_AHB_GBM_H
+#include <drm_fourcc.h>
+#include <stdint.h>
+struct gbm_device;
+struct gbm_bo;
+union gbm_bo_handle {
+    void *ptr;
+    int32_t s32;
+    uint32_t u32;
+    int64_t s64;
+    uint64_t u64;
+};
+#define GBM_MAX_PLANES 4
+#define GBM_FORMAT_R8 DRM_FORMAT_R8
+#define GBM_FORMAT_RGB565 DRM_FORMAT_RGB565
+#define GBM_FORMAT_XRGB8888 DRM_FORMAT_XRGB8888
+#define GBM_FORMAT_ARGB8888 DRM_FORMAT_ARGB8888
+#define GBM_FORMAT_XBGR8888 DRM_FORMAT_XBGR8888
+#define GBM_FORMAT_ABGR8888 DRM_FORMAT_ABGR8888
+#define GBM_FORMAT_XRGB2101010 DRM_FORMAT_XRGB2101010
+#define GBM_FORMAT_ABGR2101010 DRM_FORMAT_ABGR2101010
+#define GBM_FORMAT_XBGR16161616 DRM_FORMAT_XBGR16161616
+#define GBM_FORMAT_ABGR16161616 DRM_FORMAT_ABGR16161616
+#define GBM_FORMAT_XBGR16161616F DRM_FORMAT_XBGR16161616F
+#define GBM_FORMAT_ABGR16161616F DRM_FORMAT_ABGR16161616F
+#define GBM_FORMAT_NV12 DRM_FORMAT_NV12
+#define GBM_FORMAT_YVU420 DRM_FORMAT_YVU420
+#define GBM_BO_USE_SCANOUT (1u << 0)
+#define GBM_BO_USE_CURSOR (1u << 1)
+#define GBM_BO_USE_RENDERING (1u << 2)
+#define GBM_BO_USE_LINEAR (1u << 4)
+#define GBM_BO_USE_TEXTURING (1u << 5)
+#define GBM_BO_USE_SW_READ_RARELY (1u << 10)
+#define GBM_BO_USE_SW_READ_OFTEN (1u << 11)
+#define GBM_BO_USE_SW_WRITE_RARELY (1u << 12)
+#define GBM_BO_USE_SW_WRITE_OFTEN (1u << 13)
+#define GBM_BO_USE_PROTECTED (1u << 14)
+#define GBM_BO_USE_CAMERA_READ (1u << 15)
+#define GBM_BO_USE_CAMERA_WRITE (1u << 16)
+#define GBM_BO_USE_HW_VIDEO_DECODER (1u << 17)
+#define GBM_BO_USE_HW_VIDEO_ENCODER (1u << 18)
+#define GBM_BO_TRANSFER_READ (1u << 0)
+#define GBM_BO_TRANSFER_WRITE (1u << 1)
+enum gbm_bo_map_cache_mode {
+    GBM_BO_MAP_CACHE_NONE = 0,
+    GBM_BO_MAP_CACHE_CACHED = 1,
+    GBM_BO_MAP_CACHE_UNCACHED = 2,
+    GBM_BO_MAP_CACHE_WC = 3
+};
+enum gbm_bo_map_cache_mode gbm_bo_get_map_info(struct gbm_bo *bo);
+struct gbm_device *gbm_create_device(int fd);
+void gbm_device_destroy(struct gbm_device *gbm);
+int gbm_device_get_fd(struct gbm_device *gbm);
+const char *gbm_device_get_backend_name(struct gbm_device *gbm);
+struct gbm_bo *gbm_bo_create(
+    struct gbm_device *gbm,
+    uint32_t width,
+    uint32_t height,
+    uint32_t format,
+    uint32_t flags);
+int gbm_bo_get_fd(struct gbm_bo *bo);
+void gbm_bo_destroy(struct gbm_bo *bo);
+void *gbm_bo_map(
+    struct gbm_bo *bo,
+    uint32_t x,
+    uint32_t y,
+    uint32_t width,
+    uint32_t height,
+    uint32_t flags,
+    uint32_t *stride,
+    void **map_data);
+void gbm_bo_unmap(struct gbm_bo *bo, void *map_data);
+struct gbm_device *gbm_bo_get_device(struct gbm_bo *bo);
+uint32_t gbm_bo_get_width(struct gbm_bo *bo);
+uint32_t gbm_bo_get_height(struct gbm_bo *bo);
+uint32_t gbm_bo_get_format(struct gbm_bo *bo);
+uint64_t gbm_bo_get_modifier(struct gbm_bo *bo);
+int gbm_bo_get_plane_count(struct gbm_bo *bo);
+uint32_t gbm_bo_get_stride_for_plane(struct gbm_bo *bo, int plane);
+uint32_t gbm_bo_get_offset(struct gbm_bo *bo, int plane);
+union gbm_bo_handle gbm_bo_get_handle_for_plane(struct gbm_bo *bo, int plane);
+#endif
+EOF
+        cat > "${SYSROOT}/include/minigbm/minigbm_helpers.h" <<'EOF'
+#ifndef CARACAL_AHB_MINIGBM_HELPERS_H
+#define CARACAL_AHB_MINIGBM_HELPERS_H
+struct gbm_device;
+struct gbm_device *minigbm_create_default_device(int *out_fd);
+#endif
+EOF
+        cat > "${WORK_DIR}/ahb_gbm.c" <<'EOF'
+#include <android/hardware_buffer.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <gbm.h>
+#include <minigbm/minigbm_helpers.h>
+#include <stdint.h>
+#include <unistd.h>
+
+typedef struct native_handle {
+    int version;
+    int numFds;
+    int numInts;
+    int data[0];
+} native_handle_t;
+
+extern const native_handle_t *AHardwareBuffer_getNativeHandle(const AHardwareBuffer *buffer);
+
+struct gbm_device *minigbm_create_default_device(int *out_fd) {
+    if (out_fd) {
+        *out_fd = -1;
+    }
+    return (struct gbm_device *)(uintptr_t)1;
+}
+
+struct gbm_bo *gbm_bo_create(
+    struct gbm_device *gbm,
+    uint32_t width,
+    uint32_t height,
+    uint32_t format,
+    uint32_t flags) {
+    (void)gbm;
+    (void)format;
+    (void)flags;
+    if (width == 0) {
+        return NULL;
+    }
+    AHardwareBuffer_Desc desc = {
+        .width = width,
+        .height = height ? height : 1u,
+        .layers = 1u,
+        .format = AHARDWAREBUFFER_FORMAT_BLOB,
+        .usage = AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN |
+                 AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN |
+                 AHARDWAREBUFFER_USAGE_GPU_DATA_BUFFER,
+        .stride = 0u,
+        .rfu0 = 0u,
+        .rfu1 = 0u,
+    };
+    AHardwareBuffer *ahb = NULL;
+    if (AHardwareBuffer_allocate(&desc, &ahb) != 0 || !ahb) {
+        desc.usage = AHARDWAREBUFFER_USAGE_CPU_READ_RARELY |
+                     AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY |
+                     AHARDWAREBUFFER_USAGE_GPU_DATA_BUFFER;
+        ahb = NULL;
+        if (AHardwareBuffer_allocate(&desc, &ahb) != 0 || !ahb) {
+            return NULL;
+        }
+    }
+    return (struct gbm_bo *)ahb;
+}
+
+int gbm_bo_get_fd(struct gbm_bo *bo) {
+    if (!bo) {
+        return -EINVAL;
+    }
+    const native_handle_t *nh = AHardwareBuffer_getNativeHandle((const AHardwareBuffer *)bo);
+    if (!nh || nh->numFds <= 0 || nh->data[0] < 0) {
+        return -EINVAL;
+    }
+    int dup_fd = fcntl(nh->data[0], F_DUPFD_CLOEXEC, 0);
+    if (dup_fd < 0) {
+        return -errno;
+    }
+    return dup_fd;
+}
+
+void gbm_bo_destroy(struct gbm_bo *bo) {
+    if (bo) {
+        AHardwareBuffer_release((AHardwareBuffer *)bo);
+    }
+}
+
+enum gbm_bo_map_cache_mode gbm_bo_get_map_info(struct gbm_bo *bo) {
+    (void)bo;
+    return GBM_BO_MAP_CACHE_CACHED;
+}
+struct gbm_device *gbm_create_device(int fd) {
+    (void)fd;
+    return (struct gbm_device *)(uintptr_t)1;
+}
+
+void gbm_device_destroy(struct gbm_device *gbm) { (void)gbm; }
+int gbm_device_get_fd(struct gbm_device *gbm) { (void)gbm; return -1; }
+const char *gbm_device_get_backend_name(struct gbm_device *gbm) { (void)gbm; return "caracal-ahb"; }
+void *gbm_bo_map(
+    struct gbm_bo *bo,
+    uint32_t x,
+    uint32_t y,
+    uint32_t width,
+    uint32_t height,
+    uint32_t flags,
+    uint32_t *stride,
+    void **map_data) {
+    (void)bo; (void)x; (void)y; (void)width; (void)height; (void)flags;
+    if (stride) *stride = 0u;
+    if (map_data) *map_data = NULL;
+    return NULL;
+}
+void gbm_bo_unmap(struct gbm_bo *bo, void *map_data) { (void)bo; (void)map_data; }
+struct gbm_device *gbm_bo_get_device(struct gbm_bo *bo) { (void)bo; return (struct gbm_device *)(uintptr_t)1; }
+uint32_t gbm_bo_get_width(struct gbm_bo *bo) {
+    if (!bo) return 0u;
+    AHardwareBuffer_Desc d;
+    AHardwareBuffer_describe((const AHardwareBuffer *)bo, &d);
+    return d.width;
+}
+uint32_t gbm_bo_get_height(struct gbm_bo *bo) {
+    if (!bo) return 0u;
+    AHardwareBuffer_Desc d;
+    AHardwareBuffer_describe((const AHardwareBuffer *)bo, &d);
+    return d.height;
+}
+uint32_t gbm_bo_get_format(struct gbm_bo *bo) { (void)bo; return GBM_FORMAT_R8; }
+uint64_t gbm_bo_get_modifier(struct gbm_bo *bo) { (void)bo; return DRM_FORMAT_MOD_LINEAR; }
+int gbm_bo_get_plane_count(struct gbm_bo *bo) { (void)bo; return 1; }
+uint32_t gbm_bo_get_stride_for_plane(struct gbm_bo *bo, int plane) {
+    (void)plane;
+    return gbm_bo_get_width(bo);
+}
+uint32_t gbm_bo_get_offset(struct gbm_bo *bo, int plane) { (void)bo; (void)plane; return 0u; }
+union gbm_bo_handle gbm_bo_get_handle_for_plane(struct gbm_bo *bo, int plane) {
+    (void)bo; (void)plane;
+    union gbm_bo_handle h = { .u64 = 0u };
+    return h;
+}
+EOF
+        "${TOOLCHAIN}/bin/${TRIPLE}${ANDROID_API}-clang" -O2 -fPIC \
+            -I"${SYSROOT}/include" -I"${WORK_DIR}/libdrm-${LIBDRM_VERSION}/include/drm" \
+            -c "${WORK_DIR}/ahb_gbm.c" -o "${WORK_DIR}/ahb_gbm.o"
+        "${TOOLCHAIN}/bin/llvm-ar" rcs "${SYSROOT}/lib/libcaracal_ahb_gbm.a" "${WORK_DIR}/ahb_gbm.o"
+        cat > "${SYSROOT}/lib/pkgconfig/gbm.pc" <<EOF
+Name: gbm
+Description: Caracal Android AHardwareBuffer DMA-BUF GBM Shim
+Version: 24.0.0
+Cflags: -I${SYSROOT}/include -I${SYSROOT}/include/libdrm -DMINIGBM=1 -DMINIGBM_HAS_GBM_BO_GET_MAP_INFO=1
+Libs: -L${SYSROOT}/lib -lcaracal_ahb_gbm -landroid
+EOF
+
         # 1. Static MIT libdrm (KMS/vendor backends disabled; core drm headers + libdrm.a only).
         LIBDRM_TAR="libdrm-${LIBDRM_VERSION}.tar.xz"
         fetch_and_unpack \
@@ -291,6 +534,8 @@ EOF
     fi
 
     MESON_ARGS+=(--cross-file "${CROSS_FILE}")
+else
+    MESON_ARGS+=(-Dplatforms=auto -Dminigbm_allocation=false)
 fi
 
 if [[ -n "${VIRGL_SRC_DIR:-}" ]]; then

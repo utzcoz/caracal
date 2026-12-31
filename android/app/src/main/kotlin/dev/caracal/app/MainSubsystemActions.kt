@@ -209,9 +209,7 @@ internal object MainSubsystemActions {
             }
                 .onFailure { err -> Log.w(TAG, "Subsystem migration error: ${err.message}") }
                 .getOrNull()
-            if (status?.migrated == true) {
-                BundledMesaPackInstaller.syncIfApplicable(ctx, rootfs, HostArchitecture.detect())
-            }
+            BundledMesaPackInstaller.syncIfApplicable(ctx, rootfs, HostArchitecture.detect())
             val caps = backend.probeCapabilities()
             val dns = runCatching {
                 localizedDnsSummary(ctx, HostDnsResolver.activeDnsSummary(ctx))

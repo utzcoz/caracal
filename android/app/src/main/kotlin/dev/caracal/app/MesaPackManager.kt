@@ -100,6 +100,7 @@ internal object MesaPackManager {
     private const val VIRTIO_ICD_REL = "share/vulkan/icd.d/virtio_icd.json"
     private const val TURNIP_ICD_REL = "share/vulkan/icd.d/freedreno_icd.json"
     private const val SYS_VIRTIO_ICD_REL = "usr/share/vulkan/icd.d/virtio_icd.json"
+    private const val VENUS_PERF_FLAGS = "no_fence_feedback,no_event_feedback,no_query_feedback"
 
     fun inspect(rootfsDir: File): MesaPackStatus {
         val mesaDir = File(rootfsDir, MESA_INSTALL_REL)
@@ -152,18 +153,20 @@ internal object MesaPackManager {
         if (chosenIcd != null) {
             put("VK_ICD_FILENAMES", chosenIcd)
             put("LIBGL_DRIVERS_PATH", "$MESA_GUEST_PREFIX/lib/dri")
-            put("EGL_VENDOR_LIBRARY_FILENDIRS", "$MESA_GUEST_PREFIX/share/glvnd/egl_vendor.d")
+            put("__EGL_VENDOR_LIBRARY_DIRS", "$MESA_GUEST_PREFIX/share/glvnd/egl_vendor.d")
             put("GALLIUM_DRIVER", "zink")
             put("MESA_LOADER_DRIVER_OVERRIDE", "zink")
             put("CARACAL_MESA_LIB_DIR", "$MESA_GUEST_PREFIX/lib")
             if (!useTurnip && venusSocketPresent) {
                 put("VN_DEBUG", "vtest")
+                put("VN_PERF", VENUS_PERF_FLAGS)
                 put("VTEST_SOCKET_NAME", "${AppStoreManager.GUEST_CAPS_DIR}/venus.sock")
             }
         } else if (File(rootfsDir, SYS_VIRTIO_ICD_REL).isFile && venusSocketPresent) {
             put("GALLIUM_DRIVER", "zink")
             put("MESA_LOADER_DRIVER_OVERRIDE", "zink")
             put("VN_DEBUG", "vtest")
+            put("VN_PERF", VENUS_PERF_FLAGS)
             put("VTEST_SOCKET_NAME", "${AppStoreManager.GUEST_CAPS_DIR}/venus.sock")
         }
     }

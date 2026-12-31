@@ -190,10 +190,10 @@ internal fun SharedFoldersCard(
 internal fun RuntimeBackendCard(
     preferredBackend: BackendTier,
     capabilities: List<BackendCapabilities>,
+    modifier: Modifier = Modifier,
     gpuDriverConfig: GpuDriverConfig = GpuDriverConfig(),
     onSelectBackend: (BackendTier) -> Unit = {},
     onSelectGpuDriver: (GpuDriverPreference) -> Unit = {},
-    modifier: Modifier = Modifier,
     mesaPackStatus: MesaPackStatus = MesaPackStatus(false, "", false, false, 0L),
     subsystemCallbacks: SubsystemActionCallbacks = SubsystemActionCallbacks(),
 ) {
