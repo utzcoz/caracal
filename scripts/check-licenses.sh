@@ -212,8 +212,18 @@ if failures:
         print(f"  - {f}", file=sys.stderr)
     sys.exit(1)
 
+import pathlib
+notice_text = pathlib.Path("NOTICE").read_text(encoding="utf-8")
+missing_notice = sorted({
+    p["name"] for p in meta["packages"]
+    if p["id"] not in ws_ids and p["name"] not in notice_text
+})
+if missing_notice:
+    print(f"FAIL: external crate(s) missing from NOTICE: {missing_notice}", file=sys.stderr)
+    sys.exit(1)
+
 count = len(meta["packages"])
-print(f"  -> OK ({count} crate(s) verified against permissive allowlist)")
+print(f"  -> OK ({count} crate(s) verified against permissive allowlist and NOTICE)")
 '
   )
 

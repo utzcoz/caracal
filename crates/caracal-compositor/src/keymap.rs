@@ -3,7 +3,9 @@ use caracal_proto::{
     INPUT_KEY_MOD_SHIFT, INPUT_KEY_MOD_SUPER,
 };
 use std::ffi::CString;
+use std::io::Write;
 use std::os::fd::{FromRawFd, OwnedFd};
+use std::process::{Command, Stdio};
 
 // Linux evdev key codes for modifier tracking.
 const KEY_LEFTSHIFT: u32 = 42;
@@ -321,8 +323,75 @@ const DEPRESSED_MOD_MASK: u32 =
     INPUT_KEY_MOD_SHIFT | INPUT_KEY_MOD_CTRL | INPUT_KEY_MOD_ALT | INPUT_KEY_MOD_SUPER;
 const LOCKED_MOD_MASK: u32 = INPUT_KEY_MOD_LOCK | INPUT_KEY_MOD_NUM;
 
+pub fn parse_xkb_layout_spec(
+    layout: Option<&str>,
+    variant: Option<&str>,
+) -> Option<(String, Option<String>)> {
+    let raw_layout = layout?.trim().to_ascii_lowercase();
+    let valid_layout =
+        (2..=8).contains(&raw_layout.len()) && raw_layout.bytes().all(|b| b.is_ascii_lowercase());
+    if !valid_layout {
+        return None;
+    }
+    let clean_variant = match variant.map(str::trim).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(v) => {
+            let lv = v.to_ascii_lowercase();
+            let valid_var = (1..=16).contains(&lv.len())
+                && lv.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-'
+                });
+            if !valid_var {
+                return None;
+            }
+            Some(lv)
+        }
+    };
+    if raw_layout == "us" && clean_variant.is_none() {
+        return None;
+    }
+    Some((raw_layout, clean_variant))
+}
+
+fn compile_custom_xkb_keymap(layout: &str, variant: Option<&str>) -> Option<String> {
+    let mut setxkb = Command::new("setxkbmap");
+    setxkb.arg("-layout").arg(layout);
+    if let Some(v) = variant {
+        setxkb.arg("-variant").arg(v);
+    }
+    let desc = setxkb
+        .arg("-print")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !desc.status.success() || desc.stdout.is_empty() {
+        return None;
+    }
+    let mut xkb = Command::new("xkbcomp")
+        .args(["-", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    if let Some(mut stdin) = xkb.stdin.take() {
+        stdin.write_all(&desc.stdout).ok()?;
+    }
+    let compiled = xkb.wait_with_output().ok()?;
+    if !compiled.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(compiled.stdout).ok()?;
+    text.contains("xkb_keymap").then_some(text)
+}
+
 pub fn create_keymap_memfd(fallback_dir: &str) -> Option<(OwnedFd, u32)> {
-    let bytes = US_QWERTY_XKB_KEYMAP.as_bytes();
+    let env_layout = std::env::var("CARACAL_XKB_LAYOUT").ok();
+    let env_variant = std::env::var("CARACAL_XKB_VARIANT").ok();
+    let custom = parse_xkb_layout_spec(env_layout.as_deref(), env_variant.as_deref())
+        .and_then(|(l, v)| compile_custom_xkb_keymap(&l, v.as_deref()));
+    let bytes = custom.as_deref().unwrap_or(US_QWERTY_XKB_KEYMAP).as_bytes();
     let total = bytes.len() + 1; // include trailing NUL required by Wayland xkb_v1
     let mut fd = unsafe { libc::memfd_create(c"caracal-keymap".as_ptr(), libc::MFD_CLOEXEC) };
     if fd < 0 {
@@ -506,5 +575,27 @@ mod tests {
         assert_eq!(st.depressed, 0);
         assert_eq!(st.locked, INPUT_KEY_MOD_NUM);
         assert!(st.pressed_keys_bytes().is_empty());
+    }
+
+    #[test]
+    fn parse_xkb_layout_spec_validates_and_skips_default_us() {
+        assert_eq!(parse_xkb_layout_spec(None, None), None);
+        assert_eq!(parse_xkb_layout_spec(Some("us"), None), None);
+        assert_eq!(parse_xkb_layout_spec(Some("US"), Some("")), None);
+        assert_eq!(
+            parse_xkb_layout_spec(Some("de"), None),
+            Some(("de".to_string(), None))
+        );
+        assert_eq!(
+            parse_xkb_layout_spec(Some("us"), Some("dvorak")),
+            Some(("us".to_string(), Some("dvorak".to_string())))
+        );
+        assert_eq!(
+            parse_xkb_layout_spec(Some("fr"), Some("oss_nodeadkeys")),
+            Some(("fr".to_string(), Some("oss_nodeadkeys".to_string())))
+        );
+        assert_eq!(parse_xkb_layout_spec(Some("de;rm -rf /"), None), None);
+        assert_eq!(parse_xkb_layout_spec(Some("jp"), Some("bad variant")), None);
+        assert_eq!(parse_xkb_layout_spec(Some("x"), None), None);
     }
 }

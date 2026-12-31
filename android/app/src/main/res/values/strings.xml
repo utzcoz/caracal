@@ -279,6 +279,14 @@
     <string name="store_op_sys_upgraded">System packages upgraded</string>
     <string name="store_op_apt_upgrade_failed">apt-get upgrade failed (exit=%1$d)</string>
     <string name="store_op_low_storage">Not enough free storage (%1$d MB available, %2$d MB required).</string>
+    <string name="store_op_external_deb_blocked">Third-party package installs are disabled by organization policy.</string>
+    <string name="mdm_disable_terminal_sudo">Disable terminal sudo elevation</string>
+    <string name="mdm_disable_camera_bridge">Disable guest camera bridge</string>
+    <string name="mdm_disable_usb_bridge">Disable guest USB bridge</string>
+    <string name="mdm_disable_external_deb">Disable third-party .deb installs</string>
+    <string name="mdm_custom_catalog_url">Custom signed catalog URL (HTTPS)</string>
+    <string name="mdm_custom_update_url">Custom signed update manifest URL (HTTPS)</string>
+    <string name="mdm_custom_apt_mirror">Custom Debian APT mirror URL</string>
     <string name="store_op_install_failed">Install failed: %1$s</string>
     <string name="store_op_install_interrupted">Install interrupted</string>
     <string name="store_op_removed">Removed %1$s</string>

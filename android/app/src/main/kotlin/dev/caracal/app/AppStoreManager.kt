@@ -550,12 +550,17 @@ private object StoreRuntime {
                 extraArgs,
                 hasXwayland = xwaylandPresent,
             )
+        val orgPolicy = EnterprisePolicyManager.readPolicy(env.appContext)
         val capBinds =
             resolveCapabilityBinds(
                 capsDir = capsDir,
-                cameraEnabled = CapabilityPreferences.isCameraBridgeEnabled(env.appContext),
-                usbEnabled = CapabilityPreferences.isUsbBridgeEnabled(env.appContext),
-                elevateEnabled = TerminalSudoPreferences.isEnabled(env.appContext),
+                cameraEnabled =
+                    !orgPolicy.disableCameraBridge &&
+                        CapabilityPreferences.isCameraBridgeEnabled(env.appContext),
+                usbEnabled =
+                    !orgPolicy.disableUsbBridge && CapabilityPreferences.isUsbBridgeEnabled(env.appContext),
+                elevateEnabled =
+                    !orgPolicy.disableTerminalSudo && TerminalSudoPreferences.isEnabled(env.appContext),
             )
         val folderBinds = resolveSharedFolderBinds(CapabilityPreferences.getSharedFolders(env.appContext))
         val spec =
@@ -1072,7 +1077,15 @@ private object StorePackages {
         }
         return try {
             if (spec.debUrl != null) {
-                installFromDebUrl(env, spec, onOutput)
+                if (EnterprisePolicyManager.readPolicy(env.appContext).disableExternalDeb) {
+                    StoreOpResult(
+                        success = false,
+                        exitCode = -1,
+                        message = env.appContext.getString(R.string.store_op_external_deb_blocked),
+                    )
+                } else {
+                    installFromDebUrl(env, spec, onOutput)
+                }
             } else {
                 installViaApt(env, spec, onOutput)
             }

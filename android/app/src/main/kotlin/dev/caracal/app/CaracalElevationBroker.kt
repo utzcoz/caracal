@@ -11,6 +11,9 @@ import java.io.File
 internal class CaracalElevationBroker(
     private val context: Context,
     private val policyEnabled: () -> Boolean = { TerminalSudoPreferences.isEnabled(context) },
+    private val orgPolicyDisabled: () -> Boolean = {
+        EnterprisePolicyManager.readPolicy(context).disableTerminalSudo
+    },
     private val confirmNonApt: () -> Boolean = { TerminalSudoPreferences.isConfirmNonApt(context) },
     private val promptApproval: (String, List<String>) -> Boolean = { cwd, argv ->
         ElevationPromptActivity.requestApproval(context, cwd, argv)
@@ -26,6 +29,8 @@ internal class CaracalElevationBroker(
     ): Array<String> {
         val cmdList = argv.toList()
         return when {
+            orgPolicyDisabled() ->
+                deny(CaracalProto.ELEVATE_STATUS_DISABLED, "sudo: disabled by organization policy")
             !policyEnabled() ->
                 deny(CaracalProto.ELEVATE_STATUS_DISABLED, "sudo: disabled in Caracal Settings")
             cmdList.isEmpty() || cmdList.any { '\u0000' in it } || '\u0000' in cwd ->

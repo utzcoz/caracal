@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<restrictions xmlns:android="http://schemas.android.com/apk/res/android">
+    <restriction
+        android:key="policy_disable_terminal_sudo"
+        android:title="@string/mdm_disable_terminal_sudo"
+        android:restrictionType="bool"
+        android:defaultValue="false" />
+    <restriction
+        android:key="policy_disable_camera_bridge"
+        android:title="@string/mdm_disable_camera_bridge"
+        android:restrictionType="bool"
+        android:defaultValue="false" />
+    <restriction
+        android:key="policy_disable_usb_bridge"
+        android:title="@string/mdm_disable_usb_bridge"
+        android:restrictionType="bool"
+        android:defaultValue="false" />
+    <restriction
+        android:key="policy_disable_external_deb"
+        android:title="@string/mdm_disable_external_deb"
+        android:restrictionType="bool"
+        android:defaultValue="false" />
+    <restriction
+        android:key="policy_custom_catalog_url"
+        android:title="@string/mdm_custom_catalog_url"
+        android:restrictionType="string"
+        android:defaultValue="" />
+    <restriction
+        android:key="policy_custom_update_url"
+        android:title="@string/mdm_custom_update_url"
+        android:restrictionType="string"
+        android:defaultValue="" />
+    <restriction
+        android:key="policy_custom_apt_mirror"
+        android:title="@string/mdm_custom_apt_mirror"
+        android:restrictionType="string"
+        android:defaultValue="" />
+</restrictions>

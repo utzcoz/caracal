@@ -272,6 +272,14 @@
     <string name="store_op_sys_upgraded">系统软件包已更新</string>
     <string name="store_op_apt_upgrade_failed">apt-get upgrade 失败（退出码=%1$d）</string>
     <string name="store_op_low_storage">可用存储空间不足（可用 %1$d MB，至少需要 %2$d MB）。</string>
+    <string name="store_op_external_deb_blocked">组织策略已禁用第三方软件包安装。</string>
+    <string name="mdm_disable_terminal_sudo">禁用终端 sudo 提权</string>
+    <string name="mdm_disable_camera_bridge">禁用客体摄像头桥接</string>
+    <string name="mdm_disable_usb_bridge">禁用客体 USB 桥接</string>
+    <string name="mdm_disable_external_deb">禁用第三方 .deb 安装</string>
+    <string name="mdm_custom_catalog_url">自定义签名目录 URL（HTTPS）</string>
+    <string name="mdm_custom_update_url">自定义签名更新清单 URL（HTTPS）</string>
+    <string name="mdm_custom_apt_mirror">自定义 Debian APT 镜像 URL</string>
     <string name="store_op_install_failed">安装失败：%1$s</string>
     <string name="store_op_install_interrupted">安装已中断</string>
     <string name="store_op_removed">已卸载 %1$s</string>

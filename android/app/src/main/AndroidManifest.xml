@@ -29,6 +29,10 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Caracal">
 
+        <meta-data
+            android:name="android.content.APP_RESTRICTIONS"
+            android:resource="@xml/app_restrictions" />
+
         <service
             android:name=".CaracalHostService"
             android:exported="false"
