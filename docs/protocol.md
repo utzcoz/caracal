@@ -8,8 +8,8 @@ The canonical wire protocol definitions live in [`crates/caracal-proto/src/lib.r
 - **Byte order and alignment:** Fixed-size `#[repr(C)]` little-endian structs (`PROTO_VERSION = 1`) with compile-time `size_of::<T>()` assertions.
 - **Envelope:** Framed control/RPC planes start with `MsgHdr` (16 bytes: `magic: u32`, `version: u16`, `msg_type: u16`, `payload_len: u32`, `flags: u32`) followed by `payload_len` bytes. Hard caps reject oversized frames before allocation.
 - **File descriptors:** Passed strictly via `SCM_RIGHTS` (`recv_with_fds` / `send_with_fds`) with an explicit expected count per message type. Unexpected or excess fds are closed and treated as protocol errors.
-- **Trust boundary:** Host parsers treat guest peers as lower-trust input; all wire planes are exercised by the 24-mode `caracal-fuzz-proto` harness and cross-UID `SO_PEERCRED` regression tests (see [docs/security.md](security.md)).
-- **Socket partitioning:** `ctrl.sock`, `input.sock`, `present.sock`, and `audio_*.sock` live under `/run/caracal-host/session/` (session processes only); `camera.sock`, `usb.sock`, `portal.sock`, `gpu.sock`, and `elevate.sock` live under `/run/caracal-host/caps/` and are bind-mounted individually per app sandbox (`gpu.sock` and `portal.sock` by default; `camera.sock`, `usb.sock`, and `elevate.sock` policy-controlled).
+- **Trust boundary:** Host parsers treat guest peers as lower-trust input; all wire planes are exercised by the 25-mode `caracal-fuzz-proto` harness and cross-UID `SO_PEERCRED` regression tests (see [docs/security.md](security.md)).
+- **Socket partitioning:** `ctrl.sock`, `input.sock`, `present.sock`, and `audio_*.sock` live under `/run/caracal-host/session/` (session processes only); `camera.sock`, `usb.sock`, `portal.sock`, `gpu.sock`, `venus.sock`, and `elevate.sock` live under `/run/caracal-host/caps/` and are bind-mounted individually per app sandbox (`gpu.sock`, `venus.sock` when available, and `portal.sock` by default; `camera.sock`, `usb.sock`, and `elevate.sock` policy-controlled).
 
 ## Planes
 
@@ -31,7 +31,8 @@ flowchart TD
     end
 
     subgraph CapPlanes["Capability & Supervisor Planes — /run/caracal-host/caps/ & CRLB"]
-        GpuPlane["GPU: caps/gpu.sock (CRGS + dma-buf/sync_file)"]
+        GpuPlane["GPU: caps/gpu.sock (CRGS/CR3D + dma-buf/sync_file)"]
+        VenusPlane["Venus: caps/venus.sock (virglrenderer vtest, 0600)"]
         CamPlane["Camera: caps/camera.sock (CRCM)"]
         UsbPlane["USB / Block: caps/usb.sock (CRUS / CRBK)"]
         PortalPlane["Portal: caps/portal.sock (CRPT)"]
@@ -56,6 +57,7 @@ flowchart TD
     HostSvc <--> PortalPlane
     HostSvc <--> ElevatePlane
     GpuSvc <--> GpuPlane
+    GpuSvc <--> VenusPlane
     TraceCtl --> BindPlane
 
     Ctrl <--> Comp
@@ -63,6 +65,7 @@ flowchart TD
     Present <--> Comp
     Audio <--> AudioFwd
     GpuPlane <--> TBGuest
+    VenusPlane <--> TBGuest
     CamPlane <--> TBGuest
     UsbPlane <--> TBGuest
     PortalPlane <--> Portals
@@ -76,7 +79,7 @@ flowchart TD
     classDef accent fill:#78350F,stroke:#FBBF24,stroke-width:1.5px,color:#FFFBEB
 
     class HostSvc,TraceCtl host
-    class GpuSvc,GpuPlane gpu
+    class GpuSvc,GpuPlane,VenusPlane gpu
     class Ctrl,Input,Present,Audio rust
     class CamPlane,UsbPlane,PortalPlane,ElevatePlane,BindPlane accent
     class Comp,AudioFwd,Sudo,Portals,TBGuest guest
@@ -122,9 +125,10 @@ sequenceDiagram
     participant Host as CaracalHostService
     participant GPU as CaracalGpuService (:gpu)
 
-    Note over Guest,GPU: GPU Plane — caps/gpu.sock (CRGS)
+    Note over Guest,GPU: GPU Plane — caps/gpu.sock (CRGS/CR3D) & caps/venus.sock (vtest)
     Guest->>GPU: GpuReq (64 B) + SCM_RIGHTS (dma-buf / sync_file)
     GPU-->>Guest: GpuResp (32 B, status + payload)
+    Guest->>GPU: Venus vtest ring commands (caps/venus.sock, AHB DMA-BUF backed)
 
     Note over Guest,Host: Camera Plane — caps/camera.sock (CRCM)
     Guest->>Host: CameraReq (20 B, size + YUYV / NV12 / I420)
@@ -155,7 +159,7 @@ sequenceDiagram
 | Audio out / in | `session/audio_out.sock`, `session/audio_in.sock` | Raw PCM | `caracal-audio-fwd` | Unframed interleaved `s16le`, `AUDIO_RATE` = 48 kHz, `AUDIO_CHANNELS` = 2 (`AUDIO_BYTES_PER_FRAME` = 4 B) between PulseAudio pipe FIFOs and `crates/caracal-host/src/audio_aaudio.rs` (`AAudio`). | Fixed sample rate; 64 KiB ring buffer (~341 ms); idle suspend releases mic. |
 | Camera | `caps/camera.sock` | `CRCM` (`0x4D43_5243`) | `caracal-tracebox` (`v4l2.rs`) | Client sends 20-byte `CameraReq` (even width `160..1920`, even height `120..1080`, `CAMERA_FMT_YUYV`/`NV12`/`I420`). Host streams tightly packed raw frames (~30 fps) until EOF. | Defaults `640x480 YUYV`; `CameraSessionGuard` closes `Camera2` immediately on EOF. |
 | USB / Block | `caps/usb.sock` | `CRUS` (`0x5355_5243`) / `CRBK` (`0x4B42_5243`) | Guest USB clients | `UsbReq` (32 B) / `UsbResp` (24 B) (`USB_OP_LIST`..`USB_OP_BULK_IO` 1..5, with host `on_usb_request` callback routing and request payload forwarding for `OPEN` (2), `CLOSE` (3), `CONTROL` (4), and `BULK_IO` (5)) and `UsbBlkReq` (24 B) (`UBLK_OP_INFO`..`UBLK_OP_WRITE` 1..3) with `SCM_RIGHTS` fd handoff where applicable. | `USB_BLK_MAX_IO_BYTES` = 1 MiB per RPC chunk. |
-| GPU | `caps/gpu.sock` | `CRGS` (`0x5347_5243`) / `CR3D` (`0x4433_5243`) | `caracal-gpu-probe` / Mesa | 64-byte `GpuReq` / 32-byte `GpuResp`: `GPU_OP_PING` (1), `GET_PARAM` (2, incl. `GPU_PARAM_EXECBUFFER_CAPS` = 5 returning `GPU_EXEC_CAP_AHB_SYNC` / `VK_CLEAR` / `VK_BLIT` / `VK_GRAPHICS` / `VK_COMPUTE` / `VENUS_VTEST`), `GET_CAPS` (3, reporting `execbuffer=vk_3d+ahb_sync\|ahb_sync` and `venus_vtest=ready\|unavailable`), `CONTEXT_INIT` (4), `RESOURCE_CREATE_3D` (5), `RESOURCE_CREATE_BLOB` (6), `RESOURCE_UNREF` (7), `RESOURCE_INFO` (8), `EXPORT_BLOB` (9), `IMPORT_FD` (10), `EXECBUFFER` (11, accepting `CR3D` batches with `Cr3dBatchHdr` 16 B, `Cr3dCmdHdr` 8 B, `CLEAR` 36 B, `BLIT` 44 B, `CREATE_SHADER` 12 B + SPIR-V, `DESTROY_SHADER` 4 B, `DRAW` 116 B, `DISPATCH_COMPUTE` 40 B; non-`CR3D` fast-paths `ahb_sync`), `TRANSFER_TO_HOST` (12), `TRANSFER_FROM_HOST` (13), `WAIT` (14), `EXPORT_AHB` (15), `IMPORT_AHB` (16). Flags: `GPU_FLAG_EXPORT_TOKEN` (1), `GPU_FLAG_RELEASE_TOKEN` (2), `GPU_FLAG_DAMAGE_RECT` (4), `GPU_FLAG_RETURN_FENCE` (8), plus `CARACAL_DMABUF_MOD_VENDOR` modifier token, persistent mmap scatter-gather transfers, and async unlock fences. Passes dma-buf/memfd, `AHardwareBuffer`, and `sync_file` fds via `SCM_RIGHTS`. Optional `caps/venus.sock` serves Mesa Venus `vtest` (`VN_DEBUG=vtest`, `VTEST_SOCKET_NAME`). | `GPU_MAX_PAYLOAD` = 16 MiB; `CR3D_MAX_CMDS` = 256; `CR3D_MAX_SHADER_BYTES` = 256 KiB; `CR3D_MAX_VERTICES` = 65,536; `CR3D_MAX_DISPATCH_DIM` = 65,535; status codes `GPU_STATUS_OK`..`GPU_STATUS_ERR_UNSUPPORTED` (0..3). |
+| GPU | `caps/gpu.sock` & `caps/venus.sock` | `CRGS` (`0x5347_5243`) / `CR3D` (`0x4433_5243`) / `vtest` | `caracal-gpu-probe` / Mesa | 64-byte `GpuReq` / 32-byte `GpuResp`: `GPU_OP_PING` (1), `GET_PARAM` (2, incl. `GPU_PARAM_EXECBUFFER_CAPS` = 5 returning `GPU_EXEC_CAP_AHB_SYNC` / `VK_CLEAR` / `VK_BLIT` / `VK_GRAPHICS` / `VK_COMPUTE` / `VENUS_VTEST`), `GET_CAPS` (3, reporting `turnip=kgsl_ready\|disabled`, `execbuffer=vk_3d+ahb_sync\|ahb_sync`, and `venus_vtest=ready\|unavailable`), `CONTEXT_INIT` (4), `RESOURCE_CREATE_3D` (5), `RESOURCE_CREATE_BLOB` (6), `RESOURCE_UNREF` (7), `RESOURCE_INFO` (8), `EXPORT_BLOB` (9), `IMPORT_FD` (10), `EXECBUFFER` (11, accepting `CR3D` batches with `Cr3dBatchHdr` 16 B, `Cr3dCmdHdr` 8 B, `CLEAR` 36 B, `BLIT` 44 B, `CREATE_SHADER` 12 B + SPIR-V, `DESTROY_SHADER` 4 B, `DRAW` 116 B, `DISPATCH_COMPUTE` 40 B; non-`CR3D` fast-paths `ahb_sync`), `TRANSFER_TO_HOST` (12), `TRANSFER_FROM_HOST` (13), `WAIT` (14), `EXPORT_AHB` (15), `IMPORT_AHB` (16). Flags: `GPU_FLAG_EXPORT_TOKEN` (1), `GPU_FLAG_RELEASE_TOKEN` (2), `GPU_FLAG_DAMAGE_RECT` (4), `GPU_FLAG_RETURN_FENCE` (8), plus `CARACAL_DMABUF_MOD_VENDOR` modifier token, persistent mmap scatter-gather transfers, and async unlock fences. Passes dma-buf/memfd, `AHardwareBuffer`, and `sync_file` fds via `SCM_RIGHTS`. `caps/venus.sock` (`0600`) serves MIT-only `virglrenderer 1.1.1` Venus `vtest` backed by Android NDK `AHardwareBuffer` DMA-BUF allocation (`__EGL_VENDOR_LIBRARY_DIRS`, `VN_DEBUG=vtest`, `VN_PERF=no_fence_feedback,no_event_feedback,no_query_feedback`, `VTEST_SOCKET_NAME`). | `GPU_MAX_PAYLOAD` = 16 MiB; `CR3D_MAX_CMDS` = 256; `CR3D_MAX_SHADER_BYTES` = 256 KiB; `CR3D_MAX_VERTICES` = 65,536; `CR3D_MAX_DISPATCH_DIM` = 65,535; status codes `GPU_STATUS_OK`..`GPU_STATUS_ERR_UNSUPPORTED` (0..3). |
 | Late binds | `CARACAL_LATE_BINDS_SOCK` | `CRLB` (`0x424C_5243`) | `libcaracal_tracebox.so` (`late_binds.rs`) | 24-byte `BindMountReq` (`BIND_OP_ADD` = 1, `BIND_OP_REMOVE` = 2, `BIND_FLAG_READONLY` = 1) followed by host and guest path bytes. | Paths absolute, no NUL bytes, max 4096 B; read-only targets return `-EROFS` on writes. |
 | Portal | `caps/portal.sock` | `CRPT` (`0x5450_5243`) | `caracal-xdg-portal` (`org.freedesktop.portal.Desktop`), `caracal-notify`, `caracal-secret`, `caracal-open-url`, `caracal-print`, `caracal-open-file`, `caracal-save-file` | 16-byte `PortalHdr` (`PORTAL_OP_NOTIFY`..`PORTAL_OP_SAVE_FILE` 1..10; `PORTAL_OP_OPEN_FILE` = 9, `PORTAL_OP_SAVE_FILE` = 10, `PORTAL_OP_MAX` = 10) followed by UTF-8/binary payload. | Payload `<= CTRL_MAX_CLIP_BYTES` (2 MiB); `OPEN_URL` accepts `http://`/`https://` only. |
 | Elevation | `caps/elevate.sock` | `CREV` (`0x5645_5243`) | `caracal-sudo` (`/usr/local/bin/sudo`) | 16-byte `ElevateReqHdr` + length-prefixed `cwd`, `argv`, and `env` + exactly 3 `SCM_RIGHTS` fds (`[0, 1, 2]`), replying with 16-byte `ElevateResp` (`status`, child `exit_code`). Host spawns `caracal-tracebox -0 --landlock-profile admin` with sanitized env, forwards `SIGINT`/`SIGTERM`/`SIGHUP`, and kills orphaned child on disconnect. | `ELEVATE_MAX_PAYLOAD` = 64 KiB, `ELEVATE_MAX_ARGS` = 256, `ELEVATE_MAX_ENVS` = 256; `0600` + `SO_PEERCRED`. |

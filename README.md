@@ -49,7 +49,7 @@ Caracal is a clean-room, open-source Linux desktop runtime for Android phones, t
 | | |
 | :--- | :--- |
 | **True Multi-Window Linux Desktop**<br />Launch multiple Wayland/XWayland apps side by side in isolated `:slot_0..15` processes with dynamic resize, freeform/fullscreen switching, `xdg_popup`, server-side decorations, `wp_viewporter`, fractional scaling, cursor shapes, primary selection, pointer constraints, `xdg_activation_v1`, shared session D-Bus with `caracal-xdg-portal`, hardware keyboard/mouse &amp; full CJK IME preedit/delete-surrounding input, and native Linux launcher icons. | **Zero Root, Pure `untrusted_app`**<br />Runs unprivileged on stock Android via a 100% pure-Rust `ptrace` + `seccomp-BPF` + Landlock ABI v4/v5 (`--ro-bind`/`:ro`, `--no-net`) + `x86_64`/`aarch64` `SIGSYS` rewriting + `--anon-exec` supervisor (`caracal-tracebox` with per-PID `cwd` caching and zero-alloc `fstat`), zero `LD_PRELOAD` injection (in-tracer SysV IPC, `SCM_CREDENTIALS`, and virtual `/dev/video0` V4L2 camera bridge), and a zero-`DT_NEEDED` `#![no_std]` static-PIE ELF loader (`caracal-loader`). |
-| **Isolated GPU &amp; Zero-Copy Presentation**<br />Dedicated `:gpu` process (`caracal-gpu`) runs a pure-Rust dynamic Vulkan 1.0/1.1 `CR3D` executor (`vk_exec.rs`: clear, partial clear, blit, graphics, compute; `execbuffer=vk_3d+ahb_sync`), optional Mesa Venus `vtest` supervisor (`venus_vtest.rs` + `venus.sock`), and zero-copy `AHardwareBuffer` presentation (`ASurfaceControl`/`EGLImageKHR`, `zwp_linux_dmabuf_v1`, 16-opcode `CRGS`, partial damage rects, native sync fences, persistent mmap scatter-gather) with crash recovery and optional LiteRT 2.5.0 (`CompiledModel` + `QuickSRNetSmall`) upscaling. | **105 Signed Debian 13 &amp; KDE Plasma 6 Apps**<br />Ed25519-verified (key-ID rotation, revocation &amp; anti-rollback), ABI-aware App Store (`104` apps on `arm64`, `104` on `x86_64`) with real `dpkg` status, HTTPS-only `.deb` downloads with consent &amp; optional `debSha256`, remote signed catalog &amp; APK updater hooks, configurable HTTPS-upgraded Debian APT &amp; rootfs mirrors, side-by-side OS slots, disk preflight, subsystem repair &amp; battery guidance, and independent **Software Updates**. |
+| **GPU Hardware Acceleration &amp; Zero-Copy Presentation**<br />Performance-first GPU stack (**Auto**: Turnip KGSL on verified Snapdragon Adreno 6xx/7xx → isolated `:gpu` MIT-only Mesa `25.0.0` Venus/Zink via `virglrenderer 1.1.1` + Android NDK `AHardwareBuffer` DMA-BUF shim → `softpipe`/`pixman` fallback), cached pure-Rust dynamic Vulkan 1.0/1.1 `CR3D` executor (`vk_exec.rs`: `execbuffer=vk_3d+ahb_sync`), crash-watchdog `venus.sock` supervisor, offline APK-bundled Mesa packs, zero-copy `AHardwareBuffer` swapchain (`ASurfaceControl`/`EGLImageKHR`, `zwp_linux_dmabuf_v1`, 16-opcode `CRGS`, partial damage rects, native sync fences), and optional LiteRT 2.5.0 (`QuickSRNetSmall`) upscaling. | **105 Signed Debian 13 &amp; KDE Plasma 6 Apps**<br />Ed25519-verified (key-ID rotation, revocation &amp; anti-rollback), ABI-aware App Store (`104` apps on `arm64`, `104` on `x86_64`) with real `dpkg` status, HTTPS-only `.deb` downloads with consent &amp; optional `debSha256`, remote signed catalog &amp; APK updater hooks, configurable HTTPS-upgraded Debian APT &amp; rootfs mirrors, side-by-side OS slots, disk preflight, subsystem repair &amp; battery guidance, and independent **Software Updates**. |
 | **Material 3 Adaptive &amp; Expressive UI**<br />Built with Jetpack Compose, Material 3 Expressive, and Material 3 Adaptive (`targetSdk 37`, Kotlin `2.4.21`, R8-shrunk `arm64-v8a`, `x86_64` &amp; `universal` APKs) with system/light/dark themes, `<plurals>`-aware 5-locale UI (`en`, `zh`, `zh-CN`, `zh-HK`, `zh-TW`), `NavigationBar`/`NavigationRail`/`PermanentDrawerSheet`, two-pane flows, compact touch quick-keys (`Esc`/`Tab`/`Ctrl`/`Alt`), locale-derived `CARACAL_XKB_LAYOUT` keyboard maps, Settings for Permissions, Shared Folders, Mirrors, Backend (labeling `AVF`/`Root` as experimental Diagnostics tiers) &amp; Licenses, and Enterprise MDM (`AppRestrictions`). | **Defense-in-Depth Security &amp; Host Bridges**<br />Standard `caracal` user (`uid 1000`), debug-gated automation intents, `network_security_config.xml` HTTPS-only transport, hardened `DebInstallerActivity` (`--landlock-profile admin`, MDM block, 512 MiB cap, `apt-get -y -f install`), 16 KB `PT_LOAD` overlap-safe `caracal-loader`, per-app single-socket capability binds (`gpu.sock`, `portal.sock`, opt-in `camera.sock`/`usb.sock`, `elevate.sock` PTY `sudo` broker), `:ro` binds &amp; `--no-net`, Camera2 V4L2, `PrintManager` PDF printing, USB transfers, SAF portals, scoped **Caracal Files**, AAudio, clipboard sync, `ProcessExitDiagnostics` recovery card, live `/proc` telemetry, and KeyStore AES-256-GCM secrets. |
 
 ---
@@ -110,7 +110,7 @@ flowchart TD
     end
 
     subgraph GPU["Isolated :gpu Process"]
-        GpuSrv["caracal-gpu (Vulkan / Venus / Zero-Copy AHB)"]
+        GpuSrv["caracal-gpu (Vulkan CR3D / Venus AHB / Turnip probe)"]
     end
 
     subgraph Guest["Debian 13 Guest (trixie/slim)"]
@@ -162,7 +162,7 @@ flowchart TD
 | :--- | :--- | :--- |
 | **Linux Host (`x86_64`)** | Pure-Rust workspace + prebuilt scripts | `cargo fmt`, `clippy -D warnings` (all targets & `#![no_std]` release), Rust unit tests (incl. `caracal-avf-agent` & `CARACAL_XKB_LAYOUT`), 15s 25-mode proto fuzzer, zero-`LD_PRELOAD` tracebox SysV IPC &amp; `SCM_CREDENTIALS`, compositor/audio, GPU `CRGS`/`CR3D` Vulkan 3D &amp; Venus vtest, V4L2, `check-licenses.sh --rust --elf --android-elf` (permissive crates, `NOTICE` sync, ELF deps &amp; 16 KB `PT_LOAD` alignment), Ed25519 catalog &amp; signed rootfs manifest verification |
 | **Android Static & Unit** | Gradle, Android Gradle Plugin, Jetpack Compose, Material 3, Android NDK (`targetSdk 37`) | Spotless (`ktfmt` 110-col), zero-baseline Detekt, `checkNoFullyQualifiedNames`, `:app:checkReleaseLicenses` (permissive license gate), all 7 module unit test suites + Robolectric UI/MDM/security/storage tests, zero Kotlin compiler warnings, zero Android Lint warnings (`lintDebug`, `lintVitalRelease`), R8-shrunk `arm64-v8a`, `x86_64` &amp; `universal` APKs |
-| **Real Hardware & Desktop Emulator** | **Pixel 8** (`arm64-v8a`, Android 17, `Mali-G715 MC7`, SELinux `Enforcing`) &amp; `x86_64` Android Desktop emulator | **6/6** final-APK showcase stages, **104/104 `x86_64` catalog apps** verified launching &amp; rendering cleanly (sharded `scripts/test-catalog-render.sh`, zero crashes, zero SELinux denials), zero-copy `AHardwareBuffer` showcase, LiteRT upscaler, pressure &amp; performance suites |
+| **Real Hardware & Desktop Emulator** | **Pixel 8** (`arm64-v8a`, Android 17, `Mali-G715 MC7`, SELinux `Enforcing`) &amp; `x86_64` Android Desktop emulator | **6/6** final-APK showcase stages, **`OK (22 tests)`** instrumentation suite, live guest **Venus Vulkan 1.3** (`Virtio-GPU Venus (Mali-G715 MC7)`, `Mesa 25.0.0`) &amp; **Zink OpenGL 3.2 / GLES 2.0** over `venus.sock` (`test-gpu-venus-device.sh`: `venus_vtest=ready`, `execbuffer=vk_3d+ahb_sync`), **104/104 `x86_64` catalog apps** verified launching &amp; rendering cleanly (sharded `scripts/test-catalog-render.sh`, zero crashes, zero SELinux denials), zero-copy `AHardwareBuffer` showcase, LiteRT upscaler, pressure &amp; performance suites |
 
 ---
 
@@ -198,11 +198,17 @@ gradle spotlessCheck detekt \
 # Cross-compile guest binaries and Debian 13 arm64 bundle via Docker (Linux & macOS)
 ./scripts/build-guest-arm64.sh
 
+# Build & stage MIT-only virglrenderer + Mesa 25.0.0 packs for APK bundling
+./prebuilts/stage-apk-gpu-packs.sh
+
 # All-in-one showcase using the normal final APK (app-only VirtualDisplay PNG)
 ./scripts/run-showcase.sh --reuse-rootfs <adb-serial>
 
 # Full device verification: showcase + instrumentation/E2E suite
 ./scripts/test-device.sh --reuse-rootfs <adb-serial>
+
+# Isolated :gpu Vulkan/Venus, bundled Mesa, page-size, and SELinux AVC check
+./scripts/test-gpu-venus-device.sh --skip-install <adb-serial>
 
 # Catalog app launch and render verification (app-only SurfaceView capture)
 ./scripts/test-catalog-render.sh --serial <adb-serial>

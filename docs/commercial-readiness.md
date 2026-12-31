@@ -14,7 +14,7 @@ commercial launch.
 | **Debug-only automation hooks** | `hasAutostartIntent` and `dispatchAutostartIntent` on exported `MainActivity` are gated behind `debugBuild: Boolean = BuildConfig.DEBUG`. | `DiagnosticsActivity.kt`, `MainActivity.kt` |
 | **Hardened `DebInstallerActivity`** | Runs `dpkg`/`apt-get` under `--landlock-profile admin` with `apt-get -y -f install` recovery, enforces `EnterprisePolicy.disableExternalDeb` in `onCreate` and `startInstall`, validates rootfs readiness and `StoragePreflight`, stages with `0700`/`0600` permissions and a 512 MiB cap, and deletes staged files in `finally`. | `DebInstallerActivity.kt`, `DebInstallerActivityTest.kt` |
 | **16 KB `PT_LOAD` loader safety** | `caracal-loader` upgrades protection inside the reserved anonymous span instead of remapping with `MAP_FIXED` and merges overlapping boundary protections via `prot_spans.rs` (`MaybeUninit`/pointer ops, zero GOT calls). | `crates/caracal-loader/src/prot_spans.rs`, `crates/caracal-loader/src/main.rs` |
-| **Pure-Rust Vulkan 3D executor, Turnip KGSL priority & Venus vtest** | `caracal-proto` defines `CR3D` execbuffer batches (25-mode fuzzer) and `GPU_PARAM_EXECBUFFER_CAPS`; `caracal-gpu` runs cached dynamic Vulkan 1.0/1.1 execution (`vk_exec.rs`), supervises multi-client `--no-fork` `venus.sock` with crash watchdog recovery (`venus_vtest.rs`), and auto-probes `/dev/kgsl-3d0` on Qualcomm Adreno 6xx/7xx (`turnip.rs`). `build-mesa.sh` passes `-Dfreedreno-kmds=kgsl` on `arm64`, and `AppStoreManager` / `MesaPackManager` default to `Auto (Turnip KGSL -> Venus -> swrast)` with `/dev/kgsl-3d0` binding and MDM override. | `crates/caracal-gpu/src/{turnip,vk_exec,venus_vtest,vulkan_probe}.rs`, `prebuilts/build-mesa.sh`, `MesaPackManager.kt`, `BackendSelector.kt`, `AppStoreManager.kt` |
+| **Pure-Rust Vulkan 3D executor, Turnip KGSL priority & Venus vtest** | `caracal-proto` defines `CR3D` execbuffer batches (25-mode fuzzer) and `GPU_PARAM_EXECBUFFER_CAPS`; `caracal-gpu` runs cached dynamic Vulkan 1.0/1.1 execution (`vk_exec.rs`), supervises multi-client `--no-fork` `venus.sock` with crash watchdog recovery (`venus_vtest.rs`), and auto-probes `/dev/kgsl-3d0` on Qualcomm Adreno 6xx/7xx (`turnip.rs`). `build-virglrenderer.sh` embeds a static Android NDK `AHardwareBuffer` DMA-BUF `gbm` shim for non-exporting mobile Vulkan drivers; `build-mesa.sh` and `stage-apk-gpu-packs.sh` cross-build MIT-only Mesa `25.0.0` (`softpipe`, `-Dfreedreno-kmds=kgsl`, zero `libLLVM`, canonical ICD symlinks) synced offline on startup (`MainSubsystemActions.kt`). `MesaPackManager` exports `__EGL_VENDOR_LIBRARY_DIRS` and `VN_PERF=no_fence_feedback,no_event_feedback,no_query_feedback` so Zink OpenGL runs cleanly on Mali-G715. | `crates/caracal-gpu/src/{turnip,vk_exec,venus_vtest,vulkan_probe}.rs`, `prebuilts/build-{mesa,virglrenderer}.sh`, `prebuilts/stage-apk-gpu-packs.sh`, `MainSubsystemActions.kt`, `MesaPackManager.kt`, `BackendSelector.kt`, `AppStoreManager.kt` |
 | **HTTPS transport, redirects & default endpoints** | Explicit `network_security_config.xml` sets `cleartextTrafficPermitted="false"`. Unified `HttpsBoundedFetcher` enforces max 5 redirects, relative `Location`, HTTPS downgrade rejection, and `maxBytes + 1` caps across `RootfsManifest`, `MesaPackDownloader`, `AppUpdateChecker`, and `RemoteCatalogUpdater`, with build-time `CARACAL_DEFAULT_UPDATE_URL` / `CARACAL_DEFAULT_CATALOG_URL` overrides. | `HttpsBoundedFetcher.kt`, `res/xml/network_security_config.xml`, `android/app/build.gradle.kts`, `DebianMirrorConfig.kt` |
 | **External `.deb` hardening, SHA-256 policy & consent** | Redirects limited to HTTPS (max 5 hops), `MAX_DEB_BYTES = 512 MiB`, optional `debSha256` verification, MDM `policy_require_pinned_deb_sha256` enforcement, and digest status (`verified` vs `unpinned`) shown in `ExternalDebDialog`. | `DebUrlResolver.kt`, `ExternalDebDialog.kt`, `EnterprisePolicyManager.kt`, `AppStoreManager.kt`, `catalog/schema.json` |
 | **R8 shrinking, split APK pruning, 16 KB ELF gate & symbols** | `isMinifyEnabled = true`, `isShrinkResources = true`, `proguard-rules.pro`, per-ABI (`arm64-v8a`, `x86_64`) + `universal` splits, `virglrenderer` `llvm-strip --strip-unneeded` with unstripped `symbols/` archiving, opposite-arch asset pruning (`scripts/prune-split-apk-assets.py`), CI `virglrenderer-android-build` gate, and 16 KB `PT_LOAD` alignment checks (`--android-elf`). | `android/app/build.gradle.kts`, `prebuilts/build-virglrenderer.sh`, `scripts/prune-split-apk-assets.py`, `scripts/check-licenses.sh`, `.github/workflows/*.yml` |
@@ -60,13 +60,18 @@ vendor agreements, hardware labs, or executive product decisions before commerci
   `RENDER_SERVER_EXEC_PATH`). `prebuilts/build-mesa.sh` pins Mesa `25.0.0`
   (`96a53501fd59679654273258c6c6a1055a20e352ee1429f0b123516c7190e5b0`) and
   `prebuilts/build-virglrenderer.sh` builds a self-contained MIT-only Android cross-sysroot
-  (static `libdrm` `2.4.124`, `libepoxy` `1.5.10`, `virglrenderer` `1.1.1`, 16 KB `PT_LOAD`-aligned,
-  Android system `DT_NEEDED` only). `release.yml` builds and bundles both the Mesa packs
+  (static `libdrm` `2.4.124`, `libepoxy` `1.5.10`, Android NDK `AHardwareBuffer` DMA-BUF `gbm`
+  shim `libcaracal_ahb_gbm.a`, unpatched `virglrenderer` `1.1.1`, 16 KB `PT_LOAD`-aligned,
+  Android system `DT_NEEDED` only). `prebuilts/stage-apk-gpu-packs.sh` supports QEMU-free
+  `x86_64 -> arm64` Mesa `25.0.0` cross-compilation (`softpipe`, zero `libLLVM`, canonical ICD
+  symlinks). `release.yml` builds and bundles both the Mesa packs
   (`assets/mesa/<arch>/mesa-pack.tgz`) and both virglrenderer server binaries
-  (`lib/<abi>/libcaracal_virgl_{server,render_server}.so`) into release APKs.
+  (`lib/<abi>/libcaracal_virgl_{server,render_server}.so`) into release APKs. End-to-end guest
+  Venus Vulkan `1.3.269` (`vulkaninfo`) and Zink OpenGL `3.2` / GLES `2.0` (`eglinfo`) are
+  verified live on **Pixel 8** (`Android 17`, `Mali-G715 MC7`) with zero SELinux denials.
 - **Remaining external step:** Optionally host signed standalone Mesa packs on an owned
-  multi-region CDN/release, and validate Venus/Zink end-to-end on target OEM SoCs
-  (Snapdragon/Adreno, MediaTek/Mali, Exynos/Xclipse, Tensor/Mali).
+  multi-region CDN/release, and expand Venus/Zink & Turnip validation across additional OEM SoCs
+  (Snapdragon/Adreno 6xx/7xx, MediaTek/Mali, Exynos/Xclipse).
 
 ### 3.2 Owned Multi-Region CDN & Key Management (KMS/HSM)
 

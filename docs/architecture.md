@@ -7,14 +7,14 @@ Caracal runs unmodified Debian 13 (`trixie/slim`) desktop applications inside a 
 | Constraint on stock Android 14+ | Caracal design |
 | --- | --- |
 | No privileged updater (`INSTALL_PACKAGES`) | Distribute directly via F-Droid or GitHub Releases. |
-| No OEM `vendor_sepolicy.cil` access to `/dev/dri/renderD128` | Run host Vulkan `gfxstream`/Venus in an isolated `:gpu` process over `AF_UNIX` + `AHardwareBuffer` as the primary GPU backend on all SoCs. |
+| No OEM `vendor_sepolicy.cil` access to `/dev/dri/renderD128` | Performance-first GPU acceleration: auto-probe direct Turnip KGSL on verified Snapdragon Adreno 6xx/7xx (`/dev/kgsl-3d0`), defaulting everywhere else to isolated `:gpu` Venus `vtest` (MIT-only `virglrenderer 1.1.1` + Android NDK `AHardwareBuffer` DMA-BUF shim) and pure-Rust `CRGS`/`CR3D` Vulkan 3D execution over `AF_UNIX` + `AHardwareBuffer`. |
 | No pre-granted `SYSTEM_ALERT_WINDOW` | Core windows are standard `Activity` tasks; request `SYSTEM_ALERT_WINDOW` only for optional background-launch relief or the Dev HUD overlay. |
 | Phantom Process Monitor defaults to 32 child processes | Isolate apps into `:slot_0..15` services, detect active/default monitoring via `PhantomProcessDetector` (refreshing live on `ON_RESUME`), guide users to **Developer Options > Disable child process restrictions**, and offer optional Shizuku/Wireless ADB relief (`backend-shizuku`). |
 | No `proc_mem.force_override=ptrace` kernel cmdline | Use `process_vm_readv`/`process_vm_writev` first; fall back automatically to `PTRACE_PEEKDATA`/`PTRACE_POKEDATA` when denied by vendor kernels. |
 | Varying kernel Landlock ABI across OEM 5.15/6.1/6.18 kernels | Probe Landlock ABI at runtime (`landlock_abi()`) and apply ABI-v1–v5 rulesets (`REFER`, `TRUNCATE`, `NET` TCP deny for `--no-net`, `IOCTL_DEV` on v5) with separate `:ro` and `:rw` bind rules (graceful downgrade when ABI is unavailable). |
 | Slow or unreachable Debian mirrors on regional networks | Provide configurable APT and rootfs mirror presets (`DebianMirrorConfig` + `MirrorSettingsActivity`): Official Debian, Tsinghua TUNA, USTC, Aliyun, BFSU, Tencent Cloud, NJU, or custom Deb822 URIs with live latency probing. |
 | Optional elevated file & Bridge APK permissions | Default to **Zero-Install Mode** (`documentLaunchMode="always"`, `setLaunchBounds()`, dynamic `TaskDescription`, `ShortcutManager`) + SAF. Declare optional user-granted `REQUEST_INSTALL_PACKAGES` and `MANAGE_EXTERNAL_STORAGE` in `android/app/src/main/AndroidManifest.xml`. |
-| Slow on-device compilation of compositor and Mesa | Ship prebuilt, Ed25519/SHA-256-verified pure-Rust compositor helpers and signed Mesa tarballs (`prebuilts/`). |
+| Slow on-device compilation of compositor and Mesa | Ship prebuilt, Ed25519/SHA-256-verified pure-Rust compositor helpers alongside offline APK-bundled MIT-only Mesa `25.0.0` (`assets/mesa/<arch>/mesa-pack.tgz`) and `virglrenderer 1.1.1` binaries (`libcaracal_virgl_{server,render_server}.so`). |
 
 ## 2. System architecture
 
@@ -26,7 +26,7 @@ flowchart TB
         Win["CaracalWindowActivity (documentLaunchMode=always, freeform / DeX)"]
         BridgeOpt["Optional Bridge APKs (bridge-template EC v2 signer)"]
         HostSvc["CaracalHostService (FGS, libcaracal_host.so broker, ProcTelemetryUpdater, session/ & caps/)"]
-        GpuSvc["CaracalGpuService (:gpu, libcaracal_gpu.so CRGS 16-opcode + Zero-Copy AHB)"]
+        GpuSvc["CaracalGpuService (:gpu, libcaracal_gpu.so CRGS/CR3D + virglrenderer Venus vtest + Turnip probe)"]
         Slots["CaracalSlot0..15Service (:slot_0..15, OOM priority + crash isolation)"]
         Bridges["CaracalDocumentsProvider / DesktopBridgeSync / Print / AAudio / Camera2 / ScreencastService / UsbManager"]
     end
@@ -62,7 +62,7 @@ flowchart TB
     HostSvc <-->|"AF_UNIX run/session/audio_*.sock"| Daemons
     HostSvc <-->|"AF_UNIX run/caps/<sock> (per-app: gpu, portal; opt-in camera, usb, elevate)"| Apps
     HostSvc <-->|"AF_UNIX run/caps/elevate.sock (CREV + SCM_RIGHTS)"| Sudo
-    GpuSvc <-->|"AF_UNIX run/caps/gpu.sock + SCM_RIGHTS"| Apps
+    GpuSvc <-->|"AF_UNIX run/caps/gpu.sock + caps/venus.sock + SCM_RIGHTS"| Apps
     Apps --> Sudo
     Apps --> Daemons
 
@@ -117,34 +117,65 @@ Android 10+ SELinux blocks `untrusted_app` from calling `execve()` on writable f
 
 Memory access inside `crates/caracal-tracebox/src/mem_io.rs` tries `process_vm_readv`/`process_vm_writev` first and switches cleanly to `PTRACE_PEEKDATA`/`PTRACE_POKEDATA` if denied (`EPERM`/`ENOSYS`) on hardened vendor kernels.
 
-## 4. Graphics and buffer sharing
+## 4. GPU Hardware Acceleration & Zero-Copy Presentation
 
-Caracal makes the isolated `:gpu` process (`android/gpu-host/` + `crates/caracal-gpu/`) primary across every SoC because stock Android blocks `/dev/dri/*` from `untrusted_app`.
+Caracal keeps hardware acceleration fast, safe, and self-contained on stock Android 14+ devices where OEM SELinux blocks `/dev/dri/*` from `untrusted_app`. It combines automatic hardware-driver prioritization (`GpuDriverPolicy` + `turnip.rs`), an isolated `:gpu` process hosting both MIT-only `virglrenderer` Venus `vtest` and a pure-Rust `CRGS`/`CR3D` Vulkan 3D executor, and a zero-copy `AHardwareBuffer` presentation swapchain.
+
+### 4.1 Acceleration tiers & performance-first selection
+
+| Tier | Selection & Module | Guest Driver / ICD | Host Execution & Fallback Behavior |
+| --- | --- | --- | --- |
+| **Auto (default)** | `GpuDriverPreference.AUTO` (`GpuDriverPolicy.kt`, `turnip.rs`) | Selects `freedreno_icd.json` (Turnip) when verified, otherwise `virtio_icd.json` (Venus) | Probes Qualcomm Adreno 6xx/7xx + `O_RDWR` `/dev/kgsl-3d0` at startup; automatically falls back to isolated `:gpu` Venus `vtest` if denied, non-Qualcomm, or disabled by MDM (`policy_disable_turnip`). |
+| **Turnip KGSL (fast path)** | Verified Snapdragon Adreno 6xx/7xx (`vendor=0x5143`, `devid=0x06xx`/`0x07xx`) | Mesa `25.0.0` Turnip (`freedreno_icd.json`, `-Dfreedreno-kmds=kgsl`) + Zink (`zink_dri.so`) | Direct guest access via conditional `/dev/kgsl-3d0` bind mount in `AppStoreManager` with zero IPC hop. Requires no SELinux weakening; hidden/locked when `turnip=disabled` or `policy_disable_turnip` is active. |
+| **Venus `vtest` (default across SoCs)** | All Vulkan-capable SoCs (Mali, Xclipse, Adreno fallback, Intel, AMD) | Mesa `25.0.0` Venus (`virtio_icd.json`) + Zink (`zink_dri.so`) over `caps/venus.sock` | Runs inside isolated `:gpu` via `libcaracal_virgl_server.so` (`--no-fork --multi-clients --no-virgl --venus`) and `libcaracal_virgl_render_server.so` backed by Android stock Vulkan + `AHardwareBuffer` DMA-BUF allocation. |
+| **Pure-Rust `CRGS`/`CR3D` executor** | `caracal-gpu` (`server.rs`, `vk_exec.rs`) over `caps/gpu.sock` | `caracal-gpu-probe` & compositor zero-copy buffers (`zwp_linux_dmabuf_v1`) | Dynamic Vulkan 1.0/1.1 command execution (`clear`, partial clear, `blit`, SPIR-V graphics/compute with cached render passes, pipelines, layouts, and staging buffers) plus `AHardwareBuffer` export/import (`execbuffer=vk_3d+ahb_sync`). |
+| **GLES 3.0 & software fallback** | Init failure, missing ICDs, `:gpu` crash recovery, or forced software mode | Mesa `softpipe` (`GALLIUM_DRIVER=softpipe`) / `pixman` | Pure-Rust GLES 3.0 presenter (partial upload + shader CAS) or software rendering; passes `--disable-gpu --disable-gpu-compositing` to Chromium/Electron/QtWebEngine when hardware ICDs are absent and `-shm` to Xwayland. |
+
+In Settings (`RuntimeBackendCard`), users can switch between **Auto**, **Venus**, and **Turnip** (`GpuDriverPreference`). When `turnip.rs` detects Qualcomm vendor `0x5143`, Adreno 6xx/7xx (`0x06xx`/`0x07xx`), and `open("/dev/kgsl-3d0", O_RDWR | O_CLOEXEC)` succeeds, `:gpu` reports `turnip=kgsl_ready`; otherwise it reports `turnip=disabled` and `GpuDriverPolicy` resolves cleanly to Venus. Enterprise MDM (`policy_disable_turnip`) overrides selection and suppresses `/dev/kgsl-3d0` binding.
+
+### 4.2 End-to-end GPU acceleration architecture
 
 ```mermaid
 flowchart TB
-    Comp["caracal-compositor (pure-Rust Wayland + XWayland)"]
-    GuestGpu["Mesa Zink/Venus / caracal-gpu-probe"]
+    subgraph Guest["Debian 13 Guest Sandbox (caracal uid 1000)"]
+        Apps["Linux Desktop Apps (Vulkan / OpenGL via Zink / Wayland / XWayland)"]
+        MesaPack["Bundled MIT Mesa 25.0.0 (/usr/local/lib/caracal/mesa: freedreno_icd.json, virtio_icd.json, zink_dri.so, softpipe)"]
+        Comp["caracal-compositor (Wayland + zwp_linux_dmabuf_v1 + XWayland)"]
+        Apps --> MesaPack
+    end
 
-    subgraph GpuProc["CaracalGpuService (:gpu process)"]
-        GfxSrv["libcaracal_gpu.so (CRGS 16-opcode server)"]
+    subgraph FastPath["Snapdragon Adreno Fast Path (Auto when kgsl_ready)"]
+        Kgsl["/dev/kgsl-3d0 (conditional bind; blocked by policy_disable_turnip)"]
+    end
+
+    subgraph GpuProc["Isolated :gpu Process (CaracalGpuService + IBinder.DeathRecipient)"]
+        VirglSrv["libcaracal_virgl_server.so (--no-fork --multi-clients --no-virgl --venus + crash watchdog 5/60s)"]
+        RenderSrv["libcaracal_virgl_render_server.so + libcaracal_ahb_gbm.a (AHB DMA-BUF shim)"]
+        GfxSrv["libcaracal_gpu.so (CRGS 16-op + cached CR3D vk_exec.rs + turnip.rs probe)"]
         HostVK["Android Stock Vulkan Driver + AHardwareBuffer"]
+        VirglSrv --> RenderSrv
+        RenderSrv --> HostVK
         GfxSrv --> HostVK
     end
 
     subgraph Present["CaracalHostService (present.sock)"]
-        AHB["Preferred: Zero-copy AHardwareBuffer (ASurfaceControl / EGLImageKHR) + 3-slot swapchain"]
-        MEMFD["Fallback: Pure-Rust GLES 3.0 / MEMFD + 64 B CRTR rw-lock trailer"]
+        AHB["Preferred: 3-slot zero-copy AHardwareBuffer (ASurfaceControl / EGLImageKHR) + sync_file + partial damage"]
+        Upscale["Optional: LiteRT 2.5.0 QuickSRNetSmall upscaler"]
+        MEMFD["Fallback: GLES 3.0 presenter / MEMFD + 64 B CRTR rw-lock trailer"]
     end
 
     SF["SurfaceFlinger (CaracalWindowActivity / CaracalSurfaceView)"]
-    SW["Software fallback: pixman / llvmpipe"]
+    SW["Software fallback: softpipe / pixman"]
 
-    GuestGpu -->|"run/caps/gpu.sock + SCM_RIGHTS (dma-buf / sync_file)"| GfxSrv
-    GfxSrv -->|"Driver crash restarts :gpu only (DeathRecipient)"| SW
-    Comp -->|"render straight to slot fd"| AHB
-    Comp -->|"damaged-box fallback on FLAG_UNUSABLE"| MEMFD
+    MesaPack -.->|"Turnip KGSL (zero IPC hop)"| Kgsl
+    MesaPack -->|"caps/venus.sock (0600, VN_DEBUG=vtest, VN_PERF=no_*_feedback)"| VirglSrv
+    Apps -->|"caps/gpu.sock (0600, CRGS/CR3D + SCM_RIGHTS dma-buf/sync_file)"| GfxSrv
+    Comp -->|"render straight to slot fd or PresentGpuRef"| AHB
+    GfxSrv -.->|"Driver crash restarts :gpu only"| SW
+    AHB --> Upscale
+    Upscale --> SF
     AHB --> SF
+    Comp -->|"damaged-box fallback on FLAG_UNUSABLE"| MEMFD
     MEMFD --> SF
 
     classDef host fill:#1E3A5F,stroke:#60A5FA,stroke-width:1.5px,color:#F8FAFC
@@ -154,22 +185,43 @@ flowchart TB
     classDef accent fill:#78350F,stroke:#FBBF24,stroke-width:1.5px,color:#FFFBEB
     classDef decision fill:#334155,stroke:#94A3B8,stroke-width:1.5px,color:#F8FAFC
 
-    class Comp,GuestGpu rust
-    class GfxSrv,HostVK gpu
+    class Apps,MesaPack,Comp rust
+    class Kgsl ok
+    class VirglSrv,RenderSrv,GfxSrv,HostVK gpu
     class AHB ok
-    class MEMFD accent
+    class Upscale,MEMFD accent
     class SF host
     class SW decision
 
+    style Guest fill:#042F2E,stroke:#14B8A6,stroke-width:2px,color:#CCFBF1
+    style FastPath fill:#14532D,stroke:#4ADE80,stroke-width:2px,color:#DCFCE7
     style GpuProc fill:#2E1065,stroke:#A855F7,stroke-width:2px,color:#F3E8FF
     style Present fill:#172554,stroke:#60A5FA,stroke-width:2px,color:#DBEAFE
 ```
 
-| Path | Selection | Sync & Readback |
-| --- | --- | --- |
-| Primary GPU (`:gpu`) | Default on Adreno, Mali, Xclipse, Intel, AMD | Mesa (`prebuilts/build-mesa.sh`, pinned `25.0.0`, staged into APK `assets/mesa/<arch>/mesa-pack.tgz` uncompressed by `release.yml` / `stage-apk-gpu-packs.sh` and auto-installed offline by `BundledMesaPackInstaller`, or downloaded via `MesaPackDownloader`) communicates with `CaracalGpuService` over `run/caps/gpu.sock` (`CRGS` 16 opcodes + `CR3D` execbuffer command stream) with a pure-Rust dynamic Vulkan 1.0/1.1 executor (`vk_exec.rs`: clear, `vkCmdClearAttachments` partial clear, linear/nearest blit, SPIR-V shader modules, graphics render passes, 2-SSBO compute dispatches; reports `;execbuffer=vk_3d+ahb_sync` when ready or `ahb_sync` fallback), persistent mmap scatter-gather transfers, `GPU_OP_EXPORT_AHB`/`GPU_OP_IMPORT_AHB`, `zwp_linux_dmabuf_v1`, `ASurfaceControl` + cached `EGLImageKHR`, partial damage rects, native `sync_file` fences, flattened contiguous SHM pixel conversion, and optional **LiteRT `2.5.0`** (`CompiledModel` + `TensorBuffer`, `QuickSRNetSmall`) frame upscaling. When MIT-only `libcaracal_virgl_server.so` and `libcaracal_virgl_render_server.so` (`prebuilts/build-virglrenderer.sh` self-contained static `libdrm` + `libepoxy` + `virglrenderer` cross-sysroot, bundled by `release.yml`) are present, `venus_vtest.rs` launches `libcaracal_virgl_server.so --no-virgl --venus --socket-path <caps>/venus.sock` with `RENDER_SERVER_EXEC_PATH` pointing to `libcaracal_virgl_render_server.so` (`0600`, `;venus_vtest=ready`, `GPU_EXEC_CAP_VENUS_VTEST`), and Android launch env exports `GALLIUM_DRIVER=zink`, `VN_DEBUG=vtest`, and `VTEST_SOCKET_NAME`. |
-| Experimental Turnip/KGSL | Opt-in toggle (default-off) on Adreno where `/dev/kgsl-3d0` is accessible | Lowers RPC overhead on compatible Snapdragon tablets without weakening SELinux. |
-| GLES 3.0 & software fallback | Vulkan init failure, missing `virtio_icd.json`, `:gpu` crash recovery, or forced software mode | Uses pure-Rust GLES 3.0 presenter (partial upload + shader CAS) or software rendering (`llvmpipe`/`pixman`); passes `--disable-gpu --disable-gpu-compositing` to Chromium/Electron/QtWebEngine when `virtio_icd.json` is absent and `-shm` to Xwayland. |
+### 4.3 Venus `vtest` + Android `AHardwareBuffer` DMA-BUF & Mesa `25.0.0` packaging
+
+Many mobile Vulkan drivers (for example, Pixel 8 `Mali-G715 MC7`) advertise `VK_EXT_external_memory_dma_buf` **import** without DMA-BUF **export**. When allocating guest-visible GPU memory, upstream `virglrenderer 1.1.1` falls back to `minigbm` allocation (`gbm_bo_create` -> `gbm_bo_get_fd` -> `vkAllocateMemory` import).
+
+- **Unpatched `virglrenderer 1.1.1` with Android NDK AHB shim (`prebuilts/build-virglrenderer.sh`):**
+  - Builds a self-contained static MIT-only cross-sysroot (`libdrm 2.4.124`, `libepoxy 1.5.10`, NDK `vulkan.pc`) plus a minimal `libcaracal_ahb_gbm.a` shim implementing `gbm`/`minigbm` over `AHardwareBuffer_allocate(AHARDWAREBUFFER_FORMAT_BLOB)` and `AHardwareBuffer_getNativeHandle()` (`fcntl(F_DUPFD_CLOEXEC)`).
+  - Configured with `-Dplatforms=[] -Dminigbm_allocation=true -Dvenus=true -Drender-server-worker=thread -Dvideo=false`, linking strictly Android system libraries (`libandroid.so`, `libvulkan.so`, `liblog.so`, `libm.so`, `libdl.so`, `libc.so`), zero `libLLVM`, and `>= 16 KB` `PT_LOAD` alignment.
+  - Supervised inside `:gpu` by `crates/caracal-gpu/src/venus_vtest.rs` with `--no-fork --multi-clients --no-virgl --venus --socket-path <caps>/venus.sock` (`0600`), `RENDER_SERVER_EXEC_PATH` pointing to `libcaracal_virgl_render_server.so`, and a bounded crash watchdog (max 5 restarts per 60 seconds, reporting `venus_vtest=ready` / `unavailable`).
+- **Guest Venus/Zink environment contract (`MesaPackManager.resolveMesaGpuEnv`):**
+  - Sets `VK_ICD_FILENAMES`, `LIBGL_DRIVERS_PATH`, `__EGL_VENDOR_LIBRARY_DIRS` (for `libglvnd`), `GALLIUM_DRIVER=zink`, `MESA_LOADER_DRIVER_OVERRIDE=zink`, and `CARACAL_MESA_LIB_DIR`.
+  - On Venus `vtest` paths (both bundled and system `virtio_icd.json`), sets `VTEST_SOCKET_NAME=/run/caracal-host/caps/venus.sock`, `VN_DEBUG=vtest`, and `VN_PERF=no_fence_feedback,no_event_feedback,no_query_feedback`. Disabling CPU-polled DMA-BUF feedback buffers avoids cache-coherency fence stalls on non-I/O-coherent mobile GPUs while keeping Vulkan/Zink synchronized over the Venus ring.
+- **MIT-only Mesa `25.0.0` bundling (`prebuilts/build-mesa.sh`, `prebuilts/stage-apk-gpu-packs.sh`):**
+  - Built with `-Dllvm=disabled -Dvideo-codecs= -Dlibdir=lib -Dgallium-drivers=zink,softpipe -Dvulkan-drivers=virtio,freedreno` (plus `-Dfreedreno-kmds=kgsl` on `arm64`), verified zero-`libLLVM`, with canonical `virtio_icd.json` and `freedreno_icd.json` symlinks and a root-relative tarball (`lib/`, `share/vulkan/icd.d/`, `share/glvnd/egl_vendor.d/`).
+  - `stage-apk-gpu-packs.sh` supports QEMU-free `x86_64 -> arm64` Debian 13 multiarch cross-compilation inside `linux/amd64` `debian:trixie-slim`, staging uncompressed `assets/mesa/<arch>/mesa-pack.tgz` into APKs (`scripts/prune-split-apk-assets.py` strips opposite-arch packs from split APKs).
+  - `BundledMesaPackInstaller.syncIfApplicable` runs offline on app startup (`MainSubsystemActions.kt`) for both migrated and existing up-to-date Debian 13 rootfs installs while preserving user-installed custom packs.
+- **Verified real-device baseline (`Pixel 8`, `Android 17` / API 37, `Mali-G715 MC7`):**
+  - `./scripts/test-gpu-venus-device.sh`: `mesa_pack=bundled`, `libcaracal_virgl_{server,render_server}.so=present`, `execbuffer=vk_3d+ahb_sync`, `venus_vtest=ready`, `selinux_avc_caracal=clean`.
+  - Guest `vulkaninfo --summary` over `venus.sock`: `Virtio-GPU Venus (Mali-G715 MC7)`, `driverName=venus`, `driverInfo=Mesa 25.0.0`, `apiVersion=1.3.269`.
+  - Guest `eglinfo -p surfaceless -B` over `venus.sock`: `zink Vulkan 1.3(Virtio-GPU Venus (Mali-G715 MC7) (MESA_VENUS))` (`OpenGL 3.2 Core/Compat`, `OpenGL ES 2.0`) with zero `virgl_server` errors.
+
+### 4.4 Pure-Rust `CRGS`/`CR3D` Vulkan executor & swapchain presentation
+
+`crates/caracal-gpu/src/vk_exec.rs` executes framed `CR3D` command streams over `caps/gpu.sock` (`CRGS` 16 opcodes) directly against Android's dynamic Vulkan 1.0/1.1 loader: full clear, `vkCmdClearAttachments` partial clear, linear/nearest blit, SPIR-V shader modules, graphics render passes, and 2-SSBO compute dispatches, with cached render passes, pipelines, descriptor/pipeline layouts, and staging buffers (evicted cleanly on shader destruction). Transfers use persistent mmap scatter-gather, `GPU_OP_EXPORT_AHB`/`GPU_OP_IMPORT_AHB`, native `sync_file` fences, flattened contiguous SHM conversion, and optional **LiteRT `2.5.0`** (`CompiledModel` + `TensorBuffer`, `QuickSRNetSmall`) upscaling.
 
 ```mermaid
 sequenceDiagram
@@ -210,7 +262,7 @@ The 64-byte `MEMFD` trailer (`PresentTrailer` / `CRTR`) uses a three-phase bound
 - **Pure-Rust compositor (`crates/caracal-compositor/`):** Zero runtime dependency on `libwayland-*`, `libpixman-*`, or `libffi` (enforced by `scripts/test-local.sh`). Includes `--version-json` for startup protocol checks, panic-free runtime paths (`EPIPE`-safe logging and `O_NONBLOCK` 5s pipe-writer timeouts in `clipboard.rs`), Wayland desktop extensions (`xdg_popup`/`xdg_positioner`, `xdg_toplevel` lifecycle with non-zero `Maximized`/`Fullscreen` configure guards, `zxdg_decoration_manager_v1`, `wp_viewporter`, `wp_fractional_scale_manager_v1`, `wp_cursor_shape_manager_v1`, non-blocking `zwp_primary_selection_device_manager_v1`, `zwp_relative_pointer_manager_v1`, `zwp_pointer_constraints_v1`, `xdg_activation_v1`, `zwp_linux_dmabuf_v1`, `StartDrag` cancellation), automatic `present.sock` reconnect on disconnected mapped surfaces, XWayland support (`xwayland.rs`), per-app quirk profiles (`quirks.rs`, incl. Qt6 LibreOffice), `CARACAL_XKB_LAYOUT` / `CARACAL_XKB_VARIANT` compilation via `setxkbmap` + `xkbcomp` with US QWERTY fallback (`keymap.rs`), bidirectional clipboard (`clipboard.rs`), IME (`ime.rs`), shared session D-Bus (`/run/user/1000/bus`), pure-Rust `caracal-xdg-portal` (`org.freedesktop.portal.Desktop` D-Bus 1.0 daemon bridging `Settings`, `OpenURI`, `Notification`, `FileChooser`, `Print`, and `ScreenCast` with `caracal-theme` color-scheme sync and activation-queue preservation), and `caracal-audio-fwd`.
 - **Display scaling:** `CtrlDisplayMetrics` pushes live width, height, fractional scale, DPI, and refresh rate over `ctrl.sock`, and `CTRL_WINDOW_ACTIVATE` synchronizes focus.
 - **Input and IME:** Separate `input.sock` carries fixed 36-byte `InputMsg` records driven by `InputEventMapper.kt` (evdev keys with `INPUT_KEY_HAS_MODS` and XKB modifiers, pointer motion/hover leave `INPUT_PTR_LEAVE`, buttons incl. `INPUT_BTN_TAP`, fixed-256 scroll axes `INPUT_AXIS_FIXED256`, touch, tablet stylus, relative pointer motion, and pinch gestures). `CaracalSurfaceView` forwards full CJK composing preedit (`CTRL_IME_PREEDIT` with UTF-8 cursor byte offset) and `CTRL_IME_DELETE_SURROUNDING` over `ctrl.sock` to Wayland `zwp_text_input_v3`.
-- **Adaptive UI, themes, migration, MDM & localization:** Material 3 Adaptive UI (`targetSdk 37`, Kotlin `2.4.21`, R8-shrunk `arm64-v8a`, `x86_64` & `universal` APK splits; unused `:bridge-template` dependency removed from `:app`) supports system/light/dark themes, `<plurals>`-aware 5-locale localization (`en`, `zh`, `zh-CN`, `zh-HK`, `zh-TW`), locale-derived `CARACAL_XKB_LAYOUT` (`GuestLocaleEnv.kt`), compact touch quick-keys (`WindowQuickKeysBar.kt` + `StickyModifierController` for `Esc`/`Tab`/`Ctrl`/`Alt`), externalized home resolution in DnD/`OpenWithLinuxActivity`, configuration-change guarding in `ElevationPromptActivity`, exclusive `.migration.lock` + `runtimeDigest` + compositor ABI verification in `SubsystemMigrator`, `ProcessExitDiagnostics` (`diagnostics/process-exits.txt` + dismissible `AbnormalExitRecoveryCard` in Settings), `StoragePreflight` / `RootfsStoragePreflight` free-space checks, `SubsystemRepairHelper` (`dpkg --configure -a` + `apt-get install -f` + battery optimization guidance), `AppUpdateChecker` download/install button in `SoftwareUpdatesCard`, `EnterprisePolicyManager` (`res/xml/app_restrictions.xml`), `DiagnosticsActivity` backend routing through `BackendSelector` (with `AVF`/`ROOT_NS` labeled as experimental Diagnostics tiers), configurable HTTPS-upgraded Debian APT & rootfs mirrors (`MirrorSettingsActivity`), and Settings cards for Permissions & Capabilities (`CapabilityPreferences`), Shared Android Folders, and Runtime Backend selection.
+- **Adaptive UI, themes, migration, MDM & localization:** Material 3 Adaptive UI (`targetSdk 37`, Kotlin `2.4.21`, R8-shrunk `arm64-v8a`, `x86_64` & `universal` APK splits; unused `:bridge-template` dependency removed from `:app`) supports system/light/dark themes, `<plurals>`-aware 5-locale localization (`en`, `zh`, `zh-CN`, `zh-HK`, `zh-TW`), locale-derived `CARACAL_XKB_LAYOUT` (`GuestLocaleEnv.kt`), compact touch quick-keys (`WindowQuickKeysBar.kt` + `StickyModifierController` for `Esc`/`Tab`/`Ctrl`/`Alt`), externalized home resolution in DnD/`OpenWithLinuxActivity`, configuration-change guarding in `ElevationPromptActivity`, exclusive `.migration.lock` + `runtimeDigest` + compositor ABI verification in `SubsystemMigrator`, `ProcessExitDiagnostics` (`diagnostics/process-exits.txt` + dismissible `AbnormalExitRecoveryCard` in Settings), `StoragePreflight` / `RootfsStoragePreflight` free-space checks, `SubsystemRepairHelper` (`dpkg --configure -a` + `apt-get install -f` + battery optimization guidance), `AppUpdateChecker` download/install button in `SoftwareUpdatesCard`, `EnterprisePolicyManager` (`res/xml/app_restrictions.xml`), `DiagnosticsActivity` backend routing through `BackendSelector` (with `AVF`/`ROOT_NS` labeled as experimental Diagnostics tiers), configurable HTTPS-upgraded Debian APT & rootfs mirrors (`MirrorSettingsActivity`), and Settings cards for Permissions & Capabilities (`CapabilityPreferences`), Shared Android Folders, and Runtime Backend selection (including `Auto` / `Venus` / `Turnip` GPU driver priority chips in `RuntimeBackendCard`).
 
 ## 6. System bridges and open catalog
 
@@ -257,8 +309,8 @@ caracal/
 │   ├── bridge-template/        # Optional Bridge APK builder, EC v2 signer, constant-time verifier
 │   └── app/                    # Compose/Android UI, :slot_0..15, bridges, catalog
 ├── catalog/                    # Ed25519-signed catalog.json, catalog.sig, pubkey.ed25519, schema.json, verify-catalog.sh
-├── prebuilts/                  # Reproducible scripts for Mesa Zink/Venus, compositor/shim, Debian 13 rootfs
+├── prebuilts/                  # build-mesa.sh, build-virglrenderer.sh (AHB DMA-BUF shim), stage-apk-gpu-packs.sh, build-rootfs.sh, generate-rootfs-manifest.py, verify-rootfs-manifest.sh
 ├── guest-overlay/              # Debian 13 scripts (apt/dpkg/sudo/notify/open-url/print/open-file/save-file/secret/kde-session), org.freedesktop.portal.Desktop.service, fonts, BreezeDark kdeglobals, PulseAudio, policy-rc.d
-├── scripts/                    # build-native.sh, build-guest-arm64.sh, test-local.sh, test-device.sh, test-catalog-render.sh, run-showcase.sh, check-commit-msg.sh, check-licenses.sh, generate-release-notes.sh, generate-signing-key.sh
-└── docs/                       # app-ui-prototype.html, linux-subsystem-update-and-users.md, architecture.md, protocol.md, security.md
+├── scripts/                    # build-native.sh, build-guest-arm64.sh, test-local.sh, test-device.sh, test-gpu-venus-device.sh, test-catalog-render.sh, run-showcase.sh, prune-split-apk-assets.py, check-commit-msg.sh, check-licenses.sh, generate-release-notes.sh, generate-signing-key.sh
+└── docs/                       # app-ui-prototype.html, linux-subsystem-update-and-users.md, architecture.md, protocol.md, security.md, commercial-readiness.md, security-audit-scope.md
 ```
