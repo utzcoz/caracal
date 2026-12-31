@@ -159,6 +159,7 @@ object RootfsSlotManager {
         onStep: (String) -> Unit = {},
     ): RootfsSlotState {
         require(isValidSlotId(slotId)) { "Invalid slot ID: $slotId" }
+        RootfsStoragePreflight.ensureSpace(context, filesDir)
         val prior = inspectState(filesDir)
         val prevSlot = prior.activeSlot.takeIf { it.isNotBlank() && it != slotId }
         val slotsDir = File(filesDir, SLOTS_DIR_NAME).apply { mkdirs() }

@@ -321,4 +321,5 @@ internal data class SubsystemActionCallbacks(
     val onDeleteInactiveOsSlot: (String) -> Unit = {},
     val onRepairSubsystem: () -> Unit = {},
     val onOpenBatterySettings: () -> Unit = {},
+    val onInstallAppUpdate: (AppUpdateManifest) -> Unit = {},
 )

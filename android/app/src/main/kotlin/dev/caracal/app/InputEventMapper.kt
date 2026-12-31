@@ -332,6 +332,7 @@ internal class CaracalInputDispatcher(
 
     private var activeTouchButton: Int = MouseButtonTracker.BTN_LEFT
     var onRightClickStateChanged: ((Boolean) -> Unit)? = null
+    val quickKeys: StickyModifierController = StickyModifierController(activateWindow = ::activateWindow)
 
     fun setSurfaceSize(
         width: Int,

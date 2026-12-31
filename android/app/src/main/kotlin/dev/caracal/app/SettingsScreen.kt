@@ -123,6 +123,8 @@ internal fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val phantom = rememberPhantomProcessStatus()
+    val recentExit = rememberRecentAbnormalExit()
+    var exitBannerDismissed by remember { mutableStateOf(false) }
     var showResetDialog by remember { mutableStateOf(false) }
     var selectedSection by remember { mutableStateOf(SettingsSection.GENERAL) }
 
@@ -228,7 +230,20 @@ internal fun SettingsScreen(
                     ) {
                         when (selectedSection) {
                             SettingsSection.GENERAL -> {
-                                SoftwareUpdatesCard(state, onCheckUpdates, onUpgradePackages)
+                                if (recentExit != null && !exitBannerDismissed) {
+                                    AbnormalExitRecoveryCard(
+                                        record = recentExit,
+                                        onOpenBatterySettings = subsystemCallbacks.onOpenBatterySettings,
+                                        onRepairSubsystem = subsystemCallbacks.onRepairSubsystem,
+                                        onDismiss = { exitBannerDismissed = true },
+                                    )
+                                }
+                                SoftwareUpdatesCard(
+                                    state = state,
+                                    onCheckUpdates = onCheckUpdates,
+                                    onUpgradePackages = onUpgradePackages,
+                                    onInstallAppUpdate = subsystemCallbacks.onInstallAppUpdate,
+                                )
                                 LinuxEnvironmentCard(
                                     state = state,
                                     onOpenMirrors = onOpenMirrors,
@@ -314,8 +329,23 @@ internal fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                     }
+                    if (recentExit != null && !exitBannerDismissed) {
+                        item(key = "exit-recovery") {
+                            AbnormalExitRecoveryCard(
+                                record = recentExit,
+                                onOpenBatterySettings = subsystemCallbacks.onOpenBatterySettings,
+                                onRepairSubsystem = subsystemCallbacks.onRepairSubsystem,
+                                onDismiss = { exitBannerDismissed = true },
+                            )
+                        }
+                    }
                     item(key = "updates") {
-                        SoftwareUpdatesCard(state, onCheckUpdates, onUpgradePackages)
+                        SoftwareUpdatesCard(
+                            state = state,
+                            onCheckUpdates = onCheckUpdates,
+                            onUpgradePackages = onUpgradePackages,
+                            onInstallAppUpdate = subsystemCallbacks.onInstallAppUpdate,
+                        )
                     }
                     item(key = "env") {
                         LinuxEnvironmentCard(
@@ -484,8 +514,10 @@ private fun SoftwareUpdatesCard(
     state: SettingsUiState,
     onCheckUpdates: () -> Unit,
     onUpgradePackages: () -> Unit,
+    onInstallAppUpdate: (AppUpdateManifest) -> Unit = {},
 ) {
     val updateCount = state.updateInfo?.upgradableCount ?: 0
+    val appUpdate = state.updateInfo?.availableAppUpdate
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -577,6 +609,21 @@ private fun SoftwareUpdatesCard(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(text = stringResource(R.string.settings_updates_install))
+                }
+                if (appUpdate != null) {
+                    FilledTonalButton(
+                        onClick = { onInstallAppUpdate(appUpdate) },
+                        enabled = !state.isBusy && !state.isCheckingUpdates,
+                        shape = CircleShape,
+                    ) {
+                        Text(
+                            text =
+                                stringResource(
+                                    R.string.settings_updates_install_app,
+                                    appUpdate.versionName,
+                                ),
+                        )
+                    }
                 }
             }
         }

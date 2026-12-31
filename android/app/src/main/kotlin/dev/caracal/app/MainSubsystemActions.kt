@@ -371,7 +371,10 @@ internal object MainStoreOps {
                 if (appUpdate != null) {
                     val label =
                         activity.getString(R.string.settings_updates_app_available, appUpdate.versionName)
-                    baseInfo.copy(summary = "${baseInfo.summary} · $label")
+                    baseInfo.copy(
+                        summary = "${baseInfo.summary} · $label",
+                        availableAppUpdate = appUpdate,
+                    )
                 } else {
                     baseInfo
                 }
@@ -550,7 +553,66 @@ internal fun buildMainSubsystemCallbacks(host: MainSubsystemCallbackHost): Subsy
                 host.activity.startActivity(SubsystemRepairHelper.createBatteryOptimizationSettingsIntent())
             }
         },
+        onInstallAppUpdate = { manifest -> startAppUpdateInstallFlow(host, manifest) },
     )
+}
+
+private fun startAppUpdateInstallFlow(
+    host: MainSubsystemCallbackHost,
+    manifest: AppUpdateManifest,
+) {
+    if (host.isBusy()) return
+    val artifact = AppUpdateChecker.selectArtifactForArch(manifest, host.hostArch)
+    if (artifact == null) {
+        host.onMessage(
+            host.activity.getString(R.string.settings_updates_app_install_failed, "no matching ABI"),
+        )
+        return
+    }
+    val baseOp =
+        ActiveAppOperation(
+            null,
+            host.activity.getString(R.string.settings_updates_downloading_app, manifest.versionName),
+            host.activity.getString(R.string.op_working),
+        )
+    host.onOperationChanged(baseOp)
+    val ctx = host.activity.applicationContext
+    host.executor.execute {
+        val result =
+            AppUpdateChecker.downloadVerifiedApk(ctx, artifact) { done, total ->
+                host.activity.runOnUiThread {
+                    host.onOperationChanged(
+                        baseOp.copy(detail = "${formatBytesMb(done)} / ${formatBytesMb(total)}"),
+                    )
+                }
+            }
+        host.activity.runOnUiThread {
+            host.onOperationChanged(null)
+            result.fold(
+                onSuccess = { apk ->
+                    runCatching {
+                        host.activity.startActivity(AppUpdateChecker.createInstallIntent(ctx, apk))
+                    }
+                        .onFailure { err ->
+                            host.onMessage(
+                                host.activity.getString(
+                                    R.string.settings_updates_app_install_failed,
+                                    err.message.orEmpty(),
+                                ),
+                            )
+                        }
+                },
+                onFailure = { err ->
+                    host.onMessage(
+                        host.activity.getString(
+                            R.string.settings_updates_app_install_failed,
+                            err.message.orEmpty(),
+                        ),
+                    )
+                },
+            )
+        }
+    }
 }
 
 private fun handleRepairSubsystem(host: MainSubsystemCallbackHost) {

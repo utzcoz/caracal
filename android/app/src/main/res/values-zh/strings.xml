@@ -136,6 +136,11 @@
     <string name="settings_updates_checking">正在检查&#8230;</string>
     <string name="settings_updates_install">安装更新</string>
     <string name="settings_updates_app_available">Caracal %1$s 可用</string>
+    <string name="settings_updates_install_app">安装 Caracal %1$s</string>
+    <string name="settings_updates_downloading_app">正在下载 Caracal %1$s&#8230;</string>
+    <string name="settings_updates_app_install_failed">应用更新失败：%1$s</string>
+    <string name="settings_exit_banner_title">上次 Linux 会话异常退出</string>
+    <string name="settings_exit_banner_body">上次退出原因：%1$s。关闭电池优化或修复子系统有助于提升稳定性。</string>
     <string name="updates_up_to_date">已是最新</string>
     <string name="settings_env_header">LINUX 环境</string>
     <string name="settings_env_os">操作系统</string>
@@ -399,7 +404,8 @@
     <string name="settings_folders_rw">读写</string>
     <string name="settings_folders_remove">移除</string>
     <string name="settings_backend_header">运行后端</string>
-    <string name="settings_backend_subtitle">桌面窗口默认由 Tracebox 运行。Shizuku 可提供幻影进程限制缓解，AVF/Root 可在可用时执行诊断命令。</string>
+    <string name="settings_backend_experimental">实验性</string>
+    <string name="settings_backend_subtitle">桌面窗口默认由 Tracebox 运行。Shizuku 提供幻影进程限制缓解；AVF/Root 为实验性诊断后端。</string>
     <string name="settings_backend_turnip_title">实验性 Turnip 驱动</string>
     <string name="settings_backend_turnip_subtitle">可选启用 Adreno KGSL 访问（默认关闭）。</string>
     <string name="settings_backend_unavailable">不可用</string>

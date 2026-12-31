@@ -13,13 +13,13 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 
-internal data class AppUpdateArtifact(
+data class AppUpdateArtifact(
     val url: String,
     val sha256: String,
     val sizeBytes: Long,
 )
 
-internal data class AppUpdateManifest(
+data class AppUpdateManifest(
     val versionCode: Int,
     val versionName: String,
     val expiresAt: String?,

@@ -97,6 +97,7 @@ object RootfsProvisioner {
         imageId: String = RootfsManifest.DEFAULT_BASE_IMAGE_ID,
         onProgress: (Long, Long) -> Unit = { _, _ -> },
     ): RootfsArtifact {
+        RootfsStoragePreflight.ensureSpace(context, destFile.parentFile ?: destFile)
         val manifest = RootfsManifest.loadBundled(context)
         val (_, entry) = RootfsManifest.resolveBaseImageArtifact(manifest, arch, imageId)
         val expandedUrls = LinkedHashSet<String>()

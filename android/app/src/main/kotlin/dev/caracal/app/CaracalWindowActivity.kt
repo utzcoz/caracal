@@ -5,15 +5,11 @@ import android.app.ActivityManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
-import android.text.TextUtils
 import android.util.Log
 import android.view.DragEvent
-import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.PointerIcon
@@ -81,7 +77,7 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
             )
         phoneChrome = chrome
         phoneTopBar = chrome.topBar
-        phoneTopBar.visibility = if (PhoneWindowChrome.shouldShowCompactBar(this)) View.VISIBLE else View.GONE
+        PhoneWindowChrome.syncCompactVisibility(this, chrome)
         setContentView(chrome.root)
         PhoneWindowChrome.applySystemBarAppearance(this, isDarkThemeActive(this))
         surfaceView.requestFocus()
@@ -106,11 +102,8 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (::phoneTopBar.isInitialized) {
-            phoneTopBar.visibility =
-                if (PhoneWindowChrome.shouldShowCompactBar(this)) View.VISIBLE else View.GONE
-        }
         if (::phoneChrome.isInitialized) {
+            PhoneWindowChrome.syncCompactVisibility(this, phoneChrome)
             PhoneWindowChrome.applyTheme(this, phoneChrome)
         }
         syncHostDisplayMetrics(safeDisplayId())
@@ -118,14 +111,14 @@ class CaracalWindowActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
         super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
-        if (::phoneTopBar.isInitialized) {
-            phoneTopBar.visibility =
-                if (PhoneWindowChrome.shouldShowCompactBar(this)) View.VISIBLE else View.GONE
+        if (::phoneChrome.isInitialized) {
+            PhoneWindowChrome.syncCompactVisibility(this, phoneChrome)
         }
     }
 
     override fun onDestroy() {
         inputDispatcher.releaseHeldMouseButtons()
+        inputDispatcher.quickKeys.releaseAll()
         runCatching { surfaceView.releasePointerCapture() }
         if (windowToken != 0L) {
             trackedSurfaceViews.remove(windowToken)
@@ -282,21 +275,14 @@ internal data class WindowChromeViews(
     val actionButtons: List<Button>,
     val rightClickButton: Button,
     val isRightClickArmed: () -> Boolean,
+    val quickKeysViews: QuickKeysViews,
+    val isCtrlSticky: () -> Boolean,
+    val isAltSticky: () -> Boolean,
 )
 
 internal object PhoneWindowChrome {
     const val PHONE_BAR_TAG = "caracal_phone_top_bar"
     private const val COMPACT_WIDTH_LIMIT_DP = 600
-    private const val BAR_HEIGHT_DP = 44
-    private const val BAR_PAD_H_DP = 10
-    private const val BAR_PAD_V_DP = 6
-    private const val TITLE_MIN_WIDTH_DP = 48
-    private const val BUTTON_GAP_DP = 6
-    private const val BUTTON_PAD_H_DP = 10
-    private const val BUTTON_HEIGHT_DP = 32
-    private const val BUTTON_RADIUS_DP = 16f
-    private const val TITLE_SP = 14f
-    private const val BUTTON_SP = 12f
     private val DARK_PALETTE =
         ChromePalette(
             bg = "#141A24",
@@ -341,7 +327,19 @@ internal object PhoneWindowChrome {
             val active = button === chrome.rightClickButton && chrome.isRightClickArmed()
             styleActionButton(button, density, palette, active)
         }
+        WindowQuickKeysBar.applyTheme(
+            activity,
+            chrome.quickKeysViews,
+            chrome.isCtrlSticky(),
+            chrome.isAltSticky(),
+        )
         applySystemBarAppearance(activity, darkTheme)
+    }
+
+    fun syncCompactVisibility(activity: Activity, chrome: WindowChromeViews) {
+        val show = shouldShowCompactBar(activity)
+        chrome.topBar.visibility = if (show) View.VISIBLE else View.GONE
+        WindowQuickKeysBar.setVisibility(chrome.quickKeysViews, show)
     }
 
     fun build(
@@ -354,18 +352,7 @@ internal object PhoneWindowChrome {
         val palette = paletteFor(isDarkThemeActive(activity))
         val density = activity.resources.displayMetrics.density
         var rightClickArmed = false
-        val titleView =
-            TextView(activity).apply {
-                text = title
-                setTextColor(palette.text.toColorInt())
-                textSize = TITLE_SP
-                typeface = Typeface.DEFAULT_BOLD
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                minimumWidth = dpToPx(TITLE_MIN_WIDTH_DP, density)
-                textAlignment = View.TEXT_ALIGNMENT_VIEW_START
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
+        val titleView = buildWindowTitleView(activity, title, density, palette)
         val keysButton =
             buildActionButton(activity, activity.getString(R.string.window_btn_keys), density, palette) {
                 toggleSoftKeyboard(activity, surfaceView)
@@ -385,11 +372,20 @@ internal object PhoneWindowChrome {
         val topBar =
             buildTopBarContainer(activity, density, palette).apply {
                 addView(titleView)
-                addView(keysButton, buttonLp(density))
-                addView(rightClickButton, buttonLp(density))
-                addView(closeButton, buttonLp(density))
+                addView(keysButton, chromeButtonLp(density))
+                addView(rightClickButton, chromeButtonLp(density))
+                addView(closeButton, chromeButtonLp(density))
             }
-        val root = buildWindowRootContainer(activity, topBar, surfaceView, overlayHud, palette)
+        val quickKeysViews = WindowQuickKeysBar.build(activity, inputDispatcher.quickKeys, palette)
+        val root =
+            buildWindowRootContainer(
+                activity,
+                topBar,
+                quickKeysViews.container,
+                surfaceView,
+                overlayHud,
+                palette,
+            )
         return WindowChromeViews(
             root = root,
             topBar = topBar,
@@ -397,70 +393,11 @@ internal object PhoneWindowChrome {
             actionButtons = listOf(keysButton, rightClickButton, closeButton),
             rightClickButton = rightClickButton,
             isRightClickArmed = { rightClickArmed },
+            quickKeysViews = quickKeysViews,
+            isCtrlSticky = { inputDispatcher.quickKeys.stickyCtrl },
+            isAltSticky = { inputDispatcher.quickKeys.stickyAlt },
         )
     }
-
-    private fun buildTopBarContainer(
-        activity: Activity,
-        density: Float,
-        palette: ChromePalette,
-    ): LinearLayout {
-        val padH = dpToPx(BAR_PAD_H_DP, density)
-        val padV = dpToPx(BAR_PAD_V_DP, density)
-        return LinearLayout(activity).apply {
-            tag = PHONE_BAR_TAG
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(palette.bar.toColorInt())
-            setPaddingRelative(padH, padV, padH, padV)
-            minimumHeight = dpToPx(BAR_HEIGHT_DP, density)
-            layoutParams =
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                )
-        }
-    }
-
-    private fun buildActionButton(
-        activity: Activity,
-        label: String,
-        density: Float,
-        palette: ChromePalette,
-        onClick: () -> Unit,
-    ): Button =
-        Button(activity).apply {
-            text = label
-            isAllCaps = false
-            textSize = BUTTON_SP
-            isSingleLine = true
-            ellipsize = TextUtils.TruncateAt.END
-            minWidth = 0
-            minimumWidth = 0
-            minHeight = dpToPx(BUTTON_HEIGHT_DP, density)
-            minimumHeight = dpToPx(BUTTON_HEIGHT_DP, density)
-            val padH = dpToPx(BUTTON_PAD_H_DP, density)
-            setPaddingRelative(padH, 0, padH, 0)
-            styleActionButton(this, density, palette, active = false)
-            setOnClickListener { onClick() }
-        }
-
-    private fun styleActionButton(button: Button, density: Float, palette: ChromePalette, active: Boolean) {
-        val bg =
-            GradientDrawable().apply {
-                cornerRadius = BUTTON_RADIUS_DP * density
-                setColor((if (active) palette.accent else palette.button).toColorInt())
-            }
-        button.background = bg
-        button.setTextColor((if (active) palette.onAccent else palette.text).toColorInt())
-    }
-
-    private fun buttonLp(density: Float): LinearLayout.LayoutParams =
-        LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            )
-            .apply { marginStart = dpToPx(BUTTON_GAP_DP, density) }
 
     private fun toggleSoftKeyboard(activity: Activity, surfaceView: CaracalSurfaceView) {
         val imm = activity.getSystemService(InputMethodManager::class.java) ?: return
@@ -471,13 +408,12 @@ internal object PhoneWindowChrome {
             imm.showSoftInput(surfaceView, 0)
         }
     }
-
-    private fun dpToPx(dp: Int, density: Float): Int = (dp * density).toInt()
 }
 
 private fun buildWindowRootContainer(
     activity: Activity,
     topBar: LinearLayout,
+    quickKeysView: View,
     surfaceView: CaracalSurfaceView,
     overlayHud: WindowOverlayHud,
     palette: ChromePalette,
@@ -508,6 +444,7 @@ private fun buildWindowRootContainer(
             insets
         }
         addView(topBar)
+        addView(quickKeysView)
         addView(surfaceFrame, contentLp)
     }
 }

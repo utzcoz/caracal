@@ -26,6 +26,7 @@ data class SystemUpdateInfo(
     val upgradableCount: Int,
     val packageNames: List<String>,
     val summary: String,
+    val availableAppUpdate: AppUpdateManifest? = null,
 )
 
 class AppStoreManager(

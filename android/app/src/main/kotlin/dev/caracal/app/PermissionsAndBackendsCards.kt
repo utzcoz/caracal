@@ -224,11 +224,14 @@ internal fun RuntimeBackendCard(
                 BackendTier.entries.forEach { tier ->
                     val cap = capabilities.firstOrNull { it.tier == tier }
                     val available = cap?.available ?: (tier == BackendTier.TRACEBOX)
+                    val isExperimental = tier == BackendTier.AVF || tier == BackendTier.ROOT_NS
                     val label =
-                        if (available) {
-                            tier.name
-                        } else {
-                            "${tier.name} · ${stringResource(R.string.settings_backend_unavailable)}"
+                        when {
+                            !available ->
+                                "${tier.name} · ${stringResource(R.string.settings_backend_unavailable)}"
+                            isExperimental ->
+                                "${tier.name} · ${stringResource(R.string.settings_backend_experimental)}"
+                            else -> tier.name
                         }
                     FilterChip(
                         selected = preferredBackend == tier,

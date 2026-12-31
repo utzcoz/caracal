@@ -3,6 +3,25 @@ package dev.caracal.app
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.Context
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import java.time.Instant
 
 internal data class ProcessExitRecord(
@@ -64,6 +83,12 @@ internal object ProcessExitDiagnostics {
             (rec.reasonCode == ApplicationExitInfo.REASON_SIGNALED && rec.status == SIGKILL_STATUS)
     }
 
+    fun isRecoveryWorthy(rec: ProcessExitRecord): Boolean =
+        rec.reasonCode == ApplicationExitInfo.REASON_CRASH_NATIVE ||
+            rec.reasonCode == ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE ||
+            rec.reasonCode == ApplicationExitInfo.REASON_LOW_MEMORY ||
+            (rec.reasonCode == ApplicationExitInfo.REASON_SIGNALED && rec.status == SIGKILL_STATUS)
+
     fun formatReport(records: List<ProcessExitRecord>): String =
         if (records.isEmpty()) {
             ""
@@ -74,4 +99,56 @@ internal object ProcessExitDiagnostics {
                 "$ts process=${rec.processName} reason=${rec.reasonLabel} status=${rec.status} $desc".trim()
             } + "\n"
         }
+}
+
+@Composable
+internal fun rememberRecentAbnormalExit(): ProcessExitRecord? {
+    val context = LocalContext.current
+    return remember(context) {
+        ProcessExitDiagnostics.queryRecentAbnormalExits(context, maxRecords = 5).firstOrNull {
+            ProcessExitDiagnostics.isRecoveryWorthy(it)
+        }
+    }
+}
+
+@Composable
+internal fun AbnormalExitRecoveryCard(
+    record: ProcessExitRecord,
+    onOpenBatterySettings: () -> Unit,
+    onRepairSubsystem: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.settings_exit_banner_title),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            Text(
+                text = stringResource(R.string.settings_exit_banner_body, record.reasonLabel),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilledTonalButton(onClick = onOpenBatterySettings, shape = CircleShape) {
+                    Text(text = stringResource(R.string.settings_battery_title))
+                }
+                OutlinedButton(onClick = onRepairSubsystem, shape = CircleShape) {
+                    Text(text = stringResource(R.string.settings_env_repair))
+                }
+                TextButton(onClick = onDismiss) { Text(text = stringResource(R.string.action_close)) }
+            }
+        }
+    }
 }

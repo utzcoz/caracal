@@ -138,6 +138,11 @@
     <string name="settings_updates_checking">Checking&#8230;</string>
     <string name="settings_updates_install">Install Updates</string>
     <string name="settings_updates_app_available">Caracal %1$s available</string>
+    <string name="settings_updates_install_app">Install Caracal %1$s</string>
+    <string name="settings_updates_downloading_app">Downloading Caracal %1$s&#8230;</string>
+    <string name="settings_updates_app_install_failed">App update failed: %1$s</string>
+    <string name="settings_exit_banner_title">Previous Linux session exited abnormally</string>
+    <string name="settings_exit_banner_body">Last exit reason: %1$s. Disabling battery optimization or repairing the subsystem can improve stability.</string>
     <string name="updates_up_to_date">Up to date</string>
     <string name="settings_env_header">LINUX ENVIRONMENT</string>
     <string name="settings_env_os">Operating System</string>
@@ -229,6 +234,10 @@
     <string name="window_btn_keys">Keys</string>
     <string name="window_btn_rclick">R-Click</string>
     <string name="window_btn_close">Close</string>
+    <string name="window_btn_esc" translatable="false">Esc</string>
+    <string name="window_btn_tab" translatable="false">Tab</string>
+    <string name="window_btn_ctrl" translatable="false">Ctrl</string>
+    <string name="window_btn_alt" translatable="false">Alt</string>
 
     <!-- DEB Installer -->
     <string name="deb_title">Install Debian Package</string>
@@ -406,7 +415,8 @@
     <string name="settings_folders_rw">Read/write</string>
     <string name="settings_folders_remove">Remove</string>
     <string name="settings_backend_header">Runtime Backend</string>
-    <string name="settings_backend_subtitle">Tracebox runs desktop windows by default. Shizuku adds Phantom Process relief, and AVF/Root execute diagnostics commands when available.</string>
+    <string name="settings_backend_experimental">Experimental</string>
+    <string name="settings_backend_subtitle">Tracebox runs desktop windows by default. Shizuku adds Phantom Process relief; AVF/Root are experimental Diagnostics tiers.</string>
     <string name="settings_backend_turnip_title">Experimental Turnip driver</string>
     <string name="settings_backend_turnip_subtitle">Opt-in Adreno KGSL access (off by default).</string>
     <string name="settings_backend_unavailable">Unavailable</string>
