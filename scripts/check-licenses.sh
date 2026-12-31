@@ -3,11 +3,12 @@ set -euo pipefail
 
 # Permissive-only license and binary-dependency gate for Caracal.
 # Usage:
-#   ./scripts/check-licenses.sh [--rust] [--elf] [--guest <amd64|arm64>] [--all]
+#   ./scripts/check-licenses.sh [--rust] [--elf] [--android-elf] [--guest <amd64|arm64>] [--all]
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CHECK_RUST=0
 CHECK_ELF=0
+CHECK_ANDROID_ELF=0
 GUEST_ARCHES=()
 
 if [[ "$#" -eq 0 ]]; then
@@ -17,21 +18,22 @@ else
     case "$1" in
       --rust) CHECK_RUST=1 ;;
       --elf) CHECK_ELF=1 ;;
+      --android-elf) CHECK_ANDROID_ELF=1 ;;
       --guest)
         shift
         if [[ "$#" -eq 0 || ( "$1" != "amd64" && "$1" != "arm64" ) ]]; then
-          echo "usage: $0 [--rust] [--elf] [--guest <amd64|arm64>] [--all]" >&2
+          echo "usage: $0 [--rust] [--elf] [--android-elf] [--guest <amd64|arm64>] [--all]" >&2
           exit 2
         fi
         GUEST_ARCHES+=("$1")
         ;;
-      --all) CHECK_RUST=1; CHECK_ELF=1 ;;
+      --all) CHECK_RUST=1; CHECK_ELF=1; CHECK_ANDROID_ELF=1 ;;
       -h|--help)
         sed -n '4,6p' "$0"
         exit 0
         ;;
       *)
-        echo "usage: $0 [--rust] [--elf] [--guest <amd64|arm64>] [--all]" >&2
+        echo "usage: $0 [--rust] [--elf] [--android-elf] [--guest <amd64|arm64>] [--all]" >&2
         exit 2
         ;;
     esac
@@ -279,6 +281,32 @@ if [[ "${CHECK_ELF}" -eq 1 ]]; then
   if [[ -d "${ROOT}/build/guest/amd64" ]]; then
     check_guest_dir "amd64" "${ROOT}/build/guest/amd64"
   fi
+fi
+
+if [[ "${CHECK_ANDROID_ELF}" -eq 1 ]]; then
+  echo "=== Checking Android jniLibs 16 KB PT_LOAD alignment ==="
+  for abi in arm64-v8a x86_64; do
+    reader="$(pick_readelf "$([[ "${abi}" == "arm64-v8a" ]] && echo arm64 || echo amd64)")"
+    abi_dir="${ROOT}/android/app/src/main/jniLibs/${abi}"
+    for so in libcaracal_host.so libcaracal_gpu.so libcaracal_tracebox.so libcaracal_loader.so; do
+      path="${abi_dir}/${so}"
+      if [[ ! -f "${path}" ]]; then
+        echo "error: missing Android native library ${path}" >&2
+        exit 1
+      fi
+      bad_aligns="$("${reader}" -W -l "${path}" | awk '/^[[:space:]]*LOAD[[:space:]]/{print $NF}' | while read -r al; do
+        dec="$(printf '%d' "${al}" 2>/dev/null || echo 0)"
+        if [[ "${dec}" -lt 16384 ]]; then
+          echo "${al}"
+        fi
+      done)"
+      if [[ -n "${bad_aligns}" ]]; then
+        echo "error: ${path} has PT_LOAD alignment < 0x4000 (16 KB): ${bad_aligns}" >&2
+        exit 1
+      fi
+    done
+    echo "  -> OK android/jniLibs/${abi} (all 4 .so files >= 16 KB PT_LOAD aligned)"
+  done
 fi
 
 if [[ "${#GUEST_ARCHES[@]}" -gt 0 ]]; then

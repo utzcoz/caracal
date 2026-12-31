@@ -143,7 +143,9 @@ render() {
   echo ""
   echo "| File | Description |"
   echo "| :--- | :--- |"
-  echo "| \`caracal-${VERSION_CLEAN}-release.apk\` | Signed universal release APK (arm64-v8a + x86_64, includes Bridge APK support) |"
+  echo "| \`caracal-${VERSION_CLEAN}-release.apk\` | Signed universal release APK (arm64-v8a + x86_64) |"
+  echo "| \`caracal-${VERSION_CLEAN}-arm64-v8a-release.apk\` | Signed arm64-v8a split release APK |"
+  echo "| \`caracal-${VERSION_CLEAN}-x86_64-release.apk\` | Signed x86_64 split release APK |"
   echo "| \`SHA256SUMS.txt\` | SHA-256 checksums for all release artifacts |"
 
   if [[ -n "${PREV_STABLE}" && -n "${REPO}" ]]; then

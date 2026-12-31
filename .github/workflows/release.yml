@@ -113,6 +113,8 @@ jobs:
         run: ./scripts/check-licenses.sh --guest amd64 --guest arm64
       - name: Cross-compile Android Rust libraries (x86_64 + arm64-v8a)
         run: ./scripts/build-native.sh --android
+      - name: Verify Android jniLibs 16 KB PT_LOAD alignment
+        run: ./scripts/check-licenses.sh --android-elf
       - name: Verify signed app catalog
         run: ./catalog/verify-catalog.sh
       - name: Verify signed rootfs manifest
@@ -145,27 +147,41 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           mkdir -p release-dist
-          APK="release-dist/caracal-${VERSION}-release.apk"
-          cp android/app/build/outputs/apk/release/app-release.apk "${APK}"
-          "${ANDROID_HOME}/build-tools/37.0.0/apksigner" verify --verbose --print-certs "${APK}"
-          entries="$(unzip -l "${APK}")"
-          for required in \
+          UNIV_APK="release-dist/caracal-${VERSION}-release.apk"
+          ARM64_APK="release-dist/caracal-${VERSION}-arm64-v8a-release.apk"
+          X64_APK="release-dist/caracal-${VERSION}-x86_64-release.apk"
+          cp android/app/build/outputs/apk/release/app-universal-release.apk "${UNIV_APK}"
+          cp android/app/build/outputs/apk/release/app-arm64-v8a-release.apk "${ARM64_APK}"
+          cp android/app/build/outputs/apk/release/app-x86_64-release.apk "${X64_APK}"
+          verify_apk() {
+            local apk="$1"
+            shift
+            "${ANDROID_HOME}/build-tools/37.0.0/apksigner" verify --verbose --print-certs "${apk}"
+            local entries
+            entries="$(unzip -l "${apk}")"
+            for required in "$@" "assets/licenses/APACHE-2.0.txt" "assets/licenses/NOTICE.txt"; do
+              if ! grep -q "${required}" <<<"${entries}"; then
+                echo "::error::Release APK ${apk} is missing ${required}"
+                exit 1
+              fi
+            done
+            if grep -qE 'assets/guest-bins/[^/]+/usr/local/bin/test_' <<<"${entries}"; then
+              echo "::error::Release APK ${apk} must not bundle debug-only test_* guest binaries"
+              exit 1
+            fi
+            echo "Verified contents: ${apk}"
+          }
+          verify_apk "${UNIV_APK}" \
             "lib/arm64-v8a/libcaracal_tracebox.so" \
             "lib/x86_64/libcaracal_tracebox.so" \
             "assets/guest-bins/arm64/usr/local/bin/caracal-compositor" \
-            "assets/guest-bins/amd64/usr/local/bin/caracal-compositor" \
-            "assets/licenses/APACHE-2.0.txt" \
-            "assets/licenses/NOTICE.txt"; do
-            if ! grep -q "${required}" <<<"${entries}"; then
-              echo "::error::Universal APK ${APK} is missing ${required}"
-              exit 1
-            fi
-          done
-          if grep -qE 'assets/guest-bins/[^/]+/usr/local/bin/test_' <<<"${entries}"; then
-            echo "::error::Release APK ${APK} must not bundle debug-only test_* guest binaries"
-            exit 1
-          fi
-          echo "Verified universal contents (arm64-v8a + x86_64): ${APK}"
+            "assets/guest-bins/amd64/usr/local/bin/caracal-compositor"
+          verify_apk "${ARM64_APK}" \
+            "lib/arm64-v8a/libcaracal_tracebox.so" \
+            "assets/guest-bins/arm64/usr/local/bin/caracal-compositor"
+          verify_apk "${X64_APK}" \
+            "lib/x86_64/libcaracal_tracebox.so" \
+            "assets/guest-bins/amd64/usr/local/bin/caracal-compositor"
           (cd release-dist && sha256sum caracal-* > SHA256SUMS.txt)
           cat release-dist/SHA256SUMS.txt
       - name: Generate release notes against previous stable release

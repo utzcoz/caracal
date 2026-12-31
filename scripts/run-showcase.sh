@@ -44,7 +44,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 PKG="dev.caracal.app"
-APK="${ROOT}/android/app/build/outputs/apk/debug/app-debug.apk"
+APK="${ROOT}/android/app/build/outputs/apk/debug/app-universal-debug.apk"
 ASSEMBLE_TASK="assembleDebug"
 
 if [[ -z "${SERIAL}" ]]; then

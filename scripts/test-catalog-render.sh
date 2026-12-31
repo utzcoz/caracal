@@ -128,7 +128,7 @@ if [[ "${SHARDS}" -gt 1 || "${#SHARD_SERIALS[@]}" -gt 1 ]]; then
   trap cleanup_shards EXIT
 
   if [[ "${NO_INSTALL_APK}" -eq 0 ]]; then
-    APP_APK="${ROOT}/android/app/build/outputs/apk/debug/app-debug.apk"
+    APP_APK="${ROOT}/android/app/build/outputs/apk/debug/app-universal-debug.apk"
     TEST_APK="${ROOT}/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
     if [[ ! -f "${APP_APK}" || ! -f "${TEST_APK}" ]]; then
       (
@@ -471,7 +471,7 @@ case "${ABI}" in
 esac
 
 if [[ "${NO_INSTALL_APK}" -eq 0 ]]; then
-  APP_APK="${ROOT}/android/app/build/outputs/apk/debug/app-debug.apk"
+  APP_APK="${ROOT}/android/app/build/outputs/apk/debug/app-universal-debug.apk"
   TEST_APK="${ROOT}/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
   if [[ ! -f "${APP_APK}" || ! -f "${TEST_APK}" ]]; then
     (
