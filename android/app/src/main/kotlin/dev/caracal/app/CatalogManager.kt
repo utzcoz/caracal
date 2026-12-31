@@ -1,6 +1,7 @@
 package dev.caracal.app
 
 import android.content.Context
+import dev.caracal.protocol.Ed25519Keyring
 import dev.caracal.protocol.Ed25519SignatureVerifier
 import java.io.IOException
 import org.json.JSONException
@@ -91,10 +92,12 @@ object CatalogManager {
         val rawJson = readAssetBytes(context, ASSET_CATALOG_JSON)
         val sigBase64 = readAssetBytes(context, ASSET_CATALOG_SIG).toString(Charsets.UTF_8)
         val pubkeyBase64 = readAssetBytes(context, ASSET_PUBKEY).toString(Charsets.UTF_8)
-        if (!verifyRaw(rawJson, sigBase64, pubkeyBase64)) {
+        val keyring = Ed25519Keyring.fromSingleKey(pubkeyBase64)
+        if (!keyring.verify(rawJson, sigBase64)) {
             throw SecurityException("Catalog Ed25519 signature verification failed")
         }
-        return parseCatalog(rawJson)
+        val bundled = parseCatalog(rawJson)
+        return RemoteCatalogUpdater.loadCachedVerifiedCatalog(context, bundled.version, keyring) ?: bundled
     }
 
     fun filterForArchitecture(
