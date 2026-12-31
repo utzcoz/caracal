@@ -47,14 +47,18 @@ class RestoreAndDiagnosticsTest {
     fun redactSensitiveTextMasksCredentialsAndTokens() {
         val input =
             "GET https://alice:s3cr3t@example.com/a | Authorization: Basic abc== | " +
-                "password=hunter2 | token: tok_123 | Bearer eyJhbGciOi.xyz | ok=hello"
+                "password=hunter2 | token: tok_123 | Bearer eyJhbGciOi.xyz | " +
+                "path=/home/alice/secret.txt | dir=/home/ | ok=hello"
         val redacted = DiagnosticsBundleExporter.redactSensitiveText(input)
         assertFalse(redacted.contains("s3cr3t"))
         assertFalse(redacted.contains("abc=="))
         assertFalse(redacted.contains("hunter2"))
         assertFalse(redacted.contains("tok_123"))
         assertFalse(redacted.contains("eyJhbGciOi.xyz"))
+        assertFalse(redacted.contains("/home/alice/secret.txt"))
         assertTrue(redacted.contains("https://***@example.com/a"))
+        assertTrue(redacted.contains("/home/[REDACTED]/secret.txt"))
+        assertTrue(redacted.contains("dir=/home/"))
         assertTrue(redacted.contains("[REDACTED]"))
         assertTrue(redacted.contains("ok=hello"))
     }
@@ -75,11 +79,23 @@ class RestoreAndDiagnosticsTest {
                     schemaVersion = 16,
                     landlockAbi = 5,
                     mirrorPreset = "official",
-                    mesaStatus = MesaPackStatus(false, "", false, false, 0L),
+                    mesaStatus =
+                        MesaPackStatus(
+                            installed = true,
+                            version = "25.0.0",
+                            hasVirtioIcd = true,
+                            hasTurnipIcd = false,
+                            sizeBytes = 1024L,
+                            bundledAvailable = true,
+                            bundledVersion = "25.0.0",
+                            installedSource = "bundled",
+                        ),
                     backendCapabilities =
                         listOf(BackendCapabilities(BackendTier.TRACEBOX, "arm64-v8a", 4096L, 5, true, "ok")),
                     installedAppIds = listOf("kwrite", "foot"),
                     logLines = listOf("boot ok", "token=leakme"),
+                    pageSizeBytes = 16384L,
+                    gpuSummary = "vulkan=true;execbuffer=vk_3d+ahb_sync;venus_vtest=ready",
                 )
             val out = ByteArrayOutputStream()
             val count = DiagnosticsBundleExporter.exportBundle(snap, rootfs, out)
@@ -95,7 +111,12 @@ class RestoreAndDiagnosticsTest {
                 ),
                 entries.keys,
             )
-            assertTrue(entries.getValue("diagnostics/summary.json").contains("\"schemaVersion\":16"))
+            val summary = entries.getValue("diagnostics/summary.json")
+            assertTrue(summary.contains("\"schemaVersion\":16"))
+            assertTrue(summary.contains("\"pageSizeBytes\":16384"))
+            assertTrue(summary.contains("\"gpuSummary\":\"vulkan=true;execbuffer=vk_3d+ahb_sync"))
+            assertTrue(summary.contains("\"bundledAvailable\":true"))
+            assertTrue(summary.contains("\"installedSource\":\"bundled\""))
             assertFalse(entries.getValue("diagnostics/console.log").contains("leakme"))
             assertEquals("foot\nkwrite\n", entries.getValue("diagnostics/installed-apps.txt"))
             assertFalse(entries.getValue("diagnostics/runtime-manifest.json").contains("topsecret"))

@@ -1,6 +1,8 @@
 package dev.caracal.app
 
 import android.net.Uri
+import android.system.Os
+import android.system.OsConstants
 import androidx.activity.ComponentActivity
 import dev.caracal.backend.api.BackendCapabilities
 import dev.caracal.backend.tracebox.SubsystemMigrator
@@ -25,6 +27,8 @@ internal data class DiagnosticsSnapshot(
     val installedAppIds: List<String>,
     val logLines: List<String>,
     val recentExitReport: String = "",
+    val pageSizeBytes: Long = 0L,
+    val gpuSummary: String = "",
 )
 
 internal object DiagnosticsBundleExporter {
@@ -35,12 +39,14 @@ internal object DiagnosticsBundleExporter {
     private val SECRET_KV_REGEX =
         Regex("""(?i)("\s*)?\b(authorization|bearer|password|token|secret)\b("?\s*[:=]\s*"?)([^",\s}]+)""")
     private val BEARER_REGEX = Regex("""(?i)(bearer\s+)([A-Za-z0-9._\-+/=]+)""")
+    private val HOME_USER_PATH_REGEX = Regex("""(/home/)([^/\s"',:}]+)(/)""")
 
     fun redactSensitiveText(raw: String): String =
         raw.replace(URL_CREDENTIAL_REGEX, "$1***@")
             .replace(AUTH_SCHEME_REGEX, "$1[REDACTED]")
             .replace(SECRET_KV_REGEX, "$1$2$3[REDACTED]")
             .replace(BEARER_REGEX, "$1[REDACTED]")
+            .replace(HOME_USER_PATH_REGEX, "$1[REDACTED]$3")
 
     fun formatSummaryJson(snapshot: DiagnosticsSnapshot): String {
         val esc: (String) -> String = {
@@ -60,13 +66,17 @@ internal object DiagnosticsBundleExporter {
             append("\"debianVersion\":\"${esc(snapshot.debianVersion)}\",")
             append("\"schemaVersion\":${snapshot.schemaVersion},")
             append("\"landlockAbi\":${snapshot.landlockAbi},")
+            append("\"pageSizeBytes\":${snapshot.pageSizeBytes},")
+            append("\"gpuSummary\":\"${esc(snapshot.gpuSummary)}\",")
             append("\"mirrorPreset\":\"${esc(snapshot.mirrorPreset)}\",")
             append(
                 "\"mesa\":{\"installed\":${snapshot.mesaStatus.installed}," +
                     "\"version\":\"${esc(snapshot.mesaStatus.version)}\"," +
                     "\"virtio\":${snapshot.mesaStatus.hasVirtioIcd}," +
                     "\"turnip\":${snapshot.mesaStatus.hasTurnipIcd}," +
-                    "\"sizeBytes\":${snapshot.mesaStatus.sizeBytes}},",
+                    "\"sizeBytes\":${snapshot.mesaStatus.sizeBytes}," +
+                    "\"bundledAvailable\":${snapshot.mesaStatus.bundledAvailable}," +
+                    "\"installedSource\":\"${esc(snapshot.mesaStatus.installedSource)}\"},",
             )
             append("\"installedAppCount\":${snapshot.installedAppIds.size},")
             append("\"backends\":[$backendsJson]")
@@ -124,15 +134,20 @@ internal object DiagnosticsBundleExporter {
                     ctx.packageManager.getPackageInfo(ctx.packageName, 0)
                 }
                     .getOrNull()
+                val backendCaps = backend.probeCapabilities()
+                val pageSize = runCatching {
+                    Os.sysconf(OsConstants._SC_PAGESIZE)
+                }
+                    .getOrDefault(backendCaps.pageSizeBytes)
                 val snap =
                     DiagnosticsSnapshot(
                         appVersion = pkgInfo?.versionName.orEmpty().ifBlank { "0.5.0" },
                         hostArch = arch.catalogArch,
                         debianVersion = store.readDebianVersion(),
                         schemaVersion = SubsystemMigrator.readSchemaVersion(rootfs),
-                        landlockAbi = backend.probeCapabilities().landlockAbi,
+                        landlockAbi = backendCaps.landlockAbi,
                         mirrorPreset = CaracalPreferences.getMirrorSelection(ctx).preset.id,
-                        mesaStatus = MesaPackManager.inspect(rootfs),
+                        mesaStatus = BundledMesaPackInstaller.inspectWithBundled(ctx, rootfs, arch),
                         backendCapabilities = BackendSelector(ctx).probeAll(),
                         installedAppIds = installedIds,
                         logLines = logLinesSnapshot,
@@ -140,6 +155,8 @@ internal object DiagnosticsBundleExporter {
                             ProcessExitDiagnostics.formatReport(
                                 ProcessExitDiagnostics.queryRecentAbnormalExits(ctx),
                             ),
+                        pageSizeBytes = pageSize,
+                        gpuSummary = AppStoreManager.activeGpuSummary(),
                     )
                 ctx.contentResolver.openOutputStream(uri)?.use { out -> exportBundle(snap, rootfs, out) }
                     ?: throw IOException("Unable to open diagnostics destination")

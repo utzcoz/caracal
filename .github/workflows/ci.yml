@@ -65,6 +65,10 @@ jobs:
         run: ./build/host/test_gpu_host
       - name: Check shell script syntax
         run: bash -n prebuilts/*.sh scripts/*.sh
+      - name: Run Python tooling self-tests
+        run: |
+          python3 scripts/prune-split-apk-assets.py --self-test
+          python3 prebuilts/generate-rootfs-manifest.py --self-test
       - name: Run V4L2 bridge test (via tracebox)
         run: |
           V4L2_DIR="$(mktemp -d)"
@@ -127,3 +131,55 @@ jobs:
       - name: Assemble debug APK
         working-directory: android
         run: gradle :app:assembleDebug --no-daemon
+
+  virglrenderer-android-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cross-build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            meson ninja-build pkg-config curl python3 python3-yaml binutils
+      - name: Install Android NDK 28.2.13676358
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=${SDK_ROOT}/ndk/28.2.13676358" >> "$GITHUB_ENV"
+      - name: Build MIT-only virglrenderer (android-arm64)
+        run: ./prebuilts/build-virglrenderer.sh android-arm64
+      - name: Verify stripped binaries, archived symbols, zero libLLVM, and 16 KB alignment
+        run: |
+          OUT_DIR="prebuilts/out/virglrenderer-android-arm64"
+          for name in libcaracal_virgl_server.so libcaracal_virgl_render_server.so; do
+            BIN="${OUT_DIR}/${name}"
+            SYM="${OUT_DIR}/symbols/${name}"
+            test -f "${BIN}"
+            test -f "${SYM}"
+            if readelf -d "${BIN}" | grep -qi "libLLVM"; then
+              echo "error: ${BIN} must not link libLLVM" >&2
+              exit 1
+            fi
+            python3 - "${BIN}" <<'PY'
+          import re
+          import subprocess
+          import sys
+
+          path = sys.argv[1]
+          out = subprocess.check_output(["readelf", "-lW", path], text=True)
+          aligns = []
+          for line in out.splitlines():
+              if line.lstrip().startswith("LOAD "):
+                  m = re.search(r"0x([0-9a-fA-F]+)\s*$", line)
+                  if not m:
+                      raise SystemExit(f"cannot parse LOAD align in: {line}")
+                  aligns.append(int(m.group(1), 16))
+          if not aligns:
+              raise SystemExit(f"no PT_LOAD segments found in {path}")
+          min_align = min(aligns)
+          if min_align < 16384:
+              raise SystemExit(f"{path} PT_LOAD align {min_align} < 16384")
+          print(f"OK {path} min_pt_load_align={min_align}")
+          PY
+          done

@@ -215,6 +215,11 @@ class AppStoreManager(
             )
         }
 
+        internal fun activeGpuSummary(): String = runCatching {
+            CompositorLifecycle.gpuBridge?.getSummary().orEmpty()
+        }
+            .getOrDefault("")
+
         internal fun shellQuote(arg: String): String = "'${arg.replace("'", "'\"'\"'")}'"
     }
 }
