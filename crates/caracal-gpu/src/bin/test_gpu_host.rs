@@ -417,7 +417,47 @@ fn test_cr3d_execution(sock: RawFd, ctx_id: u64, exec_caps: u64) -> &'static str
         assert_eq!(got, expected, "compute mismatch at index {i}");
     }
 
-    // 6. Destroy vertex shader and verify drawing with it fails.
+    // 6. Repeat clear + draw + compute loop (8 frames) to exercise cached
+    // render passes, pipeline layouts, pipelines, and staging buffer reuse.
+    for frame in 0..8u32 {
+        let f_clr = Cr3dClearCmd {
+            res_id: clear_res as u32,
+            r: 0.0,
+            g: 0.0,
+            b: 1.0,
+            a: 1.0,
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+        };
+        let f_disp = Cr3dDispatchCmd {
+            comp_shader_id: 3,
+            ssbo0_res_id: ssbo0 as u32,
+            ssbo1_res_id: ssbo1 as u32,
+            group_x: n as u32,
+            group_y: 1,
+            group_z: 1,
+            push_constants: [3, 7 + frame, 0, 0],
+        };
+        let frame_batch = make_cr3d_batch(&[
+            (CR3D_OP_CLEAR, as_bytes(&f_clr)),
+            (CR3D_OP_DRAW, as_bytes(&draw_cmd)),
+            (CR3D_OP_DISPATCH_COMPUTE, as_bytes(&f_disp)),
+        ]);
+        assert_eq!(exec_cr3d(sock, ctx_id, &frame_batch).status, GPU_STATUS_OK);
+        let f_out = read_res(sock, ctx_id, ssbo1, n * 4);
+        let got0 = u32::from_le_bytes([f_out[0], f_out[1], f_out[2], f_out[3]]);
+        assert_eq!(got0, 3 + 7 + frame, "cached compute mismatch frame {frame}");
+    }
+    let f_dpix = read_res(sock, ctx_id, draw_res, 64 * 64 * 4);
+    let f_center = px(&f_dpix, 64, 32, 32);
+    assert!(
+        f_center[0] > 230 && f_center[1] < 20 && f_center[2] < 20,
+        "cached draw center not red: {f_center:?}"
+    );
+
+    // 7. Destroy vertex shader and verify cached pipeline eviction & draw failure.
     let dest = Cr3dDestroyShaderCmd { shader_id: 1 };
     let dest_batch = make_cr3d_batch(&[(CR3D_OP_DESTROY_SHADER, as_bytes(&dest))]);
     assert_eq!(exec_cr3d(sock, ctx_id, &dest_batch).status, GPU_STATUS_OK);
@@ -425,6 +465,18 @@ fn test_cr3d_execution(sock: RawFd, ctx_id: u64, exec_caps: u64) -> &'static str
         exec_cr3d(sock, ctx_id, &draw_batch).status,
         GPU_STATUS_ERR_INVALID
     );
+
+    // 8. Re-create vertex shader and draw again to verify clean cache repopulation.
+    let sh_vs_re = mk_sh(4, CR3D_STAGE_VERTEX, &vs_bytes);
+    let re_draw = Cr3dDrawCmd {
+        vert_shader_id: 4,
+        ..draw_cmd
+    };
+    let re_batch = make_cr3d_batch(&[
+        (CR3D_OP_CREATE_SHADER, &sh_vs_re),
+        (CR3D_OP_DRAW, as_bytes(&re_draw)),
+    ]);
+    assert_eq!(exec_cr3d(sock, ctx_id, &re_batch).status, GPU_STATUS_OK);
 
     // Leave shaders 2 and 3 allocated so disconnect cleanup is exercised.
     for rid in [clear_res, draw_res, vbo_res, blit_dst, ssbo0, ssbo1] {

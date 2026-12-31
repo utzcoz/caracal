@@ -1,6 +1,7 @@
 use core::ffi::{c_char, c_void, CStr};
 use core::mem::zeroed;
 use core::ptr;
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use caracal_proto::{
@@ -19,6 +20,8 @@ const VK_FORMAT_R32G32_SFLOAT: u32 = 103;
 const VK_MAX_DIM: u32 = 8192;
 const VK_MAX_ENUM_DEVS: usize = 16;
 const VK_MAX_QUEUES: usize = 16;
+const MAX_CACHED_PIPELINES: usize = 32;
+const MAX_CACHED_STAGE_BYTES: u64 = 16 * 1024 * 1024;
 
 const VK_STYPE_APPLICATION_INFO: u32 = 0;
 const VK_STYPE_INSTANCE_CREATE_INFO: u32 = 1;
@@ -1005,6 +1008,19 @@ struct VkFns {
     cmd_dispatch: PfnCmdDispatch,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+struct GfxPipeKey {
+    vert_mod: u64,
+    frag_mod: u64,
+    width: u32,
+    height: u32,
+    has_vbo: bool,
+    stride: u32,
+    is_strip: bool,
+    blend: bool,
+    do_clear: bool,
+}
+
 struct VkCtx {
     lib: *mut c_void,
     instance: VkInstance,
@@ -1014,6 +1030,13 @@ struct VkCtx {
     cmd_buf: VkCommandBuffer,
     fence: VkFence,
     mem_props: VkMemoryProperties,
+    render_passes: [VkRenderPass; 2],
+    gfx_pipe_layout: VkPipelineLayout,
+    comp_ds_layout: VkDescriptorSetLayout,
+    comp_pipe_layout: VkPipelineLayout,
+    gfx_pipelines: BTreeMap<GfxPipeKey, VkPipeline>,
+    comp_pipelines: BTreeMap<u64, VkPipeline>,
+    stage_buf: Option<(VkBuffer, VkDeviceMemory, u64)>,
     fns: VkFns,
 }
 
@@ -1023,6 +1046,38 @@ impl Drop for VkCtx {
     fn drop(&mut self) {
         unsafe {
             let _ = (self.fns.device_wait_idle)(self.device);
+            for (_, pipe) in core::mem::take(&mut self.gfx_pipelines) {
+                if pipe != VK_NULL_HANDLE {
+                    (self.fns.destroy_pipe)(self.device, pipe, ptr::null());
+                }
+            }
+            for (_, pipe) in core::mem::take(&mut self.comp_pipelines) {
+                if pipe != VK_NULL_HANDLE {
+                    (self.fns.destroy_pipe)(self.device, pipe, ptr::null());
+                }
+            }
+            if self.gfx_pipe_layout != VK_NULL_HANDLE {
+                (self.fns.destroy_pipe_layout)(self.device, self.gfx_pipe_layout, ptr::null());
+            }
+            if self.comp_pipe_layout != VK_NULL_HANDLE {
+                (self.fns.destroy_pipe_layout)(self.device, self.comp_pipe_layout, ptr::null());
+            }
+            if self.comp_ds_layout != VK_NULL_HANDLE {
+                (self.fns.destroy_desc_layout)(self.device, self.comp_ds_layout, ptr::null());
+            }
+            for rp in self.render_passes {
+                if rp != VK_NULL_HANDLE {
+                    (self.fns.destroy_render_pass)(self.device, rp, ptr::null());
+                }
+            }
+            if let Some((buf, mem, _)) = self.stage_buf.take() {
+                if buf != VK_NULL_HANDLE {
+                    (self.fns.destroy_buffer)(self.device, buf, ptr::null());
+                }
+                if mem != VK_NULL_HANDLE {
+                    (self.fns.free_mem)(self.device, mem, ptr::null());
+                }
+            }
             (self.fns.destroy_fence)(self.device, self.fence, ptr::null());
             (self.fns.destroy_cmd_pool)(self.device, self.cmd_pool, ptr::null());
             (self.fns.destroy_device)(self.device, ptr::null());
@@ -1076,26 +1131,14 @@ impl Drop for ImgRes<'_> {
 struct GfxObjs<'a> {
     ctx: &'a VkCtx,
     view: VkImageView,
-    rp: VkRenderPass,
     fb: VkFramebuffer,
-    layout: VkPipelineLayout,
-    pipe: VkPipeline,
 }
 
 impl Drop for GfxObjs<'_> {
     fn drop(&mut self) {
         unsafe {
-            if self.pipe != VK_NULL_HANDLE {
-                (self.ctx.fns.destroy_pipe)(self.ctx.device, self.pipe, ptr::null());
-            }
-            if self.layout != VK_NULL_HANDLE {
-                (self.ctx.fns.destroy_pipe_layout)(self.ctx.device, self.layout, ptr::null());
-            }
             if self.fb != VK_NULL_HANDLE {
                 (self.ctx.fns.destroy_framebuffer)(self.ctx.device, self.fb, ptr::null());
-            }
-            if self.rp != VK_NULL_HANDLE {
-                (self.ctx.fns.destroy_render_pass)(self.ctx.device, self.rp, ptr::null());
             }
             if self.view != VK_NULL_HANDLE {
                 (self.ctx.fns.destroy_image_view)(self.ctx.device, self.view, ptr::null());
@@ -1106,26 +1149,35 @@ impl Drop for GfxObjs<'_> {
 
 struct CompObjs<'a> {
     ctx: &'a VkCtx,
-    ds_layout: VkDescriptorSetLayout,
     ds_pool: VkDescriptorPool,
-    pipe_layout: VkPipelineLayout,
-    pipe: VkPipeline,
 }
 
 impl Drop for CompObjs<'_> {
     fn drop(&mut self) {
         unsafe {
-            if self.pipe != VK_NULL_HANDLE {
-                (self.ctx.fns.destroy_pipe)(self.ctx.device, self.pipe, ptr::null());
-            }
-            if self.pipe_layout != VK_NULL_HANDLE {
-                (self.ctx.fns.destroy_pipe_layout)(self.ctx.device, self.pipe_layout, ptr::null());
-            }
             if self.ds_pool != VK_NULL_HANDLE {
                 (self.ctx.fns.destroy_desc_pool)(self.ctx.device, self.ds_pool, ptr::null());
             }
-            if self.ds_layout != VK_NULL_HANDLE {
-                (self.ctx.fns.destroy_desc_layout)(self.ctx.device, self.ds_layout, ptr::null());
+        }
+    }
+}
+
+struct StageGuard {
+    buf: VkBuffer,
+    mem: VkDeviceMemory,
+    transient: bool,
+}
+
+impl StageGuard {
+    fn cleanup(&self, ctx: &VkCtx) {
+        if self.transient {
+            unsafe {
+                if self.buf != VK_NULL_HANDLE {
+                    (ctx.fns.destroy_buffer)(ctx.device, self.buf, ptr::null());
+                }
+                if self.mem != VK_NULL_HANDLE {
+                    (ctx.fns.free_mem)(ctx.device, self.mem, ptr::null());
+                }
             }
         }
     }
@@ -1162,12 +1214,18 @@ impl VkCtx {
         None
     }
 
-    fn alloc_buffer(&self, size: u64, usage: u32, req_flags: u32) -> Result<BufRes<'_>, u16> {
+    fn alloc_raw_buffer(
+        &self,
+        size: u64,
+        usage: u32,
+        req_flags: u32,
+    ) -> Result<(VkBuffer, VkDeviceMemory, u64), u16> {
+        let actual_size = size.max(16);
         let ci = VkBufferCreateInfo {
             s_type: VK_STYPE_BUFFER_CREATE_INFO,
             p_next: ptr::null(),
             flags: 0,
-            size: size.max(16),
+            size: actual_size,
             usage,
             sharing_mode: VK_SHARING_EXCLUSIVE,
             queue_family_index_count: 0,
@@ -1179,17 +1237,12 @@ impl VkCtx {
         {
             return Err(GPU_STATUS_ERR_NOMEM);
         }
-        let mut res = BufRes {
-            ctx: self,
-            buf,
-            mem: VK_NULL_HANDLE,
-            size: ci.size,
-        };
         let mut req: VkMemoryRequirements = unsafe { zeroed() };
         unsafe { (self.fns.get_buf_mem_req)(self.device, buf, &mut req) };
-        let mem_idx = self
-            .find_mem_type(req.memory_type_bits, req_flags)
-            .ok_or(GPU_STATUS_ERR_UNSUPPORTED)?;
+        let Some(mem_idx) = self.find_mem_type(req.memory_type_bits, req_flags) else {
+            unsafe { (self.fns.destroy_buffer)(self.device, buf, ptr::null()) };
+            return Err(GPU_STATUS_ERR_UNSUPPORTED);
+        };
         let ai = VkMemoryAllocateInfo {
             s_type: VK_STYPE_MEMORY_ALLOCATE_INFO,
             p_next: ptr::null(),
@@ -1198,18 +1251,296 @@ impl VkCtx {
         };
         let mut mem = VK_NULL_HANDLE;
         if unsafe { (self.fns.alloc_mem)(self.device, &ai, ptr::null(), &mut mem) } != VK_SUCCESS {
+            unsafe { (self.fns.destroy_buffer)(self.device, buf, ptr::null()) };
             return Err(GPU_STATUS_ERR_NOMEM);
         }
-        res.mem = mem;
         if unsafe { (self.fns.bind_buf_mem)(self.device, buf, mem, 0) } != VK_SUCCESS {
+            unsafe {
+                (self.fns.destroy_buffer)(self.device, buf, ptr::null());
+                (self.fns.free_mem)(self.device, mem, ptr::null());
+            }
             return Err(GPU_STATUS_ERR_NOMEM);
         }
-        Ok(res)
+        Ok((buf, mem, actual_size))
     }
 
-    fn write_buffer(&self, buf: &BufRes<'_>, data: &[u8]) -> Result<(), u16> {
+    fn alloc_buffer(&self, size: u64, usage: u32, req_flags: u32) -> Result<BufRes<'_>, u16> {
+        let (buf, mem, actual_size) = self.alloc_raw_buffer(size, usage, req_flags)?;
+        Ok(BufRes {
+            ctx: self,
+            buf,
+            mem,
+            size: actual_size,
+        })
+    }
+
+    fn acquire_stage(&mut self, size: u64) -> Result<StageGuard, u16> {
+        let usage = VK_BUFFER_USAGE_TRANSFER_SRC | VK_BUFFER_USAGE_TRANSFER_DST;
+        let flags = VK_MEM_HOST_VISIBLE | VK_MEM_HOST_COHERENT;
+        if size > MAX_CACHED_STAGE_BYTES {
+            let (buf, mem, _) = self.alloc_raw_buffer(size, usage, flags)?;
+            return Ok(StageGuard {
+                buf,
+                mem,
+                transient: true,
+            });
+        }
+        if let Some((buf, mem, cap)) = self.stage_buf {
+            if cap >= size {
+                return Ok(StageGuard {
+                    buf,
+                    mem,
+                    transient: false,
+                });
+            }
+        }
+        if let Some((old_buf, old_mem, _)) = self.stage_buf.take() {
+            unsafe {
+                if old_buf != VK_NULL_HANDLE {
+                    (self.fns.destroy_buffer)(self.device, old_buf, ptr::null());
+                }
+                if old_mem != VK_NULL_HANDLE {
+                    (self.fns.free_mem)(self.device, old_mem, ptr::null());
+                }
+            }
+        }
+        let alloc_size = size.max(16);
+        let (buf, mem, cap) = self.alloc_raw_buffer(alloc_size, usage, flags)?;
+        self.stage_buf = Some((buf, mem, cap));
+        Ok(StageGuard {
+            buf,
+            mem,
+            transient: false,
+        })
+    }
+
+    fn ensure_render_pass(&mut self, do_clear: bool) -> Result<VkRenderPass, u16> {
+        let idx = usize::from(do_clear);
+        if self.render_passes[idx] != VK_NULL_HANDLE {
+            return Ok(self.render_passes[idx]);
+        }
+        let att = VkAttachmentDescription {
+            flags: 0,
+            format: VK_FORMAT_R8G8B8A8_UNORM,
+            samples: 1,
+            load_op: if do_clear {
+                VK_LOAD_OP_CLEAR
+            } else {
+                VK_LOAD_OP_LOAD
+            },
+            store_op: VK_STORE_OP_STORE,
+            stencil_load_op: VK_LOAD_OP_LOAD,
+            stencil_store_op: VK_STORE_OP_DONT_CARE,
+            initial_layout: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            final_layout: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        };
+        let att_ref = VkAttachmentReference {
+            attachment: 0,
+            layout: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        };
+        let subpass = VkSubpassDescription {
+            flags: 0,
+            pipeline_bind_point: 0,
+            input_attachment_count: 0,
+            p_input_attachments: ptr::null(),
+            color_attachment_count: 1,
+            p_color_attachments: &att_ref,
+            p_resolve_attachments: ptr::null(),
+            p_depth_stencil_attachment: ptr::null(),
+            preserve_attachment_count: 0,
+            p_preserve_attachments: ptr::null(),
+        };
+        let dep = VkSubpassDependency {
+            src_subpass: VK_SUBPASS_EXTERNAL,
+            dst_subpass: 0,
+            src_stage_mask: VK_PIPE_STAGE_COLOR_ATT_OUT,
+            dst_stage_mask: VK_PIPE_STAGE_COLOR_ATT_OUT,
+            src_access_mask: 0,
+            dst_access_mask: VK_ACCESS_COLOR_ATT_WRITE,
+            dependency_flags: 0,
+        };
+        let rpci = VkRenderPassCreateInfo {
+            s_type: VK_STYPE_RENDER_PASS_CREATE_INFO,
+            p_next: ptr::null(),
+            flags: 0,
+            attachment_count: 1,
+            p_attachments: &att,
+            subpass_count: 1,
+            p_subpasses: &subpass,
+            dependency_count: 1,
+            p_dependencies: &dep,
+        };
+        let mut rp = VK_NULL_HANDLE;
+        if unsafe { (self.fns.create_render_pass)(self.device, &rpci, ptr::null(), &mut rp) }
+            != VK_SUCCESS
+        {
+            return Err(GPU_STATUS_ERR_NOMEM);
+        }
+        self.render_passes[idx] = rp;
+        Ok(rp)
+    }
+
+    fn ensure_gfx_pipe_layout(&mut self) -> Result<VkPipelineLayout, u16> {
+        if self.gfx_pipe_layout != VK_NULL_HANDLE {
+            return Ok(self.gfx_pipe_layout);
+        }
+        let pc = VkPushConstantRange {
+            stage_flags: VK_STAGE_VERTEX | VK_STAGE_FRAGMENT,
+            offset: 0,
+            size: 64,
+        };
+        let plci = VkPipelineLayoutCreateInfo {
+            s_type: VK_STYPE_PIPELINE_LAYOUT_CREATE_INFO,
+            p_next: ptr::null(),
+            flags: 0,
+            set_layout_count: 0,
+            p_set_layouts: ptr::null(),
+            push_constant_range_count: 1,
+            p_push_constant_ranges: &pc,
+        };
+        let mut layout = VK_NULL_HANDLE;
+        if unsafe { (self.fns.create_pipe_layout)(self.device, &plci, ptr::null(), &mut layout) }
+            != VK_SUCCESS
+        {
+            return Err(GPU_STATUS_ERR_NOMEM);
+        }
+        self.gfx_pipe_layout = layout;
+        Ok(layout)
+    }
+
+    fn ensure_comp_layouts(&mut self) -> Result<(VkDescriptorSetLayout, VkPipelineLayout), u16> {
+        if self.comp_ds_layout == VK_NULL_HANDLE {
+            let bindings = [
+                VkDescriptorSetLayoutBinding {
+                    binding: 0,
+                    descriptor_type: VK_DESC_TYPE_STORAGE_BUFFER,
+                    descriptor_count: 1,
+                    stage_flags: VK_STAGE_COMPUTE,
+                    p_immutable_samplers: ptr::null(),
+                },
+                VkDescriptorSetLayoutBinding {
+                    binding: 1,
+                    descriptor_type: VK_DESC_TYPE_STORAGE_BUFFER,
+                    descriptor_count: 1,
+                    stage_flags: VK_STAGE_COMPUTE,
+                    p_immutable_samplers: ptr::null(),
+                },
+            ];
+            let dslci = VkDescriptorSetLayoutCreateInfo {
+                s_type: VK_STYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+                p_next: ptr::null(),
+                flags: 0,
+                binding_count: 2,
+                p_bindings: bindings.as_ptr(),
+            };
+            let mut dsl = VK_NULL_HANDLE;
+            if unsafe { (self.fns.create_desc_layout)(self.device, &dslci, ptr::null(), &mut dsl) }
+                != VK_SUCCESS
+            {
+                return Err(GPU_STATUS_ERR_NOMEM);
+            }
+            self.comp_ds_layout = dsl;
+        }
+        if self.comp_pipe_layout == VK_NULL_HANDLE {
+            let pc = VkPushConstantRange {
+                stage_flags: VK_STAGE_COMPUTE,
+                offset: 0,
+                size: 16,
+            };
+            let plci = VkPipelineLayoutCreateInfo {
+                s_type: VK_STYPE_PIPELINE_LAYOUT_CREATE_INFO,
+                p_next: ptr::null(),
+                flags: 0,
+                set_layout_count: 1,
+                p_set_layouts: &self.comp_ds_layout,
+                push_constant_range_count: 1,
+                p_push_constant_ranges: &pc,
+            };
+            let mut pl = VK_NULL_HANDLE;
+            if unsafe { (self.fns.create_pipe_layout)(self.device, &plci, ptr::null(), &mut pl) }
+                != VK_SUCCESS
+            {
+                return Err(GPU_STATUS_ERR_NOMEM);
+            }
+            self.comp_pipe_layout = pl;
+        }
+        Ok((self.comp_ds_layout, self.comp_pipe_layout))
+    }
+
+    fn get_or_create_gfx_pipeline(
+        &mut self,
+        key: GfxPipeKey,
+        rp: VkRenderPass,
+        layout: VkPipelineLayout,
+    ) -> Result<VkPipeline, u16> {
+        if let Some(&pipe) = self.gfx_pipelines.get(&key) {
+            return Ok(pipe);
+        }
+        let pipe = create_gfx_pipeline(self, key, rp, layout)?;
+        while self.gfx_pipelines.len() >= MAX_CACHED_PIPELINES {
+            if let Some((_, evicted)) = self.gfx_pipelines.pop_first() {
+                unsafe { (self.fns.destroy_pipe)(self.device, evicted, ptr::null()) };
+            } else {
+                break;
+            }
+        }
+        self.gfx_pipelines.insert(key, pipe);
+        Ok(pipe)
+    }
+
+    fn get_or_create_comp_pipeline(
+        &mut self,
+        comp_mod: u64,
+        layout: VkPipelineLayout,
+    ) -> Result<VkPipeline, u16> {
+        if let Some(&pipe) = self.comp_pipelines.get(&comp_mod) {
+            return Ok(pipe);
+        }
+        let cpci = VkComputePipelineCreateInfo {
+            s_type: VK_STYPE_COMPUTE_PIPELINE_CREATE_INFO,
+            p_next: ptr::null(),
+            flags: 0,
+            stage: VkPipelineShaderStageCreateInfo {
+                s_type: VK_STYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                p_next: ptr::null(),
+                flags: 0,
+                stage: VK_STAGE_COMPUTE,
+                module: comp_mod,
+                p_name: c"main".as_ptr(),
+                p_specialization_info: ptr::null(),
+            },
+            layout,
+            base_pipeline_handle: VK_NULL_HANDLE,
+            base_pipeline_index: -1,
+        };
+        let mut pipe = VK_NULL_HANDLE;
+        if unsafe {
+            (self.fns.create_comp_pipes)(
+                self.device,
+                VK_NULL_HANDLE,
+                1,
+                &cpci,
+                ptr::null(),
+                &mut pipe,
+            )
+        } != VK_SUCCESS
+        {
+            return Err(GPU_STATUS_ERR_INVALID);
+        }
+        while self.comp_pipelines.len() >= MAX_CACHED_PIPELINES {
+            if let Some((_, evicted)) = self.comp_pipelines.pop_first() {
+                unsafe { (self.fns.destroy_pipe)(self.device, evicted, ptr::null()) };
+            } else {
+                break;
+            }
+        }
+        self.comp_pipelines.insert(comp_mod, pipe);
+        Ok(pipe)
+    }
+
+    fn write_mem(&self, mem: VkDeviceMemory, data: &[u8]) -> Result<(), u16> {
         let mut mapped: *mut c_void = ptr::null_mut();
-        if unsafe { (self.fns.map_mem)(self.device, buf.mem, 0, data.len() as u64, 0, &mut mapped) }
+        if unsafe { (self.fns.map_mem)(self.device, mem, 0, data.len() as u64, 0, &mut mapped) }
             != VK_SUCCESS
             || mapped.is_null()
         {
@@ -1217,14 +1548,14 @@ impl VkCtx {
         }
         unsafe {
             ptr::copy_nonoverlapping(data.as_ptr(), mapped.cast::<u8>(), data.len());
-            (self.fns.unmap_mem)(self.device, buf.mem);
+            (self.fns.unmap_mem)(self.device, mem);
         }
         Ok(())
     }
 
-    fn read_buffer(&self, buf: &BufRes<'_>, dst: &mut [u8]) -> Result<(), u16> {
+    fn read_mem(&self, mem: VkDeviceMemory, dst: &mut [u8]) -> Result<(), u16> {
         let mut mapped: *mut c_void = ptr::null_mut();
-        if unsafe { (self.fns.map_mem)(self.device, buf.mem, 0, dst.len() as u64, 0, &mut mapped) }
+        if unsafe { (self.fns.map_mem)(self.device, mem, 0, dst.len() as u64, 0, &mut mapped) }
             != VK_SUCCESS
             || mapped.is_null()
         {
@@ -1232,9 +1563,17 @@ impl VkCtx {
         }
         unsafe {
             ptr::copy_nonoverlapping(mapped.cast::<u8>(), dst.as_mut_ptr(), dst.len());
-            (self.fns.unmap_mem)(self.device, buf.mem);
+            (self.fns.unmap_mem)(self.device, mem);
         }
         Ok(())
+    }
+
+    fn write_buffer(&self, buf: &BufRes<'_>, data: &[u8]) -> Result<(), u16> {
+        self.write_mem(buf.mem, data)
+    }
+
+    fn read_buffer(&self, buf: &BufRes<'_>, dst: &mut [u8]) -> Result<(), u16> {
+        self.read_mem(buf.mem, dst)
     }
 
     fn alloc_image(&self, w: u32, h: u32, usage: u32) -> Result<ImgRes<'_>, u16> {
@@ -1629,6 +1968,13 @@ impl VkExecutor {
                     cmd_buf,
                     fence,
                     mem_props,
+                    render_passes: [VK_NULL_HANDLE; 2],
+                    gfx_pipe_layout: VK_NULL_HANDLE,
+                    comp_ds_layout: VK_NULL_HANDLE,
+                    comp_pipe_layout: VK_NULL_HANDLE,
+                    gfx_pipelines: BTreeMap::new(),
+                    comp_pipelines: BTreeMap::new(),
+                    stage_buf: None,
                     fns,
                 }),
             })
@@ -1669,7 +2015,21 @@ impl VkExecutor {
 
     pub fn destroy_shader(&self, module: u64) {
         if module != VK_NULL_HANDLE {
-            let ctx = self.ctx.lock().unwrap_or_else(|e| e.into_inner());
+            let mut ctx = self.ctx.lock().unwrap_or_else(|e| e.into_inner());
+            let dead_gfx: Vec<GfxPipeKey> = ctx
+                .gfx_pipelines
+                .keys()
+                .copied()
+                .filter(|k| k.vert_mod == module || k.frag_mod == module)
+                .collect();
+            for key in dead_gfx {
+                if let Some(pipe) = ctx.gfx_pipelines.remove(&key) {
+                    unsafe { (ctx.fns.destroy_pipe)(ctx.device, pipe, ptr::null()) };
+                }
+            }
+            if let Some(pipe) = ctx.comp_pipelines.remove(&module) {
+                unsafe { (ctx.fns.destroy_pipe)(ctx.device, pipe, ptr::null()) };
+            }
             unsafe { (ctx.fns.destroy_shader)(ctx.device, module, ptr::null()) };
         }
     }
@@ -1682,137 +2042,139 @@ impl VkExecutor {
         cmd: &Cr3dClearCmd,
     ) -> Result<(), u16> {
         let bytes = check_dims(width, height, pixels.len())?;
-        let ctx = self.ctx.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ctx = self.ctx.lock().unwrap_or_else(|e| e.into_inner());
         let full = (cmd.w == 0 && cmd.h == 0)
             || (cmd.x == 0 && cmd.y == 0 && cmd.w >= width && cmd.h >= height);
-        let stage = ctx.alloc_buffer(
-            bytes as u64,
-            VK_BUFFER_USAGE_TRANSFER_SRC | VK_BUFFER_USAGE_TRANSFER_DST,
-            VK_MEM_HOST_VISIBLE | VK_MEM_HOST_COHERENT,
-        )?;
-        let img = ctx.alloc_image(
-            width,
-            height,
-            VK_IMAGE_USAGE_TRANSFER_SRC
-                | VK_IMAGE_USAGE_TRANSFER_DST
-                | VK_IMAGE_USAGE_COLOR_ATTACHMENT,
-        )?;
-        if !full {
-            ctx.write_buffer(&stage, &pixels[..bytes])?;
-        }
-        let color = VkClearColorValue {
-            float32: [cmd.r, cmd.g, cmd.b, cmd.a],
+        let rp = if full {
+            VK_NULL_HANDLE
+        } else {
+            ctx.ensure_render_pass(false)?
         };
-        ctx.begin_cmd()?;
-        if full {
-            ctx.img_barrier(
-                img.img,
-                (
-                    VK_IMAGE_LAYOUT_UNDEFINED,
-                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                ),
-                (0, VK_ACCESS_TRANSFER_WRITE),
-                (VK_PIPE_STAGE_TOP, VK_PIPE_STAGE_TRANSFER),
-            );
-            let range = color_range();
-            unsafe {
-                (ctx.fns.cmd_clear_color)(
-                    ctx.cmd_buf,
+        let stage = ctx.acquire_stage(bytes as u64)?;
+        let res = (|| {
+            let img = ctx.alloc_image(
+                width,
+                height,
+                VK_IMAGE_USAGE_TRANSFER_SRC
+                    | VK_IMAGE_USAGE_TRANSFER_DST
+                    | VK_IMAGE_USAGE_COLOR_ATTACHMENT,
+            )?;
+            if !full {
+                ctx.write_mem(stage.mem, &pixels[..bytes])?;
+            }
+            let color = VkClearColorValue {
+                float32: [cmd.r, cmd.g, cmd.b, cmd.a],
+            };
+            ctx.begin_cmd()?;
+            if full {
+                ctx.img_barrier(
                     img.img,
-                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                    &color,
-                    1,
-                    &range,
+                    (
+                        VK_IMAGE_LAYOUT_UNDEFINED,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    ),
+                    (0, VK_ACCESS_TRANSFER_WRITE),
+                    (VK_PIPE_STAGE_TOP, VK_PIPE_STAGE_TRANSFER),
+                );
+                let range = color_range();
+                unsafe {
+                    (ctx.fns.cmd_clear_color)(
+                        ctx.cmd_buf,
+                        img.img,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        &color,
+                        1,
+                        &range,
+                    );
+                }
+                ctx.img_barrier(
+                    img.img,
+                    (
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    ),
+                    (VK_ACCESS_TRANSFER_WRITE, VK_ACCESS_TRANSFER_READ),
+                    (VK_PIPE_STAGE_TRANSFER, VK_PIPE_STAGE_TRANSFER),
+                );
+            } else {
+                let x = cmd.x.min(width);
+                let y = cmd.y.min(height);
+                let cw = cmd.w.min(width - x);
+                let ch = cmd.h.min(height - y);
+                let objs = create_render_objects(&ctx, img.img, width, height, rp)?;
+                ctx.img_barrier(
+                    img.img,
+                    (
+                        VK_IMAGE_LAYOUT_UNDEFINED,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    ),
+                    (0, VK_ACCESS_TRANSFER_WRITE),
+                    (VK_PIPE_STAGE_TOP, VK_PIPE_STAGE_TRANSFER),
+                );
+                ctx.copy_buf_to_img(stage.buf, img.img, width, height);
+                ctx.img_barrier(
+                    img.img,
+                    (
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    ),
+                    (VK_ACCESS_TRANSFER_WRITE, VK_ACCESS_COLOR_ATT_WRITE),
+                    (VK_PIPE_STAGE_TRANSFER, VK_PIPE_STAGE_COLOR_ATT_OUT),
+                );
+                let rpbi = VkRenderPassBeginInfo {
+                    s_type: VK_STYPE_RENDER_PASS_BEGIN_INFO,
+                    p_next: ptr::null(),
+                    render_pass: rp,
+                    framebuffer: objs.fb,
+                    render_area: VkRect2D {
+                        offset: VkOffset2D { x: 0, y: 0 },
+                        extent: VkExtent2D { width, height },
+                    },
+                    clear_value_count: 0,
+                    p_clear_values: ptr::null(),
+                };
+                let clear_att = VkClearAttachment {
+                    aspect_mask: VK_IMAGE_ASPECT_COLOR,
+                    color_attachment: 0,
+                    clear_value: color,
+                };
+                let clear_rect = VkClearRect {
+                    rect: VkRect2D {
+                        offset: VkOffset2D {
+                            x: x as i32,
+                            y: y as i32,
+                        },
+                        extent: VkExtent2D {
+                            width: cw,
+                            height: ch,
+                        },
+                    },
+                    base_array_layer: 0,
+                    layer_count: 1,
+                };
+                unsafe {
+                    (ctx.fns.cmd_begin_rp)(ctx.cmd_buf, &rpbi, 0);
+                    if cw > 0 && ch > 0 {
+                        (ctx.fns.cmd_clear_attachments)(ctx.cmd_buf, 1, &clear_att, 1, &clear_rect);
+                    }
+                    (ctx.fns.cmd_end_rp)(ctx.cmd_buf);
+                }
+                ctx.img_barrier(
+                    img.img,
+                    (
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    ),
+                    (VK_ACCESS_COLOR_ATT_WRITE, VK_ACCESS_TRANSFER_READ),
+                    (VK_PIPE_STAGE_COLOR_ATT_OUT, VK_PIPE_STAGE_TRANSFER),
                 );
             }
-            ctx.img_barrier(
-                img.img,
-                (
-                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                ),
-                (VK_ACCESS_TRANSFER_WRITE, VK_ACCESS_TRANSFER_READ),
-                (VK_PIPE_STAGE_TRANSFER, VK_PIPE_STAGE_TRANSFER),
-            );
-        } else {
-            let x = cmd.x.min(width);
-            let y = cmd.y.min(height);
-            let cw = cmd.w.min(width - x);
-            let ch = cmd.h.min(height - y);
-            let objs = create_render_objects(&ctx, img.img, width, height, false)?;
-            ctx.img_barrier(
-                img.img,
-                (
-                    VK_IMAGE_LAYOUT_UNDEFINED,
-                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                ),
-                (0, VK_ACCESS_TRANSFER_WRITE),
-                (VK_PIPE_STAGE_TOP, VK_PIPE_STAGE_TRANSFER),
-            );
-            ctx.copy_buf_to_img(stage.buf, img.img, width, height);
-            ctx.img_barrier(
-                img.img,
-                (
-                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                ),
-                (VK_ACCESS_TRANSFER_WRITE, VK_ACCESS_COLOR_ATT_WRITE),
-                (VK_PIPE_STAGE_TRANSFER, VK_PIPE_STAGE_COLOR_ATT_OUT),
-            );
-            let rpbi = VkRenderPassBeginInfo {
-                s_type: VK_STYPE_RENDER_PASS_BEGIN_INFO,
-                p_next: ptr::null(),
-                render_pass: objs.rp,
-                framebuffer: objs.fb,
-                render_area: VkRect2D {
-                    offset: VkOffset2D { x: 0, y: 0 },
-                    extent: VkExtent2D { width, height },
-                },
-                clear_value_count: 0,
-                p_clear_values: ptr::null(),
-            };
-            let clear_att = VkClearAttachment {
-                aspect_mask: VK_IMAGE_ASPECT_COLOR,
-                color_attachment: 0,
-                clear_value: color,
-            };
-            let clear_rect = VkClearRect {
-                rect: VkRect2D {
-                    offset: VkOffset2D {
-                        x: x as i32,
-                        y: y as i32,
-                    },
-                    extent: VkExtent2D {
-                        width: cw,
-                        height: ch,
-                    },
-                },
-                base_array_layer: 0,
-                layer_count: 1,
-            };
-            unsafe {
-                (ctx.fns.cmd_begin_rp)(ctx.cmd_buf, &rpbi, 0);
-                if cw > 0 && ch > 0 {
-                    (ctx.fns.cmd_clear_attachments)(ctx.cmd_buf, 1, &clear_att, 1, &clear_rect);
-                }
-                (ctx.fns.cmd_end_rp)(ctx.cmd_buf);
-            }
-            ctx.img_barrier(
-                img.img,
-                (
-                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                ),
-                (VK_ACCESS_COLOR_ATT_WRITE, VK_ACCESS_TRANSFER_READ),
-                (VK_PIPE_STAGE_COLOR_ATT_OUT, VK_PIPE_STAGE_TRANSFER),
-            );
             ctx.copy_img_to_buf(img.img, stage.buf, width, height);
             ctx.submit_and_wait()?;
-            return ctx.read_buffer(&stage, &mut pixels[..bytes]);
-        }
-        ctx.copy_img_to_buf(img.img, stage.buf, width, height);
-        ctx.submit_and_wait()?;
-        ctx.read_buffer(&stage, &mut pixels[..bytes])
+            ctx.read_mem(stage.mem, &mut pixels[..bytes])
+        })();
+        stage.cleanup(&ctx);
+        res
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1855,116 +2217,116 @@ impl VkExecutor {
         if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
             return Err(GPU_STATUS_ERR_INVALID);
         }
-        let ctx = self.ctx.lock().unwrap_or_else(|e| e.into_inner());
-        let src_buf = ctx.alloc_buffer(
-            src_bytes as u64,
-            VK_BUFFER_USAGE_TRANSFER_SRC,
-            VK_MEM_HOST_VISIBLE | VK_MEM_HOST_COHERENT,
-        )?;
-        let dst_buf = ctx.alloc_buffer(
-            dst_bytes as u64,
-            VK_BUFFER_USAGE_TRANSFER_SRC | VK_BUFFER_USAGE_TRANSFER_DST,
-            VK_MEM_HOST_VISIBLE | VK_MEM_HOST_COHERENT,
-        )?;
-        ctx.write_buffer(&src_buf, &src_pixels[..src_bytes])?;
-        ctx.write_buffer(&dst_buf, &dst_pixels[..dst_bytes])?;
-        let src_img = ctx.alloc_image(
-            src_w,
-            src_h,
-            VK_IMAGE_USAGE_TRANSFER_SRC | VK_IMAGE_USAGE_TRANSFER_DST,
-        )?;
-        let dst_img = ctx.alloc_image(
-            dst_w,
-            dst_h,
-            VK_IMAGE_USAGE_TRANSFER_SRC | VK_IMAGE_USAGE_TRANSFER_DST,
-        )?;
-        ctx.begin_cmd()?;
-        ctx.img_barrier(
-            src_img.img,
-            (
-                VK_IMAGE_LAYOUT_UNDEFINED,
-                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            ),
-            (0, VK_ACCESS_TRANSFER_WRITE),
-            (VK_PIPE_STAGE_TOP, VK_PIPE_STAGE_TRANSFER),
-        );
-        ctx.copy_buf_to_img(src_buf.buf, src_img.img, src_w, src_h);
-        ctx.img_barrier(
-            src_img.img,
-            (
-                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            ),
-            (VK_ACCESS_TRANSFER_WRITE, VK_ACCESS_TRANSFER_READ),
-            (VK_PIPE_STAGE_TRANSFER, VK_PIPE_STAGE_TRANSFER),
-        );
-        ctx.img_barrier(
-            dst_img.img,
-            (
-                VK_IMAGE_LAYOUT_UNDEFINED,
-                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            ),
-            (0, VK_ACCESS_TRANSFER_WRITE),
-            (VK_PIPE_STAGE_TOP, VK_PIPE_STAGE_TRANSFER),
-        );
-        ctx.copy_buf_to_img(dst_buf.buf, dst_img.img, dst_w, dst_h);
-        let blit = VkImageBlit {
-            src_subresource: color_layers(),
-            src_offsets: [
-                VkOffset3D {
-                    x: sx0 as i32,
-                    y: sy0 as i32,
-                    z: 0,
-                },
-                VkOffset3D {
-                    x: (sx0 + sw) as i32,
-                    y: (sy0 + sh) as i32,
-                    z: 1,
-                },
-            ],
-            dst_subresource: color_layers(),
-            dst_offsets: [
-                VkOffset3D {
-                    x: dx0 as i32,
-                    y: dy0 as i32,
-                    z: 0,
-                },
-                VkOffset3D {
-                    x: (dx0 + dw) as i32,
-                    y: (dy0 + dh) as i32,
-                    z: 1,
-                },
-            ],
-        };
-        let filter = if cmd.filter == CR3D_FILTER_LINEAR {
-            VK_FILTER_LINEAR
-        } else {
-            VK_FILTER_NEAREST
-        };
-        unsafe {
-            (ctx.fns.cmd_blit_image)(
-                ctx.cmd_buf,
+        let mut ctx = self.ctx.lock().unwrap_or_else(|e| e.into_inner());
+        let dst_stage = ctx.acquire_stage(dst_bytes as u64)?;
+        let res = (|| {
+            let src_buf = ctx.alloc_buffer(
+                src_bytes as u64,
+                VK_BUFFER_USAGE_TRANSFER_SRC,
+                VK_MEM_HOST_VISIBLE | VK_MEM_HOST_COHERENT,
+            )?;
+            ctx.write_buffer(&src_buf, &src_pixels[..src_bytes])?;
+            ctx.write_mem(dst_stage.mem, &dst_pixels[..dst_bytes])?;
+            let src_img = ctx.alloc_image(
+                src_w,
+                src_h,
+                VK_IMAGE_USAGE_TRANSFER_SRC | VK_IMAGE_USAGE_TRANSFER_DST,
+            )?;
+            let dst_img = ctx.alloc_image(
+                dst_w,
+                dst_h,
+                VK_IMAGE_USAGE_TRANSFER_SRC | VK_IMAGE_USAGE_TRANSFER_DST,
+            )?;
+            ctx.begin_cmd()?;
+            ctx.img_barrier(
                 src_img.img,
-                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                dst_img.img,
-                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                1,
-                &blit,
-                filter,
+                (
+                    VK_IMAGE_LAYOUT_UNDEFINED,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                ),
+                (0, VK_ACCESS_TRANSFER_WRITE),
+                (VK_PIPE_STAGE_TOP, VK_PIPE_STAGE_TRANSFER),
             );
-        }
-        ctx.img_barrier(
-            dst_img.img,
-            (
-                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            ),
-            (VK_ACCESS_TRANSFER_WRITE, VK_ACCESS_TRANSFER_READ),
-            (VK_PIPE_STAGE_TRANSFER, VK_PIPE_STAGE_TRANSFER),
-        );
-        ctx.copy_img_to_buf(dst_img.img, dst_buf.buf, dst_w, dst_h);
-        ctx.submit_and_wait()?;
-        ctx.read_buffer(&dst_buf, &mut dst_pixels[..dst_bytes])
+            ctx.copy_buf_to_img(src_buf.buf, src_img.img, src_w, src_h);
+            ctx.img_barrier(
+                src_img.img,
+                (
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                ),
+                (VK_ACCESS_TRANSFER_WRITE, VK_ACCESS_TRANSFER_READ),
+                (VK_PIPE_STAGE_TRANSFER, VK_PIPE_STAGE_TRANSFER),
+            );
+            ctx.img_barrier(
+                dst_img.img,
+                (
+                    VK_IMAGE_LAYOUT_UNDEFINED,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                ),
+                (0, VK_ACCESS_TRANSFER_WRITE),
+                (VK_PIPE_STAGE_TOP, VK_PIPE_STAGE_TRANSFER),
+            );
+            ctx.copy_buf_to_img(dst_stage.buf, dst_img.img, dst_w, dst_h);
+            let blit = VkImageBlit {
+                src_subresource: color_layers(),
+                src_offsets: [
+                    VkOffset3D {
+                        x: sx0 as i32,
+                        y: sy0 as i32,
+                        z: 0,
+                    },
+                    VkOffset3D {
+                        x: (sx0 + sw) as i32,
+                        y: (sy0 + sh) as i32,
+                        z: 1,
+                    },
+                ],
+                dst_subresource: color_layers(),
+                dst_offsets: [
+                    VkOffset3D {
+                        x: dx0 as i32,
+                        y: dy0 as i32,
+                        z: 0,
+                    },
+                    VkOffset3D {
+                        x: (dx0 + dw) as i32,
+                        y: (dy0 + dh) as i32,
+                        z: 1,
+                    },
+                ],
+            };
+            let filter = if cmd.filter == CR3D_FILTER_LINEAR {
+                VK_FILTER_LINEAR
+            } else {
+                VK_FILTER_NEAREST
+            };
+            unsafe {
+                (ctx.fns.cmd_blit_image)(
+                    ctx.cmd_buf,
+                    src_img.img,
+                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    dst_img.img,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    1,
+                    &blit,
+                    filter,
+                );
+            }
+            ctx.img_barrier(
+                dst_img.img,
+                (
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                ),
+                (VK_ACCESS_TRANSFER_WRITE, VK_ACCESS_TRANSFER_READ),
+                (VK_PIPE_STAGE_TRANSFER, VK_PIPE_STAGE_TRANSFER),
+            );
+            ctx.copy_img_to_buf(dst_img.img, dst_stage.buf, dst_w, dst_h);
+            ctx.submit_and_wait()?;
+            ctx.read_mem(dst_stage.mem, &mut dst_pixels[..dst_bytes])
+        })();
+        dst_stage.cleanup(&ctx);
+        res
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1982,131 +2344,135 @@ impl VkExecutor {
         if cmd.vertex_count == 0 || cmd.vertex_count > CR3D_MAX_VERTICES {
             return Err(GPU_STATUS_ERR_INVALID);
         }
-        let ctx = self.ctx.lock().unwrap_or_else(|e| e.into_inner());
-        let do_clear = (cmd.flags & CR3D_DRAW_FLAG_CLEAR) != 0;
-        let do_blend = (cmd.flags & CR3D_DRAW_FLAG_BLEND_ALPHA) != 0;
-        let stage = ctx.alloc_buffer(
-            bytes as u64,
-            VK_BUFFER_USAGE_TRANSFER_SRC | VK_BUFFER_USAGE_TRANSFER_DST,
-            VK_MEM_HOST_VISIBLE | VK_MEM_HOST_COHERENT,
-        )?;
-        if !do_clear {
-            ctx.write_buffer(&stage, &target_pixels[..bytes])?;
-        }
-        let vbo_res = if let Some(data) = vbo_data {
+        if let Some(data) = vbo_data {
             if data.is_empty() || cmd.vertex_stride < 12 {
                 return Err(GPU_STATUS_ERR_INVALID);
             }
-            let b = ctx.alloc_buffer(
-                data.len() as u64,
-                VK_BUFFER_USAGE_VERTEX_BUFFER,
-                VK_MEM_HOST_VISIBLE | VK_MEM_HOST_COHERENT,
-            )?;
-            ctx.write_buffer(&b, data)?;
-            Some(b)
-        } else {
-            None
-        };
-        let img = ctx.alloc_image(
-            width,
-            height,
-            VK_IMAGE_USAGE_TRANSFER_SRC
-                | VK_IMAGE_USAGE_TRANSFER_DST
-                | VK_IMAGE_USAGE_COLOR_ATTACHMENT,
-        )?;
-        let mut objs = create_render_objects(&ctx, img.img, width, height, do_clear)?;
-        create_gfx_pipeline(
-            &ctx,
-            &mut objs,
-            width,
-            height,
+        }
+        let mut ctx = self.ctx.lock().unwrap_or_else(|e| e.into_inner());
+        let do_clear = (cmd.flags & CR3D_DRAW_FLAG_CLEAR) != 0;
+        let do_blend = (cmd.flags & CR3D_DRAW_FLAG_BLEND_ALPHA) != 0;
+        let rp = ctx.ensure_render_pass(do_clear)?;
+        let pipe_layout = ctx.ensure_gfx_pipe_layout()?;
+        let pipe_key = GfxPipeKey {
             vert_mod,
             frag_mod,
-            vbo_res.is_some(),
-            cmd.vertex_stride,
-            cmd.topology == CR3D_TOPO_TRIANGLE_STRIP,
-            do_blend,
-        )?;
-        ctx.begin_cmd()?;
-        if do_clear {
-            ctx.img_barrier(
-                img.img,
-                (
-                    VK_IMAGE_LAYOUT_UNDEFINED,
-                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                ),
-                (0, VK_ACCESS_COLOR_ATT_WRITE),
-                (VK_PIPE_STAGE_TOP, VK_PIPE_STAGE_COLOR_ATT_OUT),
-            );
-        } else {
-            ctx.img_barrier(
-                img.img,
-                (
-                    VK_IMAGE_LAYOUT_UNDEFINED,
-                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                ),
-                (0, VK_ACCESS_TRANSFER_WRITE),
-                (VK_PIPE_STAGE_TOP, VK_PIPE_STAGE_TRANSFER),
-            );
-            ctx.copy_buf_to_img(stage.buf, img.img, width, height);
-            ctx.img_barrier(
-                img.img,
-                (
-                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                ),
-                (
-                    VK_ACCESS_TRANSFER_WRITE,
-                    VK_ACCESS_COLOR_ATT_WRITE | VK_ACCESS_COLOR_ATT_READ,
-                ),
-                (VK_PIPE_STAGE_TRANSFER, VK_PIPE_STAGE_COLOR_ATT_OUT),
-            );
-        }
-        let clear = VkClearColorValue {
-            float32: cmd.clear_rgba,
+            width,
+            height,
+            has_vbo: vbo_data.is_some(),
+            stride: cmd.vertex_stride,
+            is_strip: cmd.topology == CR3D_TOPO_TRIANGLE_STRIP,
+            blend: do_blend,
+            do_clear,
         };
-        let rpbi = VkRenderPassBeginInfo {
-            s_type: VK_STYPE_RENDER_PASS_BEGIN_INFO,
-            p_next: ptr::null(),
-            render_pass: objs.rp,
-            framebuffer: objs.fb,
-            render_area: VkRect2D {
-                offset: VkOffset2D { x: 0, y: 0 },
-                extent: VkExtent2D { width, height },
-            },
-            clear_value_count: u32::from(do_clear),
-            p_clear_values: if do_clear { &clear } else { ptr::null() },
-        };
-        unsafe {
-            (ctx.fns.cmd_begin_rp)(ctx.cmd_buf, &rpbi, 0);
-            (ctx.fns.cmd_bind_pipe)(ctx.cmd_buf, 0, objs.pipe);
-            (ctx.fns.cmd_push_const)(
-                ctx.cmd_buf,
-                objs.layout,
-                VK_STAGE_VERTEX | VK_STAGE_FRAGMENT,
-                0,
-                64,
-                cmd.push_constants.as_ptr().cast(),
-            );
-            if let Some(ref vb) = vbo_res {
-                let off = 0u64;
-                (ctx.fns.cmd_bind_vb)(ctx.cmd_buf, 0, 1, &vb.buf, &off);
+        let pipe = ctx.get_or_create_gfx_pipeline(pipe_key, rp, pipe_layout)?;
+        let stage = ctx.acquire_stage(bytes as u64)?;
+        let res = (|| {
+            if !do_clear {
+                ctx.write_mem(stage.mem, &target_pixels[..bytes])?;
             }
-            (ctx.fns.cmd_draw)(ctx.cmd_buf, cmd.vertex_count, 1, 0, 0);
-            (ctx.fns.cmd_end_rp)(ctx.cmd_buf);
-        }
-        ctx.img_barrier(
-            img.img,
-            (
-                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            ),
-            (VK_ACCESS_COLOR_ATT_WRITE, VK_ACCESS_TRANSFER_READ),
-            (VK_PIPE_STAGE_COLOR_ATT_OUT, VK_PIPE_STAGE_TRANSFER),
-        );
-        ctx.copy_img_to_buf(img.img, stage.buf, width, height);
-        ctx.submit_and_wait()?;
-        ctx.read_buffer(&stage, &mut target_pixels[..bytes])
+            let vbo_res = if let Some(data) = vbo_data {
+                let b = ctx.alloc_buffer(
+                    data.len() as u64,
+                    VK_BUFFER_USAGE_VERTEX_BUFFER,
+                    VK_MEM_HOST_VISIBLE | VK_MEM_HOST_COHERENT,
+                )?;
+                ctx.write_buffer(&b, data)?;
+                Some(b)
+            } else {
+                None
+            };
+            let img = ctx.alloc_image(
+                width,
+                height,
+                VK_IMAGE_USAGE_TRANSFER_SRC
+                    | VK_IMAGE_USAGE_TRANSFER_DST
+                    | VK_IMAGE_USAGE_COLOR_ATTACHMENT,
+            )?;
+            let objs = create_render_objects(&ctx, img.img, width, height, rp)?;
+            ctx.begin_cmd()?;
+            if do_clear {
+                ctx.img_barrier(
+                    img.img,
+                    (
+                        VK_IMAGE_LAYOUT_UNDEFINED,
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    ),
+                    (0, VK_ACCESS_COLOR_ATT_WRITE),
+                    (VK_PIPE_STAGE_TOP, VK_PIPE_STAGE_COLOR_ATT_OUT),
+                );
+            } else {
+                ctx.img_barrier(
+                    img.img,
+                    (
+                        VK_IMAGE_LAYOUT_UNDEFINED,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    ),
+                    (0, VK_ACCESS_TRANSFER_WRITE),
+                    (VK_PIPE_STAGE_TOP, VK_PIPE_STAGE_TRANSFER),
+                );
+                ctx.copy_buf_to_img(stage.buf, img.img, width, height);
+                ctx.img_barrier(
+                    img.img,
+                    (
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    ),
+                    (
+                        VK_ACCESS_TRANSFER_WRITE,
+                        VK_ACCESS_COLOR_ATT_WRITE | VK_ACCESS_COLOR_ATT_READ,
+                    ),
+                    (VK_PIPE_STAGE_TRANSFER, VK_PIPE_STAGE_COLOR_ATT_OUT),
+                );
+            }
+            let clear = VkClearColorValue {
+                float32: cmd.clear_rgba,
+            };
+            let rpbi = VkRenderPassBeginInfo {
+                s_type: VK_STYPE_RENDER_PASS_BEGIN_INFO,
+                p_next: ptr::null(),
+                render_pass: rp,
+                framebuffer: objs.fb,
+                render_area: VkRect2D {
+                    offset: VkOffset2D { x: 0, y: 0 },
+                    extent: VkExtent2D { width, height },
+                },
+                clear_value_count: u32::from(do_clear),
+                p_clear_values: if do_clear { &clear } else { ptr::null() },
+            };
+            unsafe {
+                (ctx.fns.cmd_begin_rp)(ctx.cmd_buf, &rpbi, 0);
+                (ctx.fns.cmd_bind_pipe)(ctx.cmd_buf, 0, pipe);
+                (ctx.fns.cmd_push_const)(
+                    ctx.cmd_buf,
+                    pipe_layout,
+                    VK_STAGE_VERTEX | VK_STAGE_FRAGMENT,
+                    0,
+                    64,
+                    cmd.push_constants.as_ptr().cast(),
+                );
+                if let Some(ref vb) = vbo_res {
+                    let off = 0u64;
+                    (ctx.fns.cmd_bind_vb)(ctx.cmd_buf, 0, 1, &vb.buf, &off);
+                }
+                (ctx.fns.cmd_draw)(ctx.cmd_buf, cmd.vertex_count, 1, 0, 0);
+                (ctx.fns.cmd_end_rp)(ctx.cmd_buf);
+            }
+            ctx.img_barrier(
+                img.img,
+                (
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                ),
+                (VK_ACCESS_COLOR_ATT_WRITE, VK_ACCESS_TRANSFER_READ),
+                (VK_PIPE_STAGE_COLOR_ATT_OUT, VK_PIPE_STAGE_TRANSFER),
+            );
+            ctx.copy_img_to_buf(img.img, stage.buf, width, height);
+            ctx.submit_and_wait()?;
+            ctx.read_mem(stage.mem, &mut target_pixels[..bytes])
+        })();
+        stage.cleanup(&ctx);
+        res
     }
 
     pub fn exec_compute(
@@ -2126,7 +2492,9 @@ impl VkExecutor {
         {
             return Err(GPU_STATUS_ERR_INVALID);
         }
-        let ctx = self.ctx.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ctx = self.ctx.lock().unwrap_or_else(|e| e.into_inner());
+        let (ds_layout, pipe_layout) = ctx.ensure_comp_layouts()?;
+        let pipe = ctx.get_or_create_comp_pipeline(comp_mod, pipe_layout)?;
         let b0 = ctx.alloc_buffer(
             ssbo0.len() as u64,
             VK_BUFFER_USAGE_STORAGE_BUFFER,
@@ -2147,23 +2515,15 @@ impl VkExecutor {
         } else {
             None
         };
-        let (objs, dset) = create_compute_objects(&ctx, comp_mod, &b0, b1.as_ref().unwrap_or(&b0))?;
+        let (_objs, dset) =
+            create_compute_objects(&ctx, ds_layout, &b0, b1.as_ref().unwrap_or(&b0))?;
         ctx.begin_cmd()?;
         unsafe {
-            (ctx.fns.cmd_bind_pipe)(ctx.cmd_buf, 1, objs.pipe);
-            (ctx.fns.cmd_bind_desc)(
-                ctx.cmd_buf,
-                1,
-                objs.pipe_layout,
-                0,
-                1,
-                &dset,
-                0,
-                ptr::null(),
-            );
+            (ctx.fns.cmd_bind_pipe)(ctx.cmd_buf, 1, pipe);
+            (ctx.fns.cmd_bind_desc)(ctx.cmd_buf, 1, pipe_layout, 0, 1, &dset, 0, ptr::null());
             (ctx.fns.cmd_push_const)(
                 ctx.cmd_buf,
-                objs.pipe_layout,
+                pipe_layout,
                 VK_STAGE_COMPUTE,
                 0,
                 16,
@@ -2310,15 +2670,12 @@ fn create_render_objects<'a>(
     img: VkImage,
     width: u32,
     height: u32,
-    do_clear: bool,
+    rp: VkRenderPass,
 ) -> Result<GfxObjs<'a>, u16> {
     let mut objs = GfxObjs {
         ctx,
         view: VK_NULL_HANDLE,
-        rp: VK_NULL_HANDLE,
         fb: VK_NULL_HANDLE,
-        layout: VK_NULL_HANDLE,
-        pipe: VK_NULL_HANDLE,
     };
     let vci = VkImageViewCreateInfo {
         s_type: VK_STYPE_IMAGE_VIEW_CREATE_INFO,
@@ -2335,67 +2692,11 @@ fn create_render_objects<'a>(
     {
         return Err(GPU_STATUS_ERR_NOMEM);
     }
-    let att = VkAttachmentDescription {
-        flags: 0,
-        format: VK_FORMAT_R8G8B8A8_UNORM,
-        samples: 1,
-        load_op: if do_clear {
-            VK_LOAD_OP_CLEAR
-        } else {
-            VK_LOAD_OP_LOAD
-        },
-        store_op: VK_STORE_OP_STORE,
-        stencil_load_op: VK_LOAD_OP_LOAD,
-        stencil_store_op: VK_STORE_OP_DONT_CARE,
-        initial_layout: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        final_layout: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-    };
-    let att_ref = VkAttachmentReference {
-        attachment: 0,
-        layout: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-    };
-    let subpass = VkSubpassDescription {
-        flags: 0,
-        pipeline_bind_point: 0,
-        input_attachment_count: 0,
-        p_input_attachments: ptr::null(),
-        color_attachment_count: 1,
-        p_color_attachments: &att_ref,
-        p_resolve_attachments: ptr::null(),
-        p_depth_stencil_attachment: ptr::null(),
-        preserve_attachment_count: 0,
-        p_preserve_attachments: ptr::null(),
-    };
-    let dep = VkSubpassDependency {
-        src_subpass: VK_SUBPASS_EXTERNAL,
-        dst_subpass: 0,
-        src_stage_mask: VK_PIPE_STAGE_COLOR_ATT_OUT,
-        dst_stage_mask: VK_PIPE_STAGE_COLOR_ATT_OUT,
-        src_access_mask: 0,
-        dst_access_mask: VK_ACCESS_COLOR_ATT_WRITE,
-        dependency_flags: 0,
-    };
-    let rpci = VkRenderPassCreateInfo {
-        s_type: VK_STYPE_RENDER_PASS_CREATE_INFO,
-        p_next: ptr::null(),
-        flags: 0,
-        attachment_count: 1,
-        p_attachments: &att,
-        subpass_count: 1,
-        p_subpasses: &subpass,
-        dependency_count: 1,
-        p_dependencies: &dep,
-    };
-    if unsafe { (ctx.fns.create_render_pass)(ctx.device, &rpci, ptr::null(), &mut objs.rp) }
-        != VK_SUCCESS
-    {
-        return Err(GPU_STATUS_ERR_NOMEM);
-    }
     let fci = VkFramebufferCreateInfo {
         s_type: VK_STYPE_FRAMEBUFFER_CREATE_INFO,
         p_next: ptr::null(),
         flags: 0,
-        render_pass: objs.rp,
+        render_pass: rp,
         attachment_count: 1,
         p_attachments: &objs.view,
         width,
@@ -2410,45 +2711,19 @@ fn create_render_objects<'a>(
     Ok(objs)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn create_gfx_pipeline(
     ctx: &VkCtx,
-    objs: &mut GfxObjs<'_>,
-    width: u32,
-    height: u32,
-    vert_mod: u64,
-    frag_mod: u64,
-    has_vbo: bool,
-    stride: u32,
-    is_strip: bool,
-    blend: bool,
-) -> Result<(), u16> {
-    let pc = VkPushConstantRange {
-        stage_flags: VK_STAGE_VERTEX | VK_STAGE_FRAGMENT,
-        offset: 0,
-        size: 64,
-    };
-    let plci = VkPipelineLayoutCreateInfo {
-        s_type: VK_STYPE_PIPELINE_LAYOUT_CREATE_INFO,
-        p_next: ptr::null(),
-        flags: 0,
-        set_layout_count: 0,
-        p_set_layouts: ptr::null(),
-        push_constant_range_count: 1,
-        p_push_constant_ranges: &pc,
-    };
-    if unsafe { (ctx.fns.create_pipe_layout)(ctx.device, &plci, ptr::null(), &mut objs.layout) }
-        != VK_SUCCESS
-    {
-        return Err(GPU_STATUS_ERR_NOMEM);
-    }
+    key: GfxPipeKey,
+    rp: VkRenderPass,
+    layout: VkPipelineLayout,
+) -> Result<VkPipeline, u16> {
     let stages = [
         VkPipelineShaderStageCreateInfo {
             s_type: VK_STYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
             p_next: ptr::null(),
             flags: 0,
             stage: VK_STAGE_VERTEX,
-            module: vert_mod,
+            module: key.vert_mod,
             p_name: c"main".as_ptr(),
             p_specialization_info: ptr::null(),
         },
@@ -2457,14 +2732,14 @@ fn create_gfx_pipeline(
             p_next: ptr::null(),
             flags: 0,
             stage: VK_STAGE_FRAGMENT,
-            module: frag_mod,
+            module: key.frag_mod,
             p_name: c"main".as_ptr(),
             p_specialization_info: ptr::null(),
         },
     ];
     let binding = VkVertexInputBindingDescription {
         binding: 0,
-        stride,
+        stride: key.stride,
         input_rate: 0,
     };
     let mut attrs = [VkVertexInputAttributeDescription {
@@ -2474,9 +2749,9 @@ fn create_gfx_pipeline(
         offset: 0,
     }; 3];
     let mut attr_count = 0usize;
-    if has_vbo && stride >= 12 {
+    if key.has_vbo && key.stride >= 12 {
         attr_count = 1;
-        if stride >= 28 {
+        if key.stride >= 28 {
             attrs[1] = VkVertexInputAttributeDescription {
                 location: 1,
                 binding: 0,
@@ -2485,7 +2760,7 @@ fn create_gfx_pipeline(
             };
             attr_count = 2;
         }
-        if stride >= 36 {
+        if key.stride >= 36 {
             attrs[2] = VkVertexInputAttributeDescription {
                 location: 2,
                 binding: 0,
@@ -2499,8 +2774,8 @@ fn create_gfx_pipeline(
         s_type: VK_STYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
         p_next: ptr::null(),
         flags: 0,
-        vertex_binding_description_count: u32::from(has_vbo && attr_count > 0),
-        p_vertex_binding_descriptions: if has_vbo { &binding } else { ptr::null() },
+        vertex_binding_description_count: u32::from(key.has_vbo && attr_count > 0),
+        p_vertex_binding_descriptions: if key.has_vbo { &binding } else { ptr::null() },
         vertex_attribute_description_count: attr_count as u32,
         p_vertex_attribute_descriptions: if attr_count > 0 {
             attrs.as_ptr()
@@ -2512,7 +2787,7 @@ fn create_gfx_pipeline(
         s_type: VK_STYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
         p_next: ptr::null(),
         flags: 0,
-        topology: if is_strip {
+        topology: if key.is_strip {
             VK_TOPO_TRI_STRIP
         } else {
             VK_TOPO_TRI_LIST
@@ -2522,14 +2797,17 @@ fn create_gfx_pipeline(
     let vp = VkViewport {
         x: 0.0,
         y: 0.0,
-        width: width as f32,
-        height: height as f32,
+        width: key.width as f32,
+        height: key.height as f32,
         min_depth: 0.0,
         max_depth: 1.0,
     };
     let sc = VkRect2D {
         offset: VkOffset2D { x: 0, y: 0 },
-        extent: VkExtent2D { width, height },
+        extent: VkExtent2D {
+            width: key.width,
+            height: key.height,
+        },
     };
     let vps = VkPipelineViewportStateCreateInfo {
         s_type: VK_STYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
@@ -2567,7 +2845,7 @@ fn create_gfx_pipeline(
         alpha_to_one_enable: 0,
     };
     let cba = VkPipelineColorBlendAttachmentState {
-        blend_enable: u32::from(blend),
+        blend_enable: u32::from(key.blend),
         src_color_blend_factor: VK_BLEND_FACTOR_SRC_ALPHA,
         dst_color_blend_factor: VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
         color_blend_op: 0,
@@ -2601,69 +2879,32 @@ fn create_gfx_pipeline(
         p_depth_stencil_state: ptr::null(),
         p_color_blend_state: &cbs,
         p_dynamic_state: ptr::null(),
-        layout: objs.layout,
-        render_pass: objs.rp,
+        layout,
+        render_pass: rp,
         subpass: 0,
         base_pipeline_handle: VK_NULL_HANDLE,
         base_pipeline_index: -1,
     };
+    let mut pipe = VK_NULL_HANDLE;
     if unsafe {
-        (ctx.fns.create_gfx_pipes)(
-            ctx.device,
-            VK_NULL_HANDLE,
-            1,
-            &gpci,
-            ptr::null(),
-            &mut objs.pipe,
-        )
+        (ctx.fns.create_gfx_pipes)(ctx.device, VK_NULL_HANDLE, 1, &gpci, ptr::null(), &mut pipe)
     } != VK_SUCCESS
     {
         return Err(GPU_STATUS_ERR_INVALID);
     }
-    Ok(())
+    Ok(pipe)
 }
 
 fn create_compute_objects<'a>(
     ctx: &'a VkCtx,
-    comp_mod: u64,
+    ds_layout: VkDescriptorSetLayout,
     b0: &BufRes<'_>,
     b1: &BufRes<'_>,
 ) -> Result<(CompObjs<'a>, VkDescriptorSet), u16> {
     let mut objs = CompObjs {
         ctx,
-        ds_layout: VK_NULL_HANDLE,
         ds_pool: VK_NULL_HANDLE,
-        pipe_layout: VK_NULL_HANDLE,
-        pipe: VK_NULL_HANDLE,
     };
-    let bindings = [
-        VkDescriptorSetLayoutBinding {
-            binding: 0,
-            descriptor_type: VK_DESC_TYPE_STORAGE_BUFFER,
-            descriptor_count: 1,
-            stage_flags: VK_STAGE_COMPUTE,
-            p_immutable_samplers: ptr::null(),
-        },
-        VkDescriptorSetLayoutBinding {
-            binding: 1,
-            descriptor_type: VK_DESC_TYPE_STORAGE_BUFFER,
-            descriptor_count: 1,
-            stage_flags: VK_STAGE_COMPUTE,
-            p_immutable_samplers: ptr::null(),
-        },
-    ];
-    let dslci = VkDescriptorSetLayoutCreateInfo {
-        s_type: VK_STYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        p_next: ptr::null(),
-        flags: 0,
-        binding_count: 2,
-        p_bindings: bindings.as_ptr(),
-    };
-    if unsafe { (ctx.fns.create_desc_layout)(ctx.device, &dslci, ptr::null(), &mut objs.ds_layout) }
-        != VK_SUCCESS
-    {
-        return Err(GPU_STATUS_ERR_NOMEM);
-    }
     let ps = VkDescriptorPoolSize {
         desc_type: VK_DESC_TYPE_STORAGE_BUFFER,
         descriptor_count: 2,
@@ -2686,7 +2927,7 @@ fn create_compute_objects<'a>(
         p_next: ptr::null(),
         descriptor_pool: objs.ds_pool,
         descriptor_set_count: 1,
-        p_set_layouts: &objs.ds_layout,
+        p_set_layouts: &ds_layout,
     };
     let mut dset = VK_NULL_HANDLE;
     if unsafe { (ctx.fns.alloc_desc_sets)(ctx.device, &dsai, &mut dset) } != VK_SUCCESS {
@@ -2729,55 +2970,5 @@ fn create_compute_objects<'a>(
         },
     ];
     unsafe { (ctx.fns.update_desc_sets)(ctx.device, 2, writes.as_ptr(), 0, ptr::null()) };
-    let pc = VkPushConstantRange {
-        stage_flags: VK_STAGE_COMPUTE,
-        offset: 0,
-        size: 16,
-    };
-    let plci = VkPipelineLayoutCreateInfo {
-        s_type: VK_STYPE_PIPELINE_LAYOUT_CREATE_INFO,
-        p_next: ptr::null(),
-        flags: 0,
-        set_layout_count: 1,
-        p_set_layouts: &objs.ds_layout,
-        push_constant_range_count: 1,
-        p_push_constant_ranges: &pc,
-    };
-    if unsafe {
-        (ctx.fns.create_pipe_layout)(ctx.device, &plci, ptr::null(), &mut objs.pipe_layout)
-    } != VK_SUCCESS
-    {
-        return Err(GPU_STATUS_ERR_NOMEM);
-    }
-    let cpci = VkComputePipelineCreateInfo {
-        s_type: VK_STYPE_COMPUTE_PIPELINE_CREATE_INFO,
-        p_next: ptr::null(),
-        flags: 0,
-        stage: VkPipelineShaderStageCreateInfo {
-            s_type: VK_STYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-            p_next: ptr::null(),
-            flags: 0,
-            stage: VK_STAGE_COMPUTE,
-            module: comp_mod,
-            p_name: c"main".as_ptr(),
-            p_specialization_info: ptr::null(),
-        },
-        layout: objs.pipe_layout,
-        base_pipeline_handle: VK_NULL_HANDLE,
-        base_pipeline_index: -1,
-    };
-    if unsafe {
-        (ctx.fns.create_comp_pipes)(
-            ctx.device,
-            VK_NULL_HANDLE,
-            1,
-            &cpci,
-            ptr::null(),
-            &mut objs.pipe,
-        )
-    } != VK_SUCCESS
-    {
-        return Err(GPU_STATUS_ERR_INVALID);
-    }
     Ok((objs, dset))
 }
