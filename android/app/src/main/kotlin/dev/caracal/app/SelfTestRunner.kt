@@ -41,7 +41,7 @@ internal class SelfTestRunner(
                     ),
                 )
             log("check[$name] exit=${res.exitCode} out=${res.output.trim().replace("\n", " | ")}")
-            if (CHECK_VERIFIERS[name]?.invoke(res) != true) allOk = false
+            if (!verifyCheckOutput(name, res)) allOk = false
         }
 
         val (ptyCode, ptyOut) = runPty("echo pty-ok && id -u")
@@ -121,9 +121,12 @@ internal class SelfTestRunner(
                 "apt" to { it.exitCode == 0 && it.output.contains("apt ") },
                 "pipe" to { it.exitCode == 0 && it.output.contains("cArAcAl") },
                 "policy_rc" to { it.exitCode == POLICY_RC_EXIT_CODE },
-                "sudo_id" to { it.exitCode == 0 && it.output.trim() == "0" },
+                "sudo_id" to { res -> res.exitCode == 0 && res.output.lines().any { it.trim() == "0" } },
                 "shim_ipc" to { it.exitCode == 0 && it.output.contains("shim SysV IPC test PASS") },
                 "compat" to { it.exitCode == 0 && it.output.contains("compat pthread+dlopen+shm PASS") },
             )
+
+        internal fun verifyCheckOutput(name: String, result: ExecResult): Boolean =
+            CHECK_VERIFIERS[name]?.invoke(result) == true
     }
 }

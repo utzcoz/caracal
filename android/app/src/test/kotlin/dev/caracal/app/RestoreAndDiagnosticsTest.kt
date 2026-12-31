@@ -6,6 +6,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import dev.caracal.backend.api.BackendCapabilities
 import dev.caracal.backend.api.BackendTier
+import dev.caracal.backend.api.ExecResult
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -123,6 +124,17 @@ class RestoreAndDiagnosticsTest {
         } finally {
             rootfs.deleteRecursively()
         }
+    }
+
+    @Test
+    fun sudoIdVerifierMatchesZeroLineWithMergedTraceboxStderr() {
+        val okOut =
+            "caracal-tracebox: rootfs=/data/user/0/dev.caracal.app/files/rootfs\n" +
+                "caracal-tracebox: sigsys nr=99 -> ENOSYS\n" +
+                "0\n"
+        assertTrue(SelfTestRunner.verifyCheckOutput("sudo_id", ExecResult(0, okOut)))
+        val badOut = "caracal-tracebox: rootfs=/data/user/0/dev.caracal.app/files/rootfs\n1000\n"
+        assertFalse(SelfTestRunner.verifyCheckOutput("sudo_id", ExecResult(0, badOut)))
     }
 
     @Test
