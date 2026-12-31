@@ -19,6 +19,7 @@ class CaracalProtoTest {
         assertEquals("CRGS", toFourCc(CaracalProto.MAGIC_GPU))
         assertEquals("CRLB", toFourCc(CaracalProto.MAGIC_BIND))
         assertEquals("CRPT", toFourCc(CaracalProto.MAGIC_PORTAL))
+        assertEquals("CR3D", toFourCc(CaracalProto.MAGIC_CR3D))
     }
 
     @Test
@@ -76,6 +77,23 @@ class CaracalProtoTest {
         assertEquals(CaracalProto.AUDIO_CHANNELS * 2, CaracalProto.AUDIO_BYTES_PER_FRAME)
         assertEquals(48_000, CaracalProto.AUDIO_RATE)
         assertEquals(16 * 1024 * 1024, CaracalProto.GPU_MAX_PAYLOAD)
+    }
+
+    @Test
+    fun cr3dConstantsMatchProtocol() {
+        assertEquals(5L, CaracalProto.GPU_PARAM_EXECBUFFER_CAPS)
+        assertEquals(1L, CaracalProto.GPU_EXEC_CAP_AHB_SYNC)
+        assertEquals(1L shl 1, CaracalProto.GPU_EXEC_CAP_VK_CLEAR)
+        assertEquals(1L shl 2, CaracalProto.GPU_EXEC_CAP_VK_BLIT)
+        assertEquals(1L shl 3, CaracalProto.GPU_EXEC_CAP_VK_GRAPHICS)
+        assertEquals(1L shl 4, CaracalProto.GPU_EXEC_CAP_VK_COMPUTE)
+        assertEquals(1L shl 5, CaracalProto.GPU_EXEC_CAP_VENUS_VTEST)
+        assertEquals(1, CaracalProto.CR3D_OP_CLEAR)
+        assertEquals(2, CaracalProto.CR3D_OP_BLIT)
+        assertEquals(3, CaracalProto.CR3D_OP_CREATE_SHADER)
+        assertEquals(4, CaracalProto.CR3D_OP_DESTROY_SHADER)
+        assertEquals(5, CaracalProto.CR3D_OP_DRAW)
+        assertEquals(6, CaracalProto.CR3D_OP_DISPATCH_COMPUTE)
     }
 
     @Test

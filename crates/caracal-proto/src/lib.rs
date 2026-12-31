@@ -160,10 +160,41 @@ pub const GPU_PARAM_VULKAN_API: u64 = 1;
 pub const GPU_PARAM_AHB_SUPPORTED: u64 = 2;
 pub const GPU_PARAM_MAX_CONTEXTS: u64 = 3;
 pub const GPU_PARAM_MAX_RESOURCES: u64 = 4;
+pub const GPU_PARAM_EXECBUFFER_CAPS: u64 = 5;
+pub const GPU_EXEC_CAP_AHB_SYNC: u64 = 1 << 0;
+pub const GPU_EXEC_CAP_VK_CLEAR: u64 = 1 << 1;
+pub const GPU_EXEC_CAP_VK_BLIT: u64 = 1 << 2;
+pub const GPU_EXEC_CAP_VK_GRAPHICS: u64 = 1 << 3;
+pub const GPU_EXEC_CAP_VK_COMPUTE: u64 = 1 << 4;
+pub const GPU_EXEC_CAP_VENUS_VTEST: u64 = 1 << 5;
 pub const GPU_STATUS_OK: u16 = 0;
 pub const GPU_STATUS_ERR_INVALID: u16 = 1;
 pub const GPU_STATUS_ERR_NOMEM: u16 = 2;
 pub const GPU_STATUS_ERR_UNSUPPORTED: u16 = 3;
+
+// CR3D execbuffer command stream constants.
+pub const MAGIC_CR3D: u32 = 0x4433_5243; // "CR3D"
+pub const CR3D_VERSION: u16 = 1;
+pub const CR3D_MAX_CMDS: u16 = 256;
+pub const CR3D_MAX_SHADER_BYTES: u32 = 256 * 1024;
+pub const CR3D_MAX_VERTICES: u32 = 65_536;
+pub const CR3D_MAX_DISPATCH_DIM: u32 = 65_535;
+pub const CR3D_OP_CLEAR: u16 = 1;
+pub const CR3D_OP_BLIT: u16 = 2;
+pub const CR3D_OP_CREATE_SHADER: u16 = 3;
+pub const CR3D_OP_DESTROY_SHADER: u16 = 4;
+pub const CR3D_OP_DRAW: u16 = 5;
+pub const CR3D_OP_DISPATCH_COMPUTE: u16 = 6;
+pub const CR3D_STAGE_VERTEX: u32 = 1;
+pub const CR3D_STAGE_FRAGMENT: u32 = 2;
+pub const CR3D_STAGE_COMPUTE: u32 = 3;
+pub const CR3D_TOPO_TRIANGLE_LIST: u32 = 0;
+pub const CR3D_TOPO_TRIANGLE_STRIP: u32 = 1;
+pub const CR3D_DRAW_FLAG_CLEAR: u32 = 1 << 0;
+pub const CR3D_DRAW_FLAG_BLEND_ALPHA: u32 = 1 << 1;
+pub const CR3D_FILTER_NEAREST: u32 = 0;
+pub const CR3D_FILTER_LINEAR: u32 = 1;
+pub const SPIRV_MAGIC: u32 = 0x0723_0203;
 
 // Late bind-mount RPC opcodes and flags.
 pub const BIND_OP_ADD: u16 = 1;
@@ -342,6 +373,239 @@ pub struct InputMsg {
     pub flags: u32,
     pub aux0: u32,
     pub aux1: u32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct Cr3dBatchHdr {
+    pub magic: u32,
+    pub version: u16,
+    pub cmd_count: u16,
+    pub flags: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct Cr3dCmdHdr {
+    pub opcode: u16,
+    pub flags: u16,
+    pub payload_len: u32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct Cr3dClearCmd {
+    pub res_id: u32,
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct Cr3dBlitCmd {
+    pub src_res_id: u32,
+    pub dst_res_id: u32,
+    pub src_x: u32,
+    pub src_y: u32,
+    pub src_w: u32,
+    pub src_h: u32,
+    pub dst_x: u32,
+    pub dst_y: u32,
+    pub dst_w: u32,
+    pub dst_h: u32,
+    pub filter: u32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct Cr3dCreateShaderCmd {
+    pub shader_id: u32,
+    pub stage: u32,
+    pub code_len: u32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct Cr3dDestroyShaderCmd {
+    pub shader_id: u32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct Cr3dDrawCmd {
+    pub target_res_id: u32,
+    pub vert_shader_id: u32,
+    pub frag_shader_id: u32,
+    pub vbo_res_id: u32,
+    pub vbo_offset: u32,
+    pub vertex_stride: u32,
+    pub vertex_count: u32,
+    pub topology: u32,
+    pub flags: u32,
+    pub clear_rgba: [f32; 4],
+    pub push_constants: [f32; 16],
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct Cr3dDispatchCmd {
+    pub comp_shader_id: u32,
+    pub ssbo0_res_id: u32,
+    pub ssbo1_res_id: u32,
+    pub group_x: u32,
+    pub group_y: u32,
+    pub group_z: u32,
+    pub push_constants: [u32; 4],
+}
+
+const _: () = {
+    assert!(core::mem::size_of::<Cr3dBatchHdr>() == 16);
+    assert!(core::mem::size_of::<Cr3dCmdHdr>() == 8);
+    assert!(core::mem::size_of::<Cr3dClearCmd>() == 36);
+    assert!(core::mem::size_of::<Cr3dBlitCmd>() == 44);
+    assert!(core::mem::size_of::<Cr3dCreateShaderCmd>() == 12);
+    assert!(core::mem::size_of::<Cr3dDestroyShaderCmd>() == 4);
+    assert!(core::mem::size_of::<Cr3dDrawCmd>() == 116);
+    assert!(core::mem::size_of::<Cr3dDispatchCmd>() == 40);
+};
+
+/// Validates a serialized `CR3D` command batch without allocating.
+/// Returns the number of validated commands on success.
+pub fn validate_cr3d_batch(buf: &[u8]) -> Result<usize, i32> {
+    let hdr_sz = core::mem::size_of::<Cr3dBatchHdr>();
+    let cmd_hdr_sz = core::mem::size_of::<Cr3dCmdHdr>();
+    if buf.len() < hdr_sz {
+        return Err(-libc::EINVAL);
+    }
+    let hdr = from_bytes_copy::<Cr3dBatchHdr>(&buf[..hdr_sz]).ok_or(-libc::EINVAL)?;
+    if hdr.magic != MAGIC_CR3D || hdr.version != CR3D_VERSION || hdr.cmd_count > CR3D_MAX_CMDS {
+        return Err(-libc::EINVAL);
+    }
+    let mut off = hdr_sz;
+    for _ in 0..hdr.cmd_count {
+        let cmd_end = off.checked_add(cmd_hdr_sz).ok_or(-libc::EINVAL)?;
+        if cmd_end > buf.len() {
+            return Err(-libc::EINVAL);
+        }
+        let ch = from_bytes_copy::<Cr3dCmdHdr>(&buf[off..cmd_end]).ok_or(-libc::EINVAL)?;
+        off = cmd_end;
+        let payload_len = ch.payload_len as usize;
+        let payload_end = off.checked_add(payload_len).ok_or(-libc::EINVAL)?;
+        if payload_end > buf.len() {
+            return Err(-libc::EINVAL);
+        }
+        let payload = &buf[off..payload_end];
+        validate_cr3d_cmd(ch.opcode, payload)?;
+        off = payload_end;
+    }
+    if off != buf.len() {
+        return Err(-libc::EINVAL);
+    }
+    Ok(hdr.cmd_count as usize)
+}
+
+fn validate_cr3d_cmd(opcode: u16, payload: &[u8]) -> Result<(), i32> {
+    match opcode {
+        CR3D_OP_CLEAR => {
+            if payload.len() != core::mem::size_of::<Cr3dClearCmd>() {
+                return Err(-libc::EINVAL);
+            }
+            let cmd = from_bytes_copy::<Cr3dClearCmd>(payload).ok_or(-libc::EINVAL)?;
+            if cmd.res_id == 0 {
+                return Err(-libc::EINVAL);
+            }
+        }
+        CR3D_OP_BLIT => {
+            if payload.len() != core::mem::size_of::<Cr3dBlitCmd>() {
+                return Err(-libc::EINVAL);
+            }
+            let cmd = from_bytes_copy::<Cr3dBlitCmd>(payload).ok_or(-libc::EINVAL)?;
+            if cmd.src_res_id == 0
+                || cmd.dst_res_id == 0
+                || (cmd.filter != CR3D_FILTER_NEAREST && cmd.filter != CR3D_FILTER_LINEAR)
+            {
+                return Err(-libc::EINVAL);
+            }
+        }
+        CR3D_OP_CREATE_SHADER => {
+            let hdr_sz = core::mem::size_of::<Cr3dCreateShaderCmd>();
+            if payload.len() < hdr_sz {
+                return Err(-libc::EINVAL);
+            }
+            let cmd =
+                from_bytes_copy::<Cr3dCreateShaderCmd>(&payload[..hdr_sz]).ok_or(-libc::EINVAL)?;
+            let code_len = cmd.code_len as usize;
+            let code = &payload[hdr_sz..];
+            let valid_stage = matches!(
+                cmd.stage,
+                CR3D_STAGE_VERTEX | CR3D_STAGE_FRAGMENT | CR3D_STAGE_COMPUTE
+            );
+            if cmd.shader_id == 0
+                || !valid_stage
+                || code_len != code.len()
+                || code_len < 20
+                || code_len > CR3D_MAX_SHADER_BYTES as usize
+                || !code_len.is_multiple_of(4)
+            {
+                return Err(-libc::EINVAL);
+            }
+            let magic = u32::from_le_bytes([code[0], code[1], code[2], code[3]]);
+            if magic != SPIRV_MAGIC {
+                return Err(-libc::EINVAL);
+            }
+        }
+        CR3D_OP_DESTROY_SHADER => {
+            if payload.len() != core::mem::size_of::<Cr3dDestroyShaderCmd>() {
+                return Err(-libc::EINVAL);
+            }
+            let cmd = from_bytes_copy::<Cr3dDestroyShaderCmd>(payload).ok_or(-libc::EINVAL)?;
+            if cmd.shader_id == 0 {
+                return Err(-libc::EINVAL);
+            }
+        }
+        CR3D_OP_DRAW => {
+            if payload.len() != core::mem::size_of::<Cr3dDrawCmd>() {
+                return Err(-libc::EINVAL);
+            }
+            let cmd = from_bytes_copy::<Cr3dDrawCmd>(payload).ok_or(-libc::EINVAL)?;
+            if cmd.target_res_id == 0
+                || cmd.vert_shader_id == 0
+                || cmd.frag_shader_id == 0
+                || cmd.vertex_count == 0
+                || cmd.vertex_count > CR3D_MAX_VERTICES
+                || (cmd.topology != CR3D_TOPO_TRIANGLE_LIST
+                    && cmd.topology != CR3D_TOPO_TRIANGLE_STRIP)
+            {
+                return Err(-libc::EINVAL);
+            }
+        }
+        CR3D_OP_DISPATCH_COMPUTE => {
+            if payload.len() != core::mem::size_of::<Cr3dDispatchCmd>() {
+                return Err(-libc::EINVAL);
+            }
+            let cmd = from_bytes_copy::<Cr3dDispatchCmd>(payload).ok_or(-libc::EINVAL)?;
+            if cmd.comp_shader_id == 0
+                || cmd.ssbo0_res_id == 0
+                || cmd.group_x == 0
+                || cmd.group_y == 0
+                || cmd.group_z == 0
+                || cmd.group_x > CR3D_MAX_DISPATCH_DIM
+                || cmd.group_y > CR3D_MAX_DISPATCH_DIM
+                || cmd.group_z > CR3D_MAX_DISPATCH_DIM
+            {
+                return Err(-libc::EINVAL);
+            }
+        }
+        _ => return Err(-libc::EINVAL),
+    }
+    Ok(())
 }
 
 #[repr(C)]
@@ -1680,5 +1944,75 @@ mod tests {
             decode_elevate_payload(&encoded[..encoded.len() - 1]),
             Err(-libc::EINVAL)
         );
+    }
+
+    #[test]
+    fn cr3d_batch_validation_roundtrip_and_rejection() {
+        let mut batch = Vec::new();
+        let hdr = Cr3dBatchHdr {
+            magic: MAGIC_CR3D,
+            version: CR3D_VERSION,
+            cmd_count: 2,
+            flags: 0,
+            reserved: 0,
+        };
+        batch.extend_from_slice(as_bytes(&hdr));
+
+        let clear = Cr3dClearCmd {
+            res_id: 1,
+            r: 0.0,
+            g: 1.0,
+            b: 0.0,
+            a: 1.0,
+            x: 0,
+            y: 0,
+            w: 64,
+            h: 64,
+        };
+        let clear_hdr = Cr3dCmdHdr {
+            opcode: CR3D_OP_CLEAR,
+            flags: 0,
+            payload_len: core::mem::size_of::<Cr3dClearCmd>() as u32,
+        };
+        batch.extend_from_slice(as_bytes(&clear_hdr));
+        batch.extend_from_slice(as_bytes(&clear));
+
+        let spv_words = [SPIRV_MAGIC, 0x0001_0000u32, 0u32, 1u32, 0u32];
+        let spv_len = (spv_words.len() * 4) as u32;
+        let sh = Cr3dCreateShaderCmd {
+            shader_id: 7,
+            stage: CR3D_STAGE_COMPUTE,
+            code_len: spv_len,
+        };
+        let sh_hdr = Cr3dCmdHdr {
+            opcode: CR3D_OP_CREATE_SHADER,
+            flags: 0,
+            payload_len: (core::mem::size_of::<Cr3dCreateShaderCmd>() as u32) + spv_len,
+        };
+        batch.extend_from_slice(as_bytes(&sh_hdr));
+        batch.extend_from_slice(as_bytes(&sh));
+        for w in spv_words {
+            batch.extend_from_slice(&w.to_le_bytes());
+        }
+
+        assert_eq!(validate_cr3d_batch(&batch), Ok(2));
+        // Trailing byte rejected.
+        let mut extra = batch.clone();
+        extra.push(0);
+        assert_eq!(validate_cr3d_batch(&extra), Err(-libc::EINVAL));
+        // Truncated batch rejected.
+        assert_eq!(
+            validate_cr3d_batch(&batch[..batch.len() - 4]),
+            Err(-libc::EINVAL)
+        );
+        // Bad magic rejected.
+        let mut bad_magic = batch.clone();
+        bad_magic[0] ^= 0xff;
+        assert_eq!(validate_cr3d_batch(&bad_magic), Err(-libc::EINVAL));
+        // Bad SPIR-V magic rejected.
+        let spv_off = batch.len() - spv_len as usize;
+        let mut bad_spv = batch;
+        bad_spv[spv_off] ^= 1;
+        assert_eq!(validate_cr3d_batch(&bad_spv), Err(-libc::EINVAL));
     }
 }

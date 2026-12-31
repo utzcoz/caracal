@@ -253,6 +253,9 @@ fn fuzz_one(data: &[u8]) {
             }
             black_box(decode_elevate_payload(body)).ok();
         }
+        24 => {
+            black_box(validate_cr3d_batch(body)).ok();
+        }
         _ => {
             if let Some(pt) = from_bytes_copy::<PortalHdr>(body) {
                 let ok = pt.magic == MAGIC_PORTAL
@@ -278,7 +281,7 @@ fn main() {
     let mut rng: u64 = 0x0C4A_ACA1_2026_1225;
     let mut buf = [0u8; 160];
 
-    for m in 0u8..24 {
+    for m in 0u8..25 {
         buf[0] = m;
         fuzz_one(&buf[..1]);
         fuzz_one(&buf);
@@ -310,6 +313,7 @@ fn main() {
         MAGIC_BIND,
         MAGIC_PORTAL,
         MAGIC_ELEVATE,
+        MAGIC_CR3D,
     ];
     let mut executed: u64 = 0;
     loop {
@@ -337,8 +341,8 @@ fn main() {
             let mg = magics[((executed >> 3) as usize) % magics.len()].to_le_bytes();
             buf[1..5].copy_from_slice(&mg);
         }
-        // Explicitly sweep all 24 modes across the wire planes.
-        buf[0] = (executed % 24) as u8;
+        // Explicitly sweep all 25 modes across the wire planes.
+        buf[0] = (executed % 25) as u8;
         fuzz_one(&buf[..len]);
         executed += 1;
     }
