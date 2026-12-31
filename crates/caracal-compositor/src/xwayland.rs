@@ -171,6 +171,12 @@ fn encode_wm_delete_event(xwin: u32, wm_protocols: u32, wm_delete: u32) -> Vec<u
     out.to_vec()
 }
 
+fn read_le_u32(buf: &[u8], off: usize) -> u32 {
+    buf.get(off..off + 4)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .unwrap_or(0)
+}
+
 fn parse_x11_setup_root_window(buf: &[u8]) -> Result<Option<(usize, u32)>, ()> {
     if buf.len() < 8 {
         return Ok(None);
@@ -193,7 +199,7 @@ fn parse_x11_setup_root_window(buf: &[u8]) -> Result<Option<(usize, u32)>, ()> {
     if screen_off + 4 > total {
         return Err(());
     }
-    let root = u32::from_le_bytes(buf[screen_off..screen_off + 4].try_into().unwrap());
+    let root = read_le_u32(buf, screen_off);
     Ok(Some((total, root)))
 }
 
@@ -404,8 +410,7 @@ impl XwaylandWm {
         while self.in_buf.len() >= 32 {
             let pkt_type = self.in_buf[0];
             if pkt_type == X11_REPLY {
-                let extra_words =
-                    u32::from_le_bytes(self.in_buf[4..8].try_into().unwrap()) as usize;
+                let extra_words = read_le_u32(&self.in_buf, 4) as usize;
                 let total = match extra_words.checked_mul(4).and_then(|v| v.checked_add(32)) {
                     Some(t) => t,
                     None => {
@@ -437,19 +442,19 @@ impl XwaylandWm {
         };
         match kind {
             PendingReply::AtomWlSurfaceId => {
-                self.wl_surface_id_atom = u32::from_le_bytes(pkt[8..12].try_into().unwrap());
+                self.wl_surface_id_atom = read_le_u32(pkt, 8);
             }
             PendingReply::AtomWmProtocols => {
-                self.wm_protocols_atom = u32::from_le_bytes(pkt[8..12].try_into().unwrap());
+                self.wm_protocols_atom = read_le_u32(pkt, 8);
             }
             PendingReply::AtomWmDelete => {
-                self.wm_delete_atom = u32::from_le_bytes(pkt[8..12].try_into().unwrap());
+                self.wm_delete_atom = read_le_u32(pkt, 8);
             }
             PendingReply::AtomNetWmName => {
-                self.net_wm_name_atom = u32::from_le_bytes(pkt[8..12].try_into().unwrap());
+                self.net_wm_name_atom = read_le_u32(pkt, 8);
             }
             PendingReply::AtomUtf8String => {
-                self.utf8_string_atom = u32::from_le_bytes(pkt[8..12].try_into().unwrap());
+                self.utf8_string_atom = read_le_u32(pkt, 8);
             }
             PendingReply::ExtComposite => {
                 let present = pkt[8];
@@ -467,7 +472,7 @@ impl XwaylandWm {
                 is_net_wm_name,
             } => {
                 if pkt[1] == 8 && pkt.len() >= 32 {
-                    let nbytes = u32::from_le_bytes(pkt[16..20].try_into().unwrap()) as usize;
+                    let nbytes = read_le_u32(pkt, 16) as usize;
                     let avail = pkt.len() - 32;
                     let slice = &pkt[32..32 + nbytes.min(avail)];
                     let title = String::from_utf8_lossy(slice)
@@ -490,7 +495,7 @@ impl XwaylandWm {
     fn handle_event(&mut self, ev: &[u8], events: &mut Vec<XwmEvent>) {
         match ev[0] & 0x7F {
             X11_EV_MAP_REQUEST => {
-                let xwin = u32::from_le_bytes(ev[8..12].try_into().unwrap());
+                let xwin = read_le_u32(ev, 8);
                 let map_req = encode_map_window(xwin);
                 self.send_req(&map_req, None);
                 let focus_req = encode_set_input_focus(xwin);
@@ -498,7 +503,7 @@ impl XwaylandWm {
                 self.query_title(xwin);
             }
             X11_EV_CONFIGURE_REQUEST => {
-                let xwin = u32::from_le_bytes(ev[8..12].try_into().unwrap());
+                let xwin = read_le_u32(ev, 8);
                 let x = i16::from_le_bytes([ev[16], ev[17]]) as i32 as u32;
                 let y = i16::from_le_bytes([ev[18], ev[19]]) as i32 as u32;
                 let w = u32::from(u16::from_le_bytes([ev[20], ev[21]]).max(1));
@@ -527,10 +532,10 @@ impl XwaylandWm {
                 }
             }
             X11_EV_CLIENT_MESSAGE => {
-                let xwin = u32::from_le_bytes(ev[4..8].try_into().unwrap());
-                let atom = u32::from_le_bytes(ev[8..12].try_into().unwrap());
+                let xwin = read_le_u32(ev, 4);
+                let atom = read_le_u32(ev, 8);
                 if self.wl_surface_id_atom != 0 && atom == self.wl_surface_id_atom {
-                    let surface_id = u32::from_le_bytes(ev[12..16].try_into().unwrap());
+                    let surface_id = read_le_u32(ev, 12);
                     self.surface_to_xwin.insert(surface_id, xwin);
                     self.xwin_to_surface.insert(xwin, surface_id);
                     events.push(XwmEvent::SurfaceLinked { surface_id, xwin });
@@ -540,7 +545,7 @@ impl XwaylandWm {
                 }
             }
             X11_EV_DESTROY_NOTIFY => {
-                let xwin = u32::from_le_bytes(ev[8..12].try_into().unwrap());
+                let xwin = read_le_u32(ev, 8);
                 if let Some(surface_id) = self.xwin_to_surface.remove(&xwin) {
                     self.surface_to_xwin.remove(&surface_id);
                 }

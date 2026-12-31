@@ -901,7 +901,7 @@ impl Dispatch<zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1, Mute
         _data_init: &mut DataInit<'_, Self>,
     ) {
         if let zwp_primary_selection_source_v1::Request::Offer { mime_type } = request {
-            let mut guard = data.lock().unwrap();
+            let mut guard = data.lock().unwrap_or_else(|e| e.into_inner());
             if !guard.mimes.contains(&mime_type) {
                 guard.mimes.push(mime_type);
             }
@@ -941,13 +941,7 @@ impl Dispatch<zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1, DataOf
             let matches = mime_type == data.mime
                 || (mime_type == "text/plain" && data.mime == "text/plain;charset=utf-8");
             if matches && !data.data.is_empty() {
-                let bytes = data.data.clone();
-                let owned = fd;
-                std::thread::spawn(move || {
-                    use std::io::Write;
-                    let mut f = std::fs::File::from(owned);
-                    let _ = f.write_all(&bytes);
-                });
+                crate::clipboard::spawn_fd_writer(fd, data.data.clone());
             } else {
                 drop(fd);
             }
@@ -978,7 +972,7 @@ impl Dispatch<zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1, ()> 
             };
             let offered = src
                 .data::<Mutex<DataSourceData>>()
-                .map(|d| d.lock().unwrap().mimes.clone())
+                .map(|d| d.lock().unwrap_or_else(|e| e.into_inner()).mimes.clone())
                 .unwrap_or_default();
             state.primary_selection.active_source = Some(src.clone());
             let Some(chosen_mime) = ClipboardState::pick_mime(&offered) else {

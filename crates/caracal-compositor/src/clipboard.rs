@@ -30,6 +30,7 @@ pub const DRAG_MIMES: &[&str] = &[
 
 const MAX_DND_MIME_BYTES: usize = 256;
 const CLIP_READ_TIMEOUT: Duration = Duration::from_secs(2);
+const CLIP_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PendingReadKind {
@@ -304,23 +305,55 @@ impl ClipboardState {
     }
 }
 
-fn spawn_fd_writer(fd: OwnedFd, data: Vec<u8>) {
+pub(crate) fn spawn_fd_writer(fd: OwnedFd, data: Vec<u8>) {
     std::thread::spawn(move || {
         let raw = fd.as_raw_fd();
+        unsafe {
+            let flags = libc::fcntl(raw, libc::F_GETFL, 0);
+            if flags >= 0 {
+                let _ = libc::fcntl(raw, libc::F_SETFL, flags | libc::O_NONBLOCK);
+            }
+        }
+        let deadline = Instant::now() + CLIP_WRITE_TIMEOUT;
         let mut off = 0usize;
         while off < data.len() {
             let rc = unsafe { libc::write(raw, data[off..].as_ptr().cast(), data.len() - off) };
-            if rc < 0 {
-                let e = io::Error::last_os_error().raw_os_error().unwrap_or(0);
-                if e == libc::EINTR {
-                    continue;
-                }
-                break;
+            if rc > 0 {
+                off += rc as usize;
+                continue;
             }
             if rc == 0 {
                 break;
             }
-            off += rc as usize;
+            let e = io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            if e == libc::EINTR {
+                continue;
+            }
+            if e != libc::EAGAIN && e != libc::EWOULDBLOCK {
+                break;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let rem_ms = deadline
+                .duration_since(now)
+                .as_millis()
+                .clamp(1, i32::MAX as u128) as libc::c_int;
+            let mut pfd = libc::pollfd {
+                fd: raw,
+                events: libc::POLLOUT,
+                revents: 0,
+            };
+            let pr = unsafe { libc::poll(&mut pfd, 1, rem_ms) };
+            if pr <= 0
+                && (pr == 0 || io::Error::last_os_error().raw_os_error() != Some(libc::EINTR))
+            {
+                break;
+            }
+            if pr > 0 && (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+                break;
+            }
         }
         drop(fd);
     });
@@ -391,7 +424,7 @@ impl Dispatch<wl_data_source::WlDataSource, std::sync::Mutex<DataSourceData>> fo
         _data_init: &mut DataInit<'_, Self>,
     ) {
         if let wl_data_source::Request::Offer { mime_type } = request {
-            let mut guard = data.lock().unwrap();
+            let mut guard = data.lock().unwrap_or_else(|e| e.into_inner());
             if !guard.mimes.contains(&mime_type) {
                 guard.mimes.push(mime_type);
             }
@@ -470,7 +503,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for CompState {
             };
             let offered = src
                 .data::<std::sync::Mutex<DataSourceData>>()
-                .map(|d| d.lock().unwrap().mimes.clone())
+                .map(|d| d.lock().unwrap_or_else(|e| e.into_inner()).mimes.clone())
                 .unwrap_or_default();
             let Some(chosen_mime) = ClipboardState::pick_drag_mime(&offered) else {
                 src.cancelled();
@@ -538,7 +571,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for CompState {
             };
             let offered = src
                 .data::<std::sync::Mutex<DataSourceData>>()
-                .map(|d| d.lock().unwrap().mimes.clone())
+                .map(|d| d.lock().unwrap_or_else(|e| e.into_inner()).mimes.clone())
                 .unwrap_or_default();
             state.clipboard.active_source = Some(src.clone());
 
@@ -757,5 +790,33 @@ mod tests {
             pdata.len(),
             CTRL_MAX_CLIP_BYTES as usize - size_of::<CtrlDndDropHdr>() - MAX_DND_MIME_BYTES
         );
+    }
+
+    #[test]
+    fn spawn_fd_writer_transfers_data_and_handles_early_close() {
+        use std::io::Read;
+        use std::os::fd::FromRawFd;
+
+        // Normal full transfer.
+        let mut fds = [-1 as RawFd; 2];
+        assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+        let mut rd = unsafe { std::fs::File::from_raw_fd(fds[0]) };
+        let wr = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+        let payload = b"hello-clipboard-writer".to_vec();
+        spawn_fd_writer(wr, payload.clone());
+        let mut got = Vec::new();
+        rd.read_to_end(&mut got).unwrap();
+        assert_eq!(got, payload);
+
+        // Early reader close (EPIPE) must exit cleanly without panicking.
+        let mut fds2 = [-1 as RawFd; 2];
+        assert_eq!(
+            unsafe { libc::pipe2(fds2.as_mut_ptr(), libc::O_CLOEXEC) },
+            0
+        );
+        unsafe { libc::close(fds2[0]) };
+        let wr2 = unsafe { OwnedFd::from_raw_fd(fds2[1]) };
+        spawn_fd_writer(wr2, vec![0xABu8; 256 * 1024]);
+        std::thread::sleep(Duration::from_millis(20));
     }
 }

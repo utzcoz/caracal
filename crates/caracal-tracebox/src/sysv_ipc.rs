@@ -871,8 +871,12 @@ impl SysvIpcManager {
         if mem_read(pid, ts_addr, &mut raw).is_err() {
             return Err(libc::EFAULT);
         }
-        let sec = i64::from_ne_bytes(raw[0..8].try_into().unwrap());
-        let nsec = i64::from_ne_bytes(raw[8..16].try_into().unwrap());
+        let sec = i64::from_ne_bytes([
+            raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
+        ]);
+        let nsec = i64::from_ne_bytes([
+            raw[8], raw[9], raw[10], raw[11], raw[12], raw[13], raw[14], raw[15],
+        ]);
         if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
             return Err(libc::EINVAL);
         }

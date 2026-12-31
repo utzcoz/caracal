@@ -1,3 +1,19 @@
+macro_rules! safe_println {
+    ($($arg:tt)*) => {{
+        let mut __out = ::std::io::stdout().lock();
+        let _ = ::std::io::Write::write_fmt(&mut __out, ::std::format_args!($($arg)*));
+        let _ = ::std::io::Write::write_all(&mut __out, b"\n");
+    }};
+}
+
+macro_rules! safe_eprintln {
+    ($($arg:tt)*) => {{
+        let mut __err = ::std::io::stderr().lock();
+        let _ = ::std::io::Write::write_fmt(&mut __err, ::std::format_args!($($arg)*));
+        let _ = ::std::io::Write::write_all(&mut __err, b"\n");
+    }};
+}
+
 use core::mem::{size_of, zeroed};
 use core::ptr;
 use std::env;
@@ -334,7 +350,7 @@ fn run_probe(sock: RawFd) -> Result<(), String> {
         return Err(format!("RESOURCE_UNREF failed: status={}", resp.status));
     }
 
-    println!(
+    safe_println!(
         "CARACAL_GPU_PROBE_PASS ctx={ctx_id} res={res_id} bytes={PROBE_BYTES} exported_fd=ok fence={fence_id} caps=\"{caps}\""
     );
     Ok(())
@@ -504,7 +520,7 @@ fn run_bench(sock: RawFd, frames: u32, width: u32, height: u32) -> Result<(), St
     } else {
         "fallback"
     };
-    println!(
+    safe_println!(
         "CARACAL_GPU_BENCH frames={frames} width={width} height={height} fps={fps:.2} p50_ms={p50:.2} p95_ms={p95:.2} mb_per_s={mb_per_s:.2} ahb={ahb_label}"
     );
     Ok(())
@@ -514,7 +530,7 @@ fn main() {
     let args = match parse_args(env::args().skip(1)) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("CARACAL_GPU_PROBE_FAIL: {e}");
+            safe_eprintln!("CARACAL_GPU_PROBE_FAIL: {e}");
             std::process::exit(2);
         }
     };
@@ -524,7 +540,7 @@ fn main() {
     let sock = match connect_unix(&sock_path) {
         Ok(fd) => fd,
         Err(e) => {
-            eprintln!("CARACAL_GPU_PROBE_FAIL: {e}");
+            safe_eprintln!("CARACAL_GPU_PROBE_FAIL: {e}");
             std::process::exit(1);
         }
     };
@@ -536,7 +552,7 @@ fn main() {
         libc::close(sock);
     }
     if let Err(e) = res {
-        eprintln!("CARACAL_GPU_PROBE_FAIL: {e}");
+        safe_eprintln!("CARACAL_GPU_PROBE_FAIL: {e}");
         std::process::exit(1);
     }
 }

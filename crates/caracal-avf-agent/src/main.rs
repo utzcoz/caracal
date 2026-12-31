@@ -1,3 +1,11 @@
+macro_rules! safe_eprintln {
+    ($($arg:tt)*) => {{
+        let mut __err = ::std::io::stderr().lock();
+        let _ = ::std::io::Write::write_fmt(&mut __err, ::std::format_args!($($arg)*));
+        let _ = ::std::io::Write::write_all(&mut __err, b"\n");
+    }};
+}
+
 mod codec;
 mod executor;
 
@@ -95,7 +103,7 @@ fn handle_stream<S: Read + Write>(stream: &mut S, cfg: &ExecConfig) {
     let payload = match read_framed(stream) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("caracal-avf-agent: read_framed error: {e}");
+            safe_eprintln!("caracal-avf-agent: read_framed error: {e}");
             return;
         }
     };
@@ -108,14 +116,14 @@ fn handle_stream<S: Read + Write>(stream: &mut S, cfg: &ExecConfig) {
     };
     if let Ok(encoded) = encode_exec_result(&resp) {
         if let Err(e) = write_framed(stream, &encoded) {
-            eprintln!("caracal-avf-agent: write_framed error: {e}");
+            safe_eprintln!("caracal-avf-agent: write_framed error: {e}");
         }
     }
 }
 
 fn serve_tcp(addr: &str, cfg: &ExecConfig, once: bool) -> Result<(), String> {
     let listener = TcpListener::bind(addr).map_err(|e| format!("bind({addr}) failed: {e}"))?;
-    eprintln!("caracal-avf-agent: listening on tcp://{addr}");
+    safe_eprintln!("caracal-avf-agent: listening on tcp://{addr}");
     for incoming in listener.incoming() {
         match incoming {
             Ok(mut stream) => {
@@ -124,7 +132,7 @@ fn serve_tcp(addr: &str, cfg: &ExecConfig, once: bool) -> Result<(), String> {
                     break;
                 }
             }
-            Err(e) => eprintln!("caracal-avf-agent: accept error: {e}"),
+            Err(e) => safe_eprintln!("caracal-avf-agent: accept error: {e}"),
         }
     }
     Ok(())
@@ -162,7 +170,7 @@ fn serve_vsock(port: u32, cfg: &ExecConfig, once: bool) -> Result<(), String> {
         unsafe { libc::close(listen_fd) };
         return Err(format!("listen(AF_VSOCK:{port}) failed: {err}"));
     }
-    eprintln!("caracal-avf-agent: listening on vsock://any:{port}");
+    safe_eprintln!("caracal-avf-agent: listening on vsock://any:{port}");
     loop {
         let cfd = unsafe {
             libc::accept4(
@@ -177,7 +185,7 @@ fn serve_vsock(port: u32, cfg: &ExecConfig, once: bool) -> Result<(), String> {
             if err.raw_os_error() == Some(libc::EINTR) {
                 continue;
             }
-            eprintln!("caracal-avf-agent: vsock accept error: {err}");
+            safe_eprintln!("caracal-avf-agent: vsock accept error: {err}");
             break;
         }
         let mut stream = unsafe { UnixStream::from_raw_fd(cfd) };
@@ -196,10 +204,14 @@ fn serve_vsock(_port: u32, _cfg: &ExecConfig, _once: bool) -> Result<(), String>
 }
 
 fn main() {
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
     let args = match parse_args(env::args().skip(1)) {
         Ok(a) => a,
         Err(msg) => {
-            eprintln!("{msg}");
+            safe_eprintln!("{msg}");
             std::process::exit(if msg.starts_with("usage:") { 0 } else { 2 });
         }
     };
@@ -208,7 +220,7 @@ fn main() {
         ListenMode::Vsock(port) => serve_vsock(port, &args.cfg, args.once),
     };
     if let Err(err) = result {
-        eprintln!("caracal-avf-agent: {err}");
+        safe_eprintln!("caracal-avf-agent: {err}");
         std::process::exit(1);
     }
 }
