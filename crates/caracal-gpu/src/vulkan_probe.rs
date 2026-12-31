@@ -101,7 +101,7 @@ impl VulkanInfo {
         let ahb = ahb_enabled && self.ahb_supported;
         let turnip = crate::turnip::probe_turnip().as_caps_value();
         format!(
-            "vulkan={};device={};ahb={};api={};vendor=0x{:04x};devid=0x{:04x};turnip={}",
+            "vulkan={};device={};ahb={};api={};vendor=0x{:04x};devid=0x{:04x};turnip={};execbuffer=ahb_sync",
             self.vulkan,
             safe_name,
             ahb,
@@ -306,6 +306,7 @@ mod tests {
         assert!(caps.contains(";device="));
         assert!(caps.contains(";ahb="));
         assert!(caps.contains(";turnip="));
+        assert!(caps.contains(";execbuffer=ahb_sync"));
     }
 
     #[test]

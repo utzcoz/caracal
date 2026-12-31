@@ -5433,6 +5433,10 @@ fn profile_syscall_name(nr: libc::c_long) -> String {
 }
 
 #[cfg(test)]
+#[path = "../../caracal-loader/src/prot_spans.rs"]
+mod loader_prot_spans;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -6607,5 +6611,102 @@ mod tests {
         assert_eq!(resume_req_for(Some(&ps)), libc::PTRACE_SYSCALL);
         ps.pend = Pend::RecvmsgCred;
         assert_eq!(resume_req_for(Some(&ps)), libc::PTRACE_SYSCALL);
+    }
+
+    #[test]
+    fn loader_prot_spans_preserves_overlapping_16k_boundary_pages() {
+        use core::mem::MaybeUninit;
+        use loader_prot_spans::{compute_prot_spans, SegSpan, MAX_OUT_SPANS, MAX_SEG_SPANS};
+        const { assert!(MAX_SEG_SPANS > 0 && MAX_OUT_SPANS >= MAX_SEG_SPANS * 2) };
+        let rx = (libc::PROT_READ | libc::PROT_EXEC) as i64;
+        let rw = (libc::PROT_READ | libc::PROT_WRITE) as i64;
+        let rwx = rx | rw;
+        let mut out = [const { MaybeUninit::<SegSpan>::uninit() }; MAX_OUT_SPANS];
+
+        // Disjoint segments stay separate.
+        let disjoint = [
+            SegSpan {
+                start: 0x0,
+                end: 0x4000,
+                prot: rx,
+            },
+            SegSpan {
+                start: 0x8000,
+                end: 0xc000,
+                prot: rw,
+            },
+        ];
+        let n = compute_prot_spans(&disjoint, &mut out);
+        let got: Vec<SegSpan> = out[..n]
+            .iter()
+            .map(|s| unsafe { s.assume_init() })
+            .collect();
+        assert_eq!(got.as_slice(), &disjoint);
+
+        // Adjacent 4 KB-aligned segments sharing a 16 KB page boundary OR permissions.
+        let overlap = [
+            SegSpan {
+                start: 0x0,
+                end: 0x24000,
+                prot: rx,
+            },
+            SegSpan {
+                start: 0x20000,
+                end: 0x28000,
+                prot: rw,
+            },
+        ];
+        let n = compute_prot_spans(&overlap, &mut out);
+        let got: Vec<SegSpan> = out[..n]
+            .iter()
+            .map(|s| unsafe { s.assume_init() })
+            .collect();
+        assert_eq!(
+            got.as_slice(),
+            &[
+                SegSpan {
+                    start: 0x0,
+                    end: 0x20000,
+                    prot: rx
+                },
+                SegSpan {
+                    start: 0x20000,
+                    end: 0x24000,
+                    prot: rwx
+                },
+                SegSpan {
+                    start: 0x24000,
+                    end: 0x28000,
+                    prot: rw
+                },
+            ]
+        );
+
+        // Unsorted identical-prot adjacent segments coalesce cleanly.
+        let adj = [
+            SegSpan {
+                start: 0x4000,
+                end: 0x8000,
+                prot: rx,
+            },
+            SegSpan {
+                start: 0x0,
+                end: 0x4000,
+                prot: rx,
+            },
+        ];
+        let n = compute_prot_spans(&adj, &mut out);
+        let got: Vec<SegSpan> = out[..n]
+            .iter()
+            .map(|s| unsafe { s.assume_init() })
+            .collect();
+        assert_eq!(
+            got.as_slice(),
+            &[SegSpan {
+                start: 0x0,
+                end: 0x8000,
+                prot: rx
+            }]
+        );
     }
 }

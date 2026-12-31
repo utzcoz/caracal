@@ -1,11 +1,13 @@
 #![no_std]
 #![no_main]
 
+mod prot_spans;
 mod syscall_arch;
 
 use core::arch::naked_asm;
 use core::mem::{size_of, MaybeUninit};
 use core::ptr;
+use prot_spans::{compute_prot_spans, SegSpan, MAX_OUT_SPANS, MAX_SEG_SPANS};
 use syscall_arch::{
     jump_to_entry, syscall1, syscall2, syscall3, syscall4, syscall6, AT_FDCWD, SYS_CLOSE, SYS_EXIT,
     SYS_MMAP, SYS_MPROTECT, SYS_MUNMAP, SYS_OPENAT, SYS_PREAD64, SYS_WRITE,
@@ -276,6 +278,9 @@ unsafe fn load_elf_image(path: *const u8, page_size: u64) -> Result<LoadedElf, i
     };
 
     let mut phdr_addr = 0u64;
+    let mut seg_spans = MaybeUninit::<[SegSpan; MAX_SEG_SPANS]>::uninit();
+    let seg_spans_ptr = seg_spans.as_mut_ptr().cast::<SegSpan>();
+    let mut seg_count = 0usize;
     for i in 0..phnum {
         let p = &*ph_ptr.add(i);
         if p.p_type == PT_PHDR {
@@ -290,16 +295,17 @@ unsafe fn load_elf_image(path: *const u8, page_size: u64) -> Result<LoadedElf, i
         let seg_end = align_up(seg_vaddr.wrapping_add(p.p_memsz), page_size);
         let seg_len = seg_end - seg_start;
 
-        let mapped = syscall6(
-            SYS_MMAP,
+        // Upgrade protection inside the already-reserved anonymous span instead
+        // of remapping with MAP_FIXED so adjacent segments sharing a 16 KB page
+        // boundary do not zero out previously loaded bytes.
+        if syscall4(
+            SYS_MPROTECT,
             seg_start as i64,
             seg_len as i64,
             PROT_READ | PROT_WRITE,
-            MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED,
-            -1,
             0,
-        );
-        if is_err(mapped) {
+        ) != 0
+        {
             close_fd(fd);
             return Err(-8);
         }
@@ -327,12 +333,32 @@ unsafe fn load_elf_image(path: *const u8, page_size: u64) -> Result<LoadedElf, i
         if (p.p_flags & PF_X) != 0 {
             prot |= PROT_EXEC;
         }
-        if prot != (PROT_READ | PROT_WRITE)
+        if seg_count < MAX_SEG_SPANS {
+            seg_spans_ptr.add(seg_count).write(SegSpan {
+                start: seg_start,
+                end: seg_end,
+                prot,
+            });
+            seg_count += 1;
+        }
+    }
+
+    let mut merged = [const { MaybeUninit::<SegSpan>::uninit() }; MAX_OUT_SPANS];
+    let merged_count = compute_prot_spans(
+        core::slice::from_raw_parts(seg_spans_ptr, seg_count),
+        &mut merged,
+    );
+    let merged_ptr = merged.as_ptr().cast::<SegSpan>();
+    let mut mi = 0usize;
+    while mi < merged_count {
+        let span = merged_ptr.add(mi).read();
+        mi += 1;
+        if span.prot != (PROT_READ | PROT_WRITE)
             && syscall4(
                 SYS_MPROTECT,
-                seg_start as i64,
-                seg_len as i64,
-                prot,
+                span.start as i64,
+                (span.end - span.start) as i64,
+                span.prot,
                 CARACAL_ANON_MPROTECT_MAGIC,
             ) != 0
         {
