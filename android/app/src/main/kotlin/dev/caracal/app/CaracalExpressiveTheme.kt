@@ -289,13 +289,18 @@ internal data class SettingsUiState(
     val sharedFolders: List<SharedFolderMount> = emptyList(),
     val preferredBackend: BackendTier = BackendTier.TRACEBOX,
     val backendCapabilities: List<BackendCapabilities> = emptyList(),
-    val experimentalTurnipEnabled: Boolean = false,
+    val gpuDriverConfig: GpuDriverConfig = GpuDriverConfig(),
     val mesaPackStatus: MesaPackStatus = MesaPackStatus(false, "", false, false, 0L),
     val lastBackupSummary: String = "",
     val displayLaunchPreference: DisplayLaunchPreference = DisplayLaunchPreference.AUTO,
     val savedWindowBoundsCount: Int = 0,
     val rootfsSlotState: RootfsSlotState = RootfsSlotState(),
     val batteryUnrestricted: Boolean = true,
+)
+
+internal data class GpuDriverConfig(
+    val preference: GpuDriverPreference = GpuDriverPreference.AUTO,
+    val disabledByPolicy: Boolean = false,
 )
 
 internal data class PermissionsCardCallbacks(

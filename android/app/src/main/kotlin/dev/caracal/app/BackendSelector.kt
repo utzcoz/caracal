@@ -74,17 +74,47 @@ class BackendSelector(context: Context) {
     companion object {
         const val PREFS_NAME = "caracal_prefs"
         const val KEY_EXPERIMENTAL_TURNIP = "experimental_turnip"
+        const val KEY_GPU_DRIVER_PREFERENCE = "gpu_driver_preference"
         private const val UNKNOWN_ABI = "unknown"
 
-        fun isTurnipEnabled(context: Context): Boolean =
-            context
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getBoolean(KEY_EXPERIMENTAL_TURNIP, false)
-
-        fun setTurnipEnabled(context: Context, enabled: Boolean) {
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
-                putBoolean(KEY_EXPERIMENTAL_TURNIP, enabled)
+        fun getGpuDriverPreference(context: Context): GpuDriverPreference {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val saved = prefs.getString(KEY_GPU_DRIVER_PREFERENCE, null)
+            return if (saved != null) {
+                GpuDriverPreference.fromPrefValue(saved)
+            } else if (prefs.getBoolean(KEY_EXPERIMENTAL_TURNIP, false)) {
+                GpuDriverPreference.TURNIP
+            } else {
+                GpuDriverPreference.AUTO
             }
         }
+
+        fun setGpuDriverPreference(context: Context, preference: GpuDriverPreference) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+                putString(KEY_GPU_DRIVER_PREFERENCE, preference.prefValue)
+                putBoolean(KEY_EXPERIMENTAL_TURNIP, preference == GpuDriverPreference.TURNIP)
+            }
+        }
+
+        fun isTurnipEnabled(context: Context): Boolean =
+            getGpuDriverPreference(context) == GpuDriverPreference.TURNIP
+
+        fun setTurnipEnabled(context: Context, enabled: Boolean) {
+            setGpuDriverPreference(
+                context,
+                if (enabled) GpuDriverPreference.TURNIP else GpuDriverPreference.AUTO,
+            )
+        }
+    }
+}
+
+enum class GpuDriverPreference(val prefValue: String) {
+    AUTO("auto"),
+    VENUS("venus"),
+    TURNIP("turnip");
+
+    companion object {
+        fun fromPrefValue(raw: String?): GpuDriverPreference =
+            entries.firstOrNull { it.prefValue == raw } ?: AUTO
     }
 }

@@ -26,6 +26,11 @@
         android:restrictionType="bool"
         android:defaultValue="false" />
     <restriction
+        android:key="policy_disable_turnip"
+        android:title="@string/mdm_disable_turnip"
+        android:restrictionType="bool"
+        android:defaultValue="false" />
+    <restriction
         android:key="policy_custom_catalog_url"
         android:title="@string/mdm_custom_catalog_url"
         android:restrictionType="string"

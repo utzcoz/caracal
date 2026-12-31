@@ -1,5 +1,6 @@
 package dev.caracal.app
 
+import android.content.Context
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.IOException
@@ -20,6 +21,73 @@ internal data class MesaPackStatus(
     val bundledVersion: String = "",
     val installedSource: String = "",
 )
+
+internal enum class ActiveGpuDriver {
+    TURNIP,
+    VENUS,
+    SOFTWARE,
+}
+
+internal object GpuDriverPolicy {
+    const val KGSL_DEVICE_PATH = "/dev/kgsl-3d0"
+
+    fun isTurnipAvailableInGpuSummary(gpuSummary: String): Boolean =
+        gpuSummary.split(';').any { it.trim() == "turnip=available" }
+
+    fun selectGpuDriver(
+        rootfsDir: File,
+        preference: GpuDriverPreference,
+        turnipHardwareAvailable: Boolean,
+        policyDisableTurnip: Boolean = false,
+    ): ActiveGpuDriver {
+        val hasTurnipIcd =
+            File(rootfsDir, "${MesaPackManager.MESA_INSTALL_REL}/share/vulkan/icd.d/freedreno_icd.json")
+                .isFile
+        val hasVirtioIcd =
+            File(rootfsDir, "${MesaPackManager.MESA_INSTALL_REL}/share/vulkan/icd.d/virtio_icd.json")
+                .isFile || File(rootfsDir, "usr/share/vulkan/icd.d/virtio_icd.json").isFile
+        val allowTurnip = !policyDisableTurnip && hasTurnipIcd
+        val wantTurnip =
+            preference == GpuDriverPreference.TURNIP ||
+                (preference == GpuDriverPreference.AUTO && turnipHardwareAvailable)
+        return when {
+            allowTurnip && wantTurnip -> ActiveGpuDriver.TURNIP
+            hasVirtioIcd -> ActiveGpuDriver.VENUS
+            else -> ActiveGpuDriver.SOFTWARE
+        }
+    }
+
+    fun shouldUseTurnip(
+        rootfsDir: File,
+        preference: GpuDriverPreference,
+        gpuSummary: String,
+        policyDisableTurnip: Boolean = false,
+    ): Boolean =
+        selectGpuDriver(
+            rootfsDir = rootfsDir,
+            preference = preference,
+            turnipHardwareAvailable = isTurnipAvailableInGpuSummary(gpuSummary),
+            policyDisableTurnip = policyDisableTurnip,
+        ) == ActiveGpuDriver.TURNIP
+
+    fun resolveUseTurnip(context: Context, rootfsDir: File, orgPolicy: EnterprisePolicy): Boolean =
+        shouldUseTurnip(
+            rootfsDir = rootfsDir,
+            preference = BackendSelector.getGpuDriverPreference(context),
+            gpuSummary = AppStoreManager.activeGpuSummary(),
+            policyDisableTurnip = orgPolicy.disableTurnip,
+        )
+
+    fun resolveKgslBind(
+        useTurnip: Boolean,
+        kgslFile: File = File(KGSL_DEVICE_PATH),
+    ): List<Pair<String, String>> =
+        if (useTurnip && kgslFile.exists()) {
+            listOf(KGSL_DEVICE_PATH to KGSL_DEVICE_PATH)
+        } else {
+            emptyList()
+        }
+}
 
 /**
  * Manages optional prebuilt Mesa Zink/Venus + Turnip GPU packs installed under `/usr/local/lib/caracal/mesa`

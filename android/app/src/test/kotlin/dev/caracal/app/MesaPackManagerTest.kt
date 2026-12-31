@@ -203,6 +203,67 @@ class MesaPackManagerTest {
         }
     }
 
+    @Test
+    fun selectGpuDriverPrioritizesTurnipOnAdrenoAndFallsBackToVenus() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertEquals(GpuDriverPreference.AUTO, BackendSelector.getGpuDriverPreference(context))
+        BackendSelector.setGpuDriverPreference(context, GpuDriverPreference.VENUS)
+        assertEquals(GpuDriverPreference.VENUS, BackendSelector.getGpuDriverPreference(context))
+        assertFalse(BackendSelector.isTurnipEnabled(context))
+        BackendSelector.setTurnipEnabled(context, true)
+        assertEquals(GpuDriverPreference.TURNIP, BackendSelector.getGpuDriverPreference(context))
+        assertTrue(BackendSelector.isTurnipEnabled(context))
+        BackendSelector.setGpuDriverPreference(context, GpuDriverPreference.AUTO)
+
+        val rootfs = Files.createTempDirectory("caracal-mesa-prio-").toFile()
+        try {
+            File(rootfs, "${MesaPackManager.MESA_INSTALL_REL}/share/vulkan/icd.d").apply {
+                mkdirs()
+                File(this, "virtio_icd.json").writeText("{}")
+                File(this, "freedreno_icd.json").writeText("{}")
+            }
+            val adrenoSummary = "vulkan=true;device=Adreno (TM) 750;turnip=available;venus_vtest=ready"
+            val maliSummary = "vulkan=true;device=Mali-G715 MC7;turnip=disabled;venus_vtest=ready"
+            assertTrue(GpuDriverPolicy.isTurnipAvailableInGpuSummary(adrenoSummary))
+            assertFalse(GpuDriverPolicy.isTurnipAvailableInGpuSummary(maliSummary))
+            assertEquals(
+                ActiveGpuDriver.TURNIP,
+                GpuDriverPolicy.selectGpuDriver(rootfs, GpuDriverPreference.AUTO, true),
+            )
+            assertTrue(GpuDriverPolicy.shouldUseTurnip(rootfs, GpuDriverPreference.AUTO, adrenoSummary))
+            assertEquals(
+                ActiveGpuDriver.VENUS,
+                GpuDriverPolicy.selectGpuDriver(rootfs, GpuDriverPreference.AUTO, false),
+            )
+            assertFalse(GpuDriverPolicy.shouldUseTurnip(rootfs, GpuDriverPreference.AUTO, maliSummary))
+            assertEquals(
+                ActiveGpuDriver.VENUS,
+                GpuDriverPolicy.selectGpuDriver(rootfs, GpuDriverPreference.VENUS, true),
+            )
+            assertEquals(
+                ActiveGpuDriver.VENUS,
+                GpuDriverPolicy.selectGpuDriver(
+                    rootfs,
+                    GpuDriverPreference.TURNIP,
+                    true,
+                    policyDisableTurnip = true,
+                ),
+            )
+            val fakeKgsl = File(rootfs, "kgsl-3d0").apply { writeText("") }
+            assertEquals(
+                listOf(GpuDriverPolicy.KGSL_DEVICE_PATH to GpuDriverPolicy.KGSL_DEVICE_PATH),
+                GpuDriverPolicy.resolveKgslBind(useTurnip = true, kgslFile = fakeKgsl),
+            )
+            assertTrue(GpuDriverPolicy.resolveKgslBind(useTurnip = false, kgslFile = fakeKgsl).isEmpty())
+            assertTrue(
+                GpuDriverPolicy.resolveKgslBind(useTurnip = true, kgslFile = File(rootfs, "absent"))
+                    .isEmpty(),
+            )
+        } finally {
+            rootfs.deleteRecursively()
+        }
+    }
+
     private data class TarFixture(
         val name: String,
         val content: String,

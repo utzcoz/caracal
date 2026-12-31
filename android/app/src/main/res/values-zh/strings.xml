@@ -287,6 +287,7 @@
     <string name="mdm_disable_usb_bridge">禁用客体 USB 桥接</string>
     <string name="mdm_disable_external_deb">禁用第三方 .deb 安装</string>
     <string name="mdm_require_pinned_deb_sha256">要求第三方 .deb 安装固定 SHA-256</string>
+    <string name="mdm_disable_turnip">禁用 Turnip KGSL GPU 驱动</string>
     <string name="mdm_custom_catalog_url">自定义签名目录 URL（HTTPS）</string>
     <string name="mdm_custom_update_url">自定义签名更新清单 URL（HTTPS）</string>
     <string name="mdm_custom_apt_mirror">自定义 Debian APT 镜像 URL</string>
@@ -413,8 +414,12 @@
     <string name="settings_backend_header">运行后端</string>
     <string name="settings_backend_experimental">实验性</string>
     <string name="settings_backend_subtitle">桌面窗口默认由 Tracebox 运行。Shizuku 提供幻影进程限制缓解；AVF/Root 为实验性诊断后端。</string>
-    <string name="settings_backend_turnip_title">实验性 Turnip 驱动</string>
-    <string name="settings_backend_turnip_subtitle">可选启用 Adreno KGSL 访问（默认关闭）。</string>
+    <string name="settings_gpu_driver_title">Vulkan 驱动优先级</string>
+    <string name="settings_gpu_driver_subtitle">自动模式在支持的 Adreno 6xx/7xx 上优先使用 Turnip（KGSL），否则回退到 Venus。</string>
+    <string name="settings_gpu_driver_auto">自动（最佳）</string>
+    <string name="settings_gpu_driver_venus">Venus</string>
+    <string name="settings_gpu_driver_turnip">Turnip（KGSL）</string>
+    <string name="settings_gpu_driver_mdm_locked">组织策略已禁用 Turnip（KGSL），正在使用 Venus。</string>
     <string name="settings_backend_unavailable">不可用</string>
 
     <!-- Open With Linux -->

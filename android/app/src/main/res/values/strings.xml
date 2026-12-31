@@ -298,6 +298,7 @@
     <string name="mdm_disable_usb_bridge">Disable guest USB bridge</string>
     <string name="mdm_disable_external_deb">Disable third-party .deb installs</string>
     <string name="mdm_require_pinned_deb_sha256">Require pinned SHA-256 for third-party .deb installs</string>
+    <string name="mdm_disable_turnip">Disable Turnip KGSL GPU driver</string>
     <string name="mdm_custom_catalog_url">Custom signed catalog URL (HTTPS)</string>
     <string name="mdm_custom_update_url">Custom signed update manifest URL (HTTPS)</string>
     <string name="mdm_custom_apt_mirror">Custom Debian APT mirror URL</string>
@@ -424,8 +425,12 @@
     <string name="settings_backend_header">Runtime Backend</string>
     <string name="settings_backend_experimental">Experimental</string>
     <string name="settings_backend_subtitle">Tracebox runs desktop windows by default. Shizuku adds Phantom Process relief; AVF/Root are experimental Diagnostics tiers.</string>
-    <string name="settings_backend_turnip_title">Experimental Turnip driver</string>
-    <string name="settings_backend_turnip_subtitle">Opt-in Adreno KGSL access (off by default).</string>
+    <string name="settings_gpu_driver_title">Vulkan Driver Priority</string>
+    <string name="settings_gpu_driver_subtitle">Auto prioritizes Turnip (KGSL) on supported Adreno 6xx/7xx and falls back to Venus.</string>
+    <string name="settings_gpu_driver_auto">Auto (Best)</string>
+    <string name="settings_gpu_driver_venus">Venus</string>
+    <string name="settings_gpu_driver_turnip">Turnip (KGSL)</string>
+    <string name="settings_gpu_driver_mdm_locked">Turnip (KGSL) is disabled by organization policy; using Venus.</string>
     <string name="settings_backend_unavailable">Unavailable</string>
 
     <!-- Open With Linux -->

@@ -118,7 +118,7 @@ internal fun SettingsScreen(
     onToggleSharedFolderReadOnly: (String, Boolean) -> Unit = { _, _ -> },
     onRemoveSharedFolder: (String) -> Unit = {},
     onSelectBackend: (BackendTier) -> Unit = {},
-    onToggleTurnip: (Boolean) -> Unit = {},
+    onSelectGpuDriver: (GpuDriverPreference) -> Unit = {},
     subsystemCallbacks: SubsystemActionCallbacks = SubsystemActionCallbacks(),
 ) {
     val context = LocalContext.current
@@ -260,9 +260,9 @@ internal fun SettingsScreen(
                                 RuntimeBackendCard(
                                     preferredBackend = state.preferredBackend,
                                     capabilities = state.backendCapabilities,
-                                    experimentalTurnipEnabled = state.experimentalTurnipEnabled,
+                                    gpuDriverConfig = state.gpuDriverConfig,
                                     onSelectBackend = onSelectBackend,
-                                    onToggleTurnip = onToggleTurnip,
+                                    onSelectGpuDriver = onSelectGpuDriver,
                                     mesaPackStatus = state.mesaPackStatus,
                                     subsystemCallbacks = subsystemCallbacks,
                                 )
@@ -421,9 +421,9 @@ internal fun SettingsScreen(
                         RuntimeBackendCard(
                             preferredBackend = state.preferredBackend,
                             capabilities = state.backendCapabilities,
-                            experimentalTurnipEnabled = state.experimentalTurnipEnabled,
+                            gpuDriverConfig = state.gpuDriverConfig,
                             onSelectBackend = onSelectBackend,
-                            onToggleTurnip = onToggleTurnip,
+                            onSelectGpuDriver = onSelectGpuDriver,
                             mesaPackStatus = state.mesaPackStatus,
                             subsystemCallbacks = subsystemCallbacks,
                         )

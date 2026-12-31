@@ -29,6 +29,7 @@ internal data class DiagnosticsSnapshot(
     val recentExitReport: String = "",
     val pageSizeBytes: Long = 0L,
     val gpuSummary: String = "",
+    val gpuDriverPreference: String = GpuDriverPreference.AUTO.prefValue,
 )
 
 internal object DiagnosticsBundleExporter {
@@ -68,6 +69,7 @@ internal object DiagnosticsBundleExporter {
             append("\"landlockAbi\":${snapshot.landlockAbi},")
             append("\"pageSizeBytes\":${snapshot.pageSizeBytes},")
             append("\"gpuSummary\":\"${esc(snapshot.gpuSummary)}\",")
+            append("\"gpuDriverPreference\":\"${esc(snapshot.gpuDriverPreference)}\",")
             append("\"mirrorPreset\":\"${esc(snapshot.mirrorPreset)}\",")
             append(
                 "\"mesa\":{\"installed\":${snapshot.mesaStatus.installed}," +
@@ -157,6 +159,7 @@ internal object DiagnosticsBundleExporter {
                             ),
                         pageSizeBytes = pageSize,
                         gpuSummary = AppStoreManager.activeGpuSummary(),
+                        gpuDriverPreference = BackendSelector.getGpuDriverPreference(ctx).prefValue,
                     )
                 ctx.contentResolver.openOutputStream(uri)?.use { out -> exportBundle(snap, rootfs, out) }
                     ?: throw IOException("Unable to open diagnostics destination")

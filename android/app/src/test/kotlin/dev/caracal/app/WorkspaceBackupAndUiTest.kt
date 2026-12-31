@@ -142,9 +142,9 @@ class WorkspaceBackupAndUiTest {
                     RuntimeBackendCard(
                         BackendTier.TRACEBOX,
                         caps,
-                        false,
-                        {},
-                        {},
+                        gpuDriverConfig = GpuDriverConfig(),
+                        onSelectBackend = {},
+                        onSelectGpuDriver = { clicks.add("gpu:${it.prefValue}") },
                         mesaPackStatus = mesaStatus,
                         subsystemCallbacks = callbacks,
                     )
@@ -162,9 +162,14 @@ class WorkspaceBackupAndUiTest {
                 "Import Local Pack",
                 "Remove",
                 "Apply Phantom Limit Relief (Shizuku)",
+                "Auto (Best)",
+                "Venus",
             )
             .forEach { composeRule.onNodeWithText(it).performScrollTo().performClick() }
-        assertEquals(setOf("export", "restore", "import", "remove", "relief"), clicks)
+        assertEquals(
+            setOf("export", "restore", "import", "remove", "relief", "gpu:auto", "gpu:venus"),
+            clicks,
+        )
     }
 
     private fun craftRawBackup(entries: List<Pair<String, Char>>, linkName: String = ""): ByteArray {

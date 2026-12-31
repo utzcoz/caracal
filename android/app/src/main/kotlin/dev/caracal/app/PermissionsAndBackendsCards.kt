@@ -190,9 +190,9 @@ internal fun SharedFoldersCard(
 internal fun RuntimeBackendCard(
     preferredBackend: BackendTier,
     capabilities: List<BackendCapabilities>,
-    experimentalTurnipEnabled: Boolean,
-    onSelectBackend: (BackendTier) -> Unit,
-    onToggleTurnip: (Boolean) -> Unit,
+    gpuDriverConfig: GpuDriverConfig = GpuDriverConfig(),
+    onSelectBackend: (BackendTier) -> Unit = {},
+    onSelectGpuDriver: (GpuDriverPreference) -> Unit = {},
     modifier: Modifier = Modifier,
     mesaPackStatus: MesaPackStatus = MesaPackStatus(false, "", false, false, 0L),
     subsystemCallbacks: SubsystemActionCallbacks = SubsystemActionCallbacks(),
@@ -273,12 +273,67 @@ internal fun RuntimeBackendCard(
                 onRemove = subsystemCallbacks.onRemoveMesaPack,
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            CapabilitySwitchRow(
-                title = stringResource(R.string.settings_backend_turnip_title),
-                subtitle = stringResource(R.string.settings_backend_turnip_subtitle),
-                checked = experimentalTurnipEnabled,
-                onCheckedChange = onToggleTurnip,
+            GpuDriverPrioritySection(
+                config = gpuDriverConfig,
+                onSelect = onSelectGpuDriver,
             )
+        }
+    }
+}
+
+@Composable
+private fun GpuDriverPrioritySection(
+    config: GpuDriverConfig,
+    onSelect: (GpuDriverPreference) -> Unit,
+) {
+    val effectivePref =
+        if (config.disabledByPolicy && config.preference == GpuDriverPreference.TURNIP) {
+            GpuDriverPreference.VENUS
+        } else {
+            config.preference
+        }
+    val subtitleRes =
+        if (config.disabledByPolicy) {
+            R.string.settings_gpu_driver_mdm_locked
+        } else {
+            R.string.settings_gpu_driver_subtitle
+        }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = stringResource(R.string.settings_gpu_driver_title),
+            style = MaterialTheme.typography.titleSmall,
+        )
+        Text(
+            text = stringResource(subtitleRes),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            GpuDriverPreference.entries.forEach { pref ->
+                val labelRes =
+                    when (pref) {
+                        GpuDriverPreference.AUTO -> R.string.settings_gpu_driver_auto
+                        GpuDriverPreference.VENUS -> R.string.settings_gpu_driver_venus
+                        GpuDriverPreference.TURNIP -> R.string.settings_gpu_driver_turnip
+                    }
+                val enabled = !config.disabledByPolicy || pref != GpuDriverPreference.TURNIP
+                FilterChip(
+                    selected = effectivePref == pref,
+                    enabled = enabled,
+                    onClick = { onSelect(pref) },
+                    label = {
+                        Text(
+                            text = stringResource(labelRes),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    shape = CircleShape,
+                )
+            }
         }
     }
 }

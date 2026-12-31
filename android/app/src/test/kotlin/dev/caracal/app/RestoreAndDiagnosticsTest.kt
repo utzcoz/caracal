@@ -116,6 +116,7 @@ class RestoreAndDiagnosticsTest {
             assertTrue(summary.contains("\"schemaVersion\":16"))
             assertTrue(summary.contains("\"pageSizeBytes\":16384"))
             assertTrue(summary.contains("\"gpuSummary\":\"vulkan=true;execbuffer=vk_3d+ahb_sync"))
+            assertTrue(summary.contains("\"gpuDriverPreference\":\"auto\""))
             assertTrue(summary.contains("\"bundledAvailable\":true"))
             assertTrue(summary.contains("\"installedSource\":\"bundled\""))
             assertFalse(entries.getValue("diagnostics/console.log").contains("leakme"))

@@ -484,6 +484,8 @@ private object StoreRuntime {
         val capsDir = File(env.appContext.filesDir, "run/caps").apply { mkdirs() }
         writeGuestThemeFile(env.appContext, xdgDir)
         val venusSocketPresent = File(capsDir, "venus.sock").exists()
+        val orgPolicy = EnterprisePolicyManager.readPolicy(env.appContext)
+        val useTurnip = GpuDriverPolicy.resolveUseTurnip(env.appContext, env.rootfsDir, orgPolicy)
         val binds = buildList {
             add(sessionDir.absolutePath to AppStoreManager.GUEST_SESSION_DIR)
             add(xdgDir.absolutePath to AppStoreManager.GUEST_XDG_DIR)
@@ -491,10 +493,10 @@ private object StoreRuntime {
                 val sock = File(capsDir, name)
                 if (sock.exists()) add(sock.absolutePath to "${AppStoreManager.GUEST_CAPS_DIR}/$name")
             }
+            addAll(GpuDriverPolicy.resolveKgslBind(useTurnip))
         }
         val pidPath = "${AppStoreManager.GUEST_SESSION_DIR}/${CompositorLifecycle.PID_FILE}"
-        val turnipEnabled = BackendSelector.isTurnipEnabled(env.appContext)
-        val hasVulkanIcd = MesaPackManager.hasHardwareVulkanIcd(env.rootfsDir, turnipEnabled)
+        val hasVulkanIcd = MesaPackManager.hasHardwareVulkanIcd(env.rootfsDir, useTurnip)
         val compositorEnv = buildMap {
             put("CARACAL_HOST_DIR", AppStoreManager.GUEST_SESSION_DIR)
             put("XDG_RUNTIME_DIR", AppStoreManager.GUEST_XDG_DIR)
@@ -503,7 +505,7 @@ private object StoreRuntime {
             put("PULSE_SERVER", GUEST_PULSE_SERVER)
             put("CARACAL_PRESENT_SWAPCHAIN", "1")
             resolveCompositorXkbLayout(env.appContext)?.let { put("CARACAL_XKB_LAYOUT", it) }
-            putAll(MesaPackManager.resolveMesaGpuEnv(env.rootfsDir, turnipEnabled, venusSocketPresent))
+            putAll(MesaPackManager.resolveMesaGpuEnv(env.rootfsDir, useTurnip, venusSocketPresent))
             if (xwaylandPresent) {
                 put("CARACAL_XWAYLAND", "1")
                 if (hasVulkanIcd) put("CARACAL_XWAYLAND_GLAMOR", "1")
@@ -538,11 +540,12 @@ private object StoreRuntime {
         writeGuestThemeFile(env.appContext, xdgDir)
         val capsDir = File(env.appContext.filesDir, "run/caps").apply { mkdirs() }
         val resolved = app.resolveFor(hostArch)
-        val turnipEnabled = BackendSelector.isTurnipEnabled(env.appContext)
-        val hasVulkanIcd = MesaPackManager.hasHardwareVulkanIcd(env.rootfsDir, turnipEnabled)
+        val orgPolicy = EnterprisePolicyManager.readPolicy(env.appContext)
+        val useTurnip = GpuDriverPolicy.resolveUseTurnip(env.appContext, env.rootfsDir, orgPolicy)
+        val hasVulkanIcd = MesaPackManager.hasHardwareVulkanIcd(env.rootfsDir, useTurnip)
         val xwaylandPresent = File(env.rootfsDir, "usr/bin/Xwayland").isFile
         val venusSocketPresent = File(capsDir, "venus.sock").exists()
-        val mesaEnv = MesaPackManager.resolveMesaGpuEnv(env.rootfsDir, turnipEnabled, venusSocketPresent)
+        val mesaEnv = MesaPackManager.resolveMesaGpuEnv(env.rootfsDir, useTurnip, venusSocketPresent)
         val effectiveExec =
             resolveEffectiveLaunchExec(
                 resolved.exec,
@@ -551,19 +554,12 @@ private object StoreRuntime {
                 extraArgs,
                 hasXwayland = xwaylandPresent,
             )
-        val orgPolicy = EnterprisePolicyManager.readPolicy(env.appContext)
-        val capBinds =
-            resolveCapabilityBinds(
-                capsDir = capsDir,
-                cameraEnabled =
-                    !orgPolicy.disableCameraBridge &&
-                        CapabilityPreferences.isCameraBridgeEnabled(env.appContext),
-                usbEnabled =
-                    !orgPolicy.disableUsbBridge && CapabilityPreferences.isUsbBridgeEnabled(env.appContext),
-                elevateEnabled =
-                    !orgPolicy.disableTerminalSudo && TerminalSudoPreferences.isEnabled(env.appContext),
-            )
-        val folderBinds = resolveSharedFolderBinds(CapabilityPreferences.getSharedFolders(env.appContext))
+        val capBinds = resolveOrgCapabilityBinds(env.appContext, capsDir, orgPolicy)
+        val binds =
+            listOf(xdgDir.absolutePath to AppStoreManager.GUEST_XDG_DIR) +
+                capBinds +
+                GpuDriverPolicy.resolveKgslBind(useTurnip) +
+                resolveSharedFolderBinds(CapabilityPreferences.getSharedFolders(env.appContext))
         val spec =
             ShellLaunchSpec(
                 command =
@@ -571,14 +567,14 @@ private object StoreRuntime {
                         exec = effectiveExec,
                         mesaLibDir = mesaEnv["CARACAL_MESA_LIB_DIR"],
                     ),
-                binds = listOf(xdgDir.absolutePath to AppStoreManager.GUEST_XDG_DIR) + capBinds + folderBinds,
+                binds = binds,
                 extraEnv =
                     buildDesktopBaseEnv(app.quirkProfile) +
                         resolveGuestLocaleEnv(env.appContext) +
                         resolveQuirkLaunchEnv(
                             app.quirkProfile,
                             env.rootfsDir,
-                            turnipEnabled,
+                            useTurnip,
                             exec = resolved.exec,
                             venusSocketPresent = venusSocketPresent,
                         ),

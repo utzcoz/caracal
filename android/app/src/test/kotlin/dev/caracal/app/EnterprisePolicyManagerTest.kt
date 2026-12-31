@@ -31,6 +31,7 @@ class EnterprisePolicyManagerTest {
                 putBoolean(EnterprisePolicyManager.KEY_DISABLE_USB_BRIDGE, false)
                 putBoolean(EnterprisePolicyManager.KEY_DISABLE_EXTERNAL_DEB, true)
                 putBoolean(EnterprisePolicyManager.KEY_REQUIRE_PINNED_DEB_SHA256, true)
+                putBoolean(EnterprisePolicyManager.KEY_DISABLE_TURNIP, true)
                 putString(
                     EnterprisePolicyManager.KEY_CUSTOM_CATALOG_URL,
                     "https://corp.example/catalog.json",
@@ -50,6 +51,7 @@ class EnterprisePolicyManagerTest {
         assertFalse(policy.disableUsbBridge)
         assertTrue(policy.disableExternalDeb)
         assertTrue(policy.requirePinnedDebSha256)
+        assertTrue(policy.disableTurnip)
         assertEquals("https://corp.example/catalog.json", policy.customCatalogUrl)
         assertEquals("", policy.customUpdateUrl)
         assertEquals("https://apt.corp.example/debian", policy.customAptMirror)
@@ -89,6 +91,7 @@ class EnterprisePolicyManagerTest {
         assertTrue(xml.contains("policy_disable_terminal_sudo"))
         assertTrue(xml.contains("policy_disable_external_deb"))
         assertTrue(xml.contains("policy_require_pinned_deb_sha256"))
+        assertTrue(xml.contains("policy_disable_turnip"))
     }
 
     @Test

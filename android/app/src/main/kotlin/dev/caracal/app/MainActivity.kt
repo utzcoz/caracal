@@ -125,7 +125,8 @@ class MainActivity : ComponentActivity() {
     private var sharedFolders by mutableStateOf<List<SharedFolderMount>>(emptyList())
     private var preferredBackend by mutableStateOf(BackendTier.TRACEBOX)
     private var backendCapabilities by mutableStateOf<List<BackendCapabilities>>(emptyList())
-    private var experimentalTurnipEnabled by mutableStateOf(false)
+    private var gpuDriverPreference by mutableStateOf(GpuDriverPreference.AUTO)
+    private var turnipDisabledByPolicy by mutableStateOf(false)
     private var mesaPackStatus by mutableStateOf(MesaPackStatus(false, "", false, false, 0L))
     private var lastBackupSummary by mutableStateOf("")
     private var displayLaunchPreference by mutableStateOf(DisplayLaunchPreference.AUTO)
@@ -261,7 +262,8 @@ class MainActivity : ComponentActivity() {
         sudoPolicy = TerminalSudoPreferences.readPolicy(applicationContext)
         sharedFolders = CapabilityPreferences.getSharedFolders(applicationContext)
         preferredBackend = CapabilityPreferences.getPreferredBackendTier(applicationContext)
-        experimentalTurnipEnabled = BackendSelector.isTurnipEnabled(applicationContext)
+        gpuDriverPreference = BackendSelector.getGpuDriverPreference(applicationContext)
+        turnipDisabledByPolicy = EnterprisePolicyManager.readPolicy(applicationContext).disableTurnip
         displayLaunchPreference = DisplayPreferenceStore.getGlobalPreference(applicationContext)
         savedWindowBoundsCount = WindowBoundsStore.count(applicationContext)
         batteryUnrestricted = SubsystemRepairHelper.isIgnoringBatteryOptimizations(applicationContext)
@@ -415,7 +417,11 @@ class MainActivity : ComponentActivity() {
                                         sharedFolders = sharedFolders,
                                         preferredBackend = preferredBackend,
                                         backendCapabilities = backendCapabilities,
-                                        experimentalTurnipEnabled = experimentalTurnipEnabled,
+                                        gpuDriverConfig =
+                                            GpuDriverConfig(
+                                                preference = gpuDriverPreference,
+                                                disabledByPolicy = turnipDisabledByPolicy,
+                                            ),
                                         mesaPackStatus = mesaPackStatus,
                                         lastBackupSummary = lastBackupSummary,
                                         displayLaunchPreference = displayLaunchPreference,
@@ -487,9 +493,9 @@ class MainActivity : ComponentActivity() {
                                     preferredBackend = tier
                                     CapabilityPreferences.setPreferredBackendTier(applicationContext, tier)
                                 },
-                                onToggleTurnip = { enabled ->
-                                    experimentalTurnipEnabled = enabled
-                                    BackendSelector.setTurnipEnabled(applicationContext, enabled)
+                                onSelectGpuDriver = { pref ->
+                                    gpuDriverPreference = pref
+                                    BackendSelector.setGpuDriverPreference(applicationContext, pref)
                                 },
                                 subsystemCallbacks =
                                     buildMainSubsystemCallbacks(
