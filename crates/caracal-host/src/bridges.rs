@@ -436,7 +436,13 @@ struct CameraSessionGuard {
 
 impl Drop for CameraSessionGuard {
     fn drop(&mut self) {
-        ACTIVE_CAMERA_CLIENTS.fetch_sub(1, Ordering::AcqRel);
+        struct ActiveClientDecrement;
+        impl Drop for ActiveClientDecrement {
+            fn drop(&mut self) {
+                ACTIVE_CAMERA_CLIENTS.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        let _dec = ActiveClientDecrement;
         if let Some(cb) = self.cbs.on_camera_close {
             cb(self.cbs.user_data);
         }
@@ -1323,6 +1329,25 @@ mod tests {
         }
     }
 
+    struct TestBridgeGuard {
+        dir: String,
+    }
+
+    impl TestBridgeGuard {
+        fn start(tag: &str, cbs: BridgeCallbacks) -> Self {
+            let dir = temp_dir(tag);
+            assert_eq!(bridges_start(&dir, cbs), 0);
+            Self { dir }
+        }
+    }
+
+    impl Drop for TestBridgeGuard {
+        fn drop(&mut self) {
+            bridges_stop();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
     #[test]
     fn camera_stream_and_teardown() {
         let _guard = lock_unpoison(&TEST_LOCK);
@@ -1332,10 +1357,10 @@ mod tests {
         ACTIVE_CAMERA_CLIENTS.store(0, Ordering::Release);
         lock_unpoison(&LATEST_CAMERA_FRAME).clear();
 
-        let dir = temp_dir("cam");
-        assert_eq!(bridges_start(&dir, test_callbacks()), 0);
+        let bridge = TestBridgeGuard::start("cam", test_callbacks());
+        let dir = &bridge.dir;
 
-        let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        let dir_mode = std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(dir_mode, 0o700);
         let sock_path = format!("{dir}/{CAMERA_SOCK_NAME}");
         let sock_mode = std::fs::metadata(&sock_path).unwrap().permissions().mode() & 0o777;
@@ -1364,17 +1389,18 @@ mod tests {
         // First YUYV bar is white (Y=235, U=128, V=128) or shifted bar; buffer must be non-zero.
         assert!(frame.iter().any(|&b| b != 0));
 
-        // Push a custom host frame and verify it appears in the stream.
+        // Push a custom host frame and drain any in-flight synthetic frames until it arrives.
         let custom = vec![0x5Au8; frame_len];
         assert_eq!(push_camera_frame(&custom), 0);
-        stream.read_exact(&mut frame).unwrap();
-        assert!(
-            frame == custom || {
-                // One in-flight frame may have been generated before push landed; read next frame.
-                stream.read_exact(&mut frame).unwrap();
-                frame == custom
+        let mut saw_custom = false;
+        for _ in 0..16 {
+            stream.read_exact(&mut frame).unwrap();
+            if frame == custom {
+                saw_custom = true;
+                break;
             }
-        );
+        }
+        assert!(saw_custom, "did not observe pushed custom camera frame");
 
         drop(stream);
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -1383,9 +1409,6 @@ mod tests {
         }
         assert_eq!(active_camera_clients(), 0);
         assert_eq!(TEST_CAM_CLOSE.load(Ordering::Acquire), 1);
-
-        bridges_stop();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1393,12 +1416,12 @@ mod tests {
         let _guard = lock_unpoison(&TEST_LOCK);
         TEST_USB_LIST.store(0, Ordering::Release);
 
-        let dir = temp_dir("usb");
         let cbs = BridgeCallbacks {
             on_usb_request: None,
             ..test_callbacks()
         };
-        assert_eq!(bridges_start(&dir, cbs), 0);
+        let bridge = TestBridgeGuard::start("usb", cbs);
+        let dir = &bridge.dir;
 
         let sock_path = format!("{dir}/{USB_SOCK_NAME}");
         let mut stream = UnixStream::connect(&sock_path).unwrap();
@@ -1461,8 +1484,6 @@ mod tests {
         assert_eq!(resp3.status, 0);
 
         drop(stream);
-        bridges_stop();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1470,8 +1491,8 @@ mod tests {
         let _guard = lock_unpoison(&TEST_LOCK);
         TEST_PORTAL_OPS.store(0, Ordering::Release);
 
-        let dir = temp_dir("portal");
-        assert_eq!(bridges_start(&dir, test_callbacks()), 0);
+        let bridge = TestBridgeGuard::start("portal", test_callbacks());
+        let dir = &bridge.dir;
 
         let sock_path = format!("{dir}/{PORTAL_SOCK_NAME}");
         let mut stream = UnixStream::connect(&sock_path).unwrap();
@@ -1540,15 +1561,13 @@ mod tests {
         assert_eq!(TEST_PORTAL_OPS.load(Ordering::Acquire), 4);
 
         drop(stream);
-        bridges_stop();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn usb_transfer_opcode_roundtrip() {
         let _guard = lock_unpoison(&TEST_LOCK);
-        let dir = temp_dir("usb_xfer");
-        assert_eq!(bridges_start(&dir, test_callbacks()), 0);
+        let bridge = TestBridgeGuard::start("usb_xfer", test_callbacks());
+        let dir = &bridge.dir;
         let sock_path = format!("{dir}/{USB_SOCK_NAME}");
         let mut stream = UnixStream::connect(&sock_path).unwrap();
         stream
@@ -1576,8 +1595,6 @@ mod tests {
             assert_eq!(body, format!("usb={op}:7:2:pkt").into_bytes());
         }
         drop(stream);
-        bridges_stop();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1672,8 +1689,8 @@ mod tests {
         let _guard = lock_unpoison(&TEST_LOCK);
         TEST_PORTAL_OPS.store(0, Ordering::Release);
 
-        let dir = temp_dir("portal-bad");
-        assert_eq!(bridges_start(&dir, test_callbacks()), 0);
+        let bridge = TestBridgeGuard::start("portal-bad", test_callbacks());
+        let dir = &bridge.dir;
         let sock_path = format!("{dir}/{PORTAL_SOCK_NAME}");
 
         // Bad magic should close/reject cleanly.
@@ -1716,9 +1733,6 @@ mod tests {
             s.read_exact(&mut body).unwrap();
             assert_eq!(&body, b"op=1:ok");
         }
-
-        bridges_stop();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1727,8 +1741,8 @@ mod tests {
         use std::os::unix::io::AsRawFd;
 
         let _guard = lock_unpoison(&TEST_LOCK);
-        let dir = temp_dir("elevate");
-        assert_eq!(bridges_start(&dir, test_callbacks()), 0);
+        let bridge = TestBridgeGuard::start("elevate", test_callbacks());
+        let dir = &bridge.dir;
         let sock_path = format!("{dir}/{ELEVATE_SOCK_NAME}");
 
         // Allow case: /bin/echo elevated-ok piped into our pipe fd.
@@ -1811,8 +1825,5 @@ mod tests {
             s.read_exact(&mut msg).unwrap();
             assert_eq!(&msg, b"denied-by-policy");
         }
-
-        bridges_stop();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
