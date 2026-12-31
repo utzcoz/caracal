@@ -99,7 +99,7 @@ android {
     }
 
     androidResources {
-        noCompress += "tflite"
+        noCompress += listOf("tflite", "tgz")
     }
 
     testOptions {
@@ -195,6 +195,20 @@ val copyGuestBinsRelease =
         }
     }
 
+val mesaPacksSrc = rootProject.file("../build/mesa")
+val mesaPacksOut = layout.buildDirectory.dir("generated/mesaPackAssets")
+val copyMesaPacks =
+    tasks.register<Copy>("copyMesaPacks") {
+        from(mesaPacksSrc) {
+            rename { name -> if (name == "mesa-pack.tar.gz") "mesa-pack.tgz" else name }
+        }
+        into(mesaPacksOut.map { it.dir("mesa") })
+        doFirst {
+            mesaPacksOut.get().asFile.deleteRecursively()
+            mesaPacksOut.get().dir("mesa").asFile.mkdirs()
+        }
+    }
+
 val licenseAssetsOut = layout.buildDirectory.dir("generated/licenseAssets")
 val copyLicenseAsset =
     tasks.register<Copy>("copyLicenseAsset") {
@@ -207,6 +221,7 @@ android.sourceSets.named("main") {
     assets.directories.add(guestOverlayOut.get().asFile.absolutePath)
     assets.directories.add(catalogAssetsOut.get().asFile.absolutePath)
     assets.directories.add(rootfsManifestAssetsOut.get().asFile.absolutePath)
+    assets.directories.add(mesaPacksOut.get().asFile.absolutePath)
     assets.directories.add(licenseAssetsOut.get().asFile.absolutePath)
 }
 
@@ -227,6 +242,7 @@ tasks
         dependsOn(copyRootfsManifestAssets)
         dependsOn(copyGuestBinsDebug)
         dependsOn(copyGuestBinsRelease)
+        dependsOn(copyMesaPacks)
         dependsOn(copyLicenseAsset)
     }
 

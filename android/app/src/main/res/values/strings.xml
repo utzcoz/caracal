@@ -434,6 +434,8 @@
     <string name="settings_mesa_installed_summary">Version %1$s · %2$s · %3$s</string>
     <string name="settings_mesa_custom_version">custom</string>
     <string name="settings_mesa_download">Download Mesa Pack</string>
+    <string name="settings_mesa_install_bundled">Install Bundled Pack</string>
+    <string name="settings_mesa_bundled_ready">Bundled in APK (version %1$s). Ready for offline install.</string>
     <string name="settings_mesa_import_local">Import Local Pack</string>
     <string name="settings_mesa_downloading">Downloading Mesa GPU pack&#8230;</string>
     <string name="settings_mesa_remove">Remove</string>

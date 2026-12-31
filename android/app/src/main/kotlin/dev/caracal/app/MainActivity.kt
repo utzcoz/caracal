@@ -821,6 +821,14 @@ private fun executeSetupPipeline(
             }
         },
     )
+    if (BundledMesaPackInstaller.isBundled(activity.applicationContext, hostArch)) {
+        onProgress(PROGRESS_MIGRATE, activity.getString(R.string.settings_mesa_installing))
+        BundledMesaPackInstaller.syncIfApplicable(
+            activity.applicationContext,
+            File(activity.filesDir, "rootfs"),
+            hostArch,
+        )
+    }
     onProgress(1f, activity.getString(R.string.setup_progress_done))
 }
 

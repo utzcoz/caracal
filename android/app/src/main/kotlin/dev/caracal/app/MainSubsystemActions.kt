@@ -111,7 +111,12 @@ internal object MainSubsystemActions {
         executor.execute {
             val rootfs = File(activity.filesDir, "rootfs")
             MesaPackManager.remove(rootfs)
-            val status = MesaPackManager.inspect(rootfs)
+            val status =
+                BundledMesaPackInstaller.inspectWithBundled(
+                    activity.applicationContext,
+                    rootfs,
+                    HostArchitecture.detect(),
+                )
             activity.runOnUiThread { onDone(status) }
         }
     }
@@ -204,6 +209,9 @@ internal object MainSubsystemActions {
             }
                 .onFailure { err -> Log.w(TAG, "Subsystem migration error: ${err.message}") }
                 .getOrNull()
+            if (status?.migrated == true) {
+                BundledMesaPackInstaller.syncIfApplicable(ctx, rootfs, HostArchitecture.detect())
+            }
             val caps = backend.probeCapabilities()
             val dns = runCatching {
                 localizedDnsSummary(ctx, HostDnsResolver.activeDnsSummary(ctx))
@@ -243,7 +251,7 @@ internal object MainSubsystemActions {
                 .getOrDefault(ctx.getString(R.string.status_unavailable))
             val caps = backend.probeCapabilities()
             val allCaps = BackendSelector(ctx).probeAll()
-            val mesaStatus = MesaPackManager.inspect(rootfs)
+            val mesaStatus = BundledMesaPackInstaller.inspectWithBundled(ctx, rootfs, hostArch)
             try {
                 RemoteCatalogUpdater.refreshFromPolicyIfConfigured(
                     ctx,
@@ -431,16 +439,16 @@ internal object MainStoreOps {
         onDone: (Result<MesaPackStatus>) -> Unit,
     ) {
         val rootfs = File(activity.filesDir, "rootfs")
-        val url = MesaPackDownloader.defaultManifestUrl(hostArch)
+        val ctx = activity.applicationContext
         executor.execute {
             val result =
-                MesaPackDownloader.downloadAndInstall(
-                    activity.applicationContext,
-                    url,
-                    rootfs,
-                    mirrorSelection,
-                ) { done, total ->
-                    activity.runOnUiThread { onProgress(done, total) }
+                if (BundledMesaPackInstaller.isBundled(ctx, hostArch)) {
+                    BundledMesaPackInstaller.installFromApk(ctx, rootfs, hostArch)
+                } else {
+                    val url = MesaPackDownloader.defaultManifestUrl(hostArch)
+                    MesaPackDownloader.downloadAndInstall(ctx, url, rootfs, mirrorSelection) { done, total ->
+                        activity.runOnUiThread { onProgress(done, total) }
+                    }
                 }
             activity.runOnUiThread { onDone(result) }
         }
@@ -708,10 +716,16 @@ internal fun startMesaDownloadFlow(
     onStatus: (MesaPackStatus) -> Unit,
     onMessage: (String) -> Unit,
 ) {
+    val opMsg =
+        if (BundledMesaPackInstaller.isBundled(activity.applicationContext, hostArch)) {
+            R.string.settings_mesa_installing
+        } else {
+            R.string.settings_mesa_downloading
+        }
     val baseOp =
         ActiveAppOperation(
             null,
-            activity.getString(R.string.settings_mesa_downloading),
+            activity.getString(opMsg),
             activity.getString(R.string.op_working),
         )
     onOperationChanged(baseOp)

@@ -423,6 +423,8 @@
     <string name="settings_mesa_installed_summary">版本 %1$s · %2$s · %3$s</string>
     <string name="settings_mesa_custom_version">自定义</string>
     <string name="settings_mesa_download">下载 Mesa 驱动包</string>
+    <string name="settings_mesa_install_bundled">安装内置驱动包</string>
+    <string name="settings_mesa_bundled_ready">已内置于 APK（版本 %1$s），可离线安装。</string>
     <string name="settings_mesa_import_local">导入本地包</string>
     <string name="settings_mesa_downloading">正在下载 Mesa GPU 驱动包&#8230;</string>
     <string name="settings_mesa_remove">移除</string>

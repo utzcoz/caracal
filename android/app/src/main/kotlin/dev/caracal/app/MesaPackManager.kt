@@ -16,6 +16,9 @@ internal data class MesaPackStatus(
     val hasVirtioIcd: Boolean,
     val hasTurnipIcd: Boolean,
     val sizeBytes: Long,
+    val bundledAvailable: Boolean = false,
+    val bundledVersion: String = "",
+    val installedSource: String = "",
 )
 
 /**
@@ -36,12 +39,14 @@ internal object MesaPackManager {
         val hasTurnip = File(mesaDir, TURNIP_ICD_REL).isFile
         val installed = hasVirtio || hasTurnip
         val manifestFile = File(rootfsDir, MESA_MANIFEST_REL)
-        val version =
+        val manifestText =
             if (manifestFile.isFile) {
-                parseVersionField(runCatching { manifestFile.readText(Charsets.UTF_8) }.getOrDefault(""))
+                runCatching { manifestFile.readText(Charsets.UTF_8) }.getOrDefault("")
             } else {
                 ""
             }
+        val version = parseJsonStringField(manifestText, "version")
+        val source = parseJsonStringField(manifestText, "source")
         val sizeBytes = if (mesaDir.isDirectory) directorySizeBytes(mesaDir) else 0L
         return MesaPackStatus(
             installed = installed,
@@ -49,6 +54,7 @@ internal object MesaPackManager {
             hasVirtioIcd = hasVirtio,
             hasTurnipIcd = hasTurnip,
             sizeBytes = sizeBytes,
+            installedSource = source,
         )
     }
 
@@ -99,6 +105,7 @@ internal object MesaPackManager {
         rootfsDir: File,
         expectedSha256: String? = null,
         version: String = "custom",
+        source: String = "custom",
     ): Result<MesaPackStatus> = runCatching {
         val targetDir = File(rootfsDir, MESA_INSTALL_REL)
         val stagingDir = File(rootfsDir, "$MESA_INSTALL_REL.staging")
@@ -116,8 +123,10 @@ internal object MesaPackManager {
                 throw SecurityException("Mesa pack SHA-256 mismatch: $actualSha")
             }
             val safeVer = version.replace("\\", "\\\\").replace("\"", "\\\"")
+            val safeSrc = source.replace("\\", "\\\\").replace("\"", "\\\"")
             val manifest =
-                """{"version":"$safeVer","sha256":"$actualSha","installPrefix":"$MESA_GUEST_PREFIX"}"""
+                """{"version":"$safeVer","sha256":"$actualSha","source":"$safeSrc",""" +
+                    """"installPrefix":"$MESA_GUEST_PREFIX"}"""
             File(stagingDir, "mesa-pack.json").writeText(manifest, Charsets.UTF_8)
             targetDir.deleteRecursively()
             if (!stagingDir.renameTo(targetDir)) {
@@ -193,6 +202,6 @@ internal object MesaPackManager {
     private fun directorySizeBytes(root: File): Long =
         root.walkTopDown().filter { it.isFile }.sumOf { it.length() }
 
-    private fun parseVersionField(json: String): String =
-        Regex(""""version"\s*:\s*"([^"]*)"""").find(json)?.groupValues?.getOrNull(1).orEmpty()
+    internal fun parseJsonStringField(json: String, key: String): String =
+        Regex(""""$key"\s*:\s*"([^"]*)"""").find(json)?.groupValues?.getOrNull(1).orEmpty()
 }

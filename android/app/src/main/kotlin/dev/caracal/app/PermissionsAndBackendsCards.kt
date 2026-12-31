@@ -300,8 +300,17 @@ private fun MesaGpuPackRow(
             val ver = status.version.ifBlank { stringResource(R.string.settings_mesa_custom_version) }
             val mb = formatBytesMb(status.sizeBytes)
             stringResource(R.string.settings_mesa_installed_summary, ver, drivers.ifBlank { "Vulkan" }, mb)
+        } else if (status.bundledAvailable) {
+            val ver = status.bundledVersion.ifBlank { stringResource(R.string.settings_mesa_custom_version) }
+            stringResource(R.string.settings_mesa_bundled_ready, ver)
         } else {
             stringResource(R.string.settings_mesa_not_installed)
+        }
+    val primaryActionRes =
+        if (status.bundledAvailable) {
+            R.string.settings_mesa_install_bundled
+        } else {
+            R.string.settings_mesa_download
         }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
@@ -319,7 +328,7 @@ private fun MesaGpuPackRow(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             FilledTonalButton(onClick = onDownload, shape = CircleShape) {
-                Text(text = stringResource(R.string.settings_mesa_download))
+                Text(text = stringResource(primaryActionRes))
             }
             OutlinedButton(onClick = onImport, shape = CircleShape) {
                 Text(text = stringResource(R.string.settings_mesa_import_local))

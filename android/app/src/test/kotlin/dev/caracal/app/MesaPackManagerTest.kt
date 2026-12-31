@@ -1,5 +1,7 @@
 package dev.caracal.app
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -142,6 +144,60 @@ class MesaPackManagerTest {
                 MesaPackManager.installFromTarGz(ByteArrayInputStream(badLinkArchive), rootfs).isFailure,
             )
             assertFalse(MesaPackManager.inspect(rootfs).installed)
+        } finally {
+            rootfs.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun bundledMesaSyncInstallsUpgradesAndPreservesCustomPack() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertFalse(BundledMesaPackInstaller.isBundled(context, HostArchitecture.ARM64))
+
+        val rootfs = Files.createTempDirectory("caracal-mesa-bundled-").toFile()
+        try {
+            File(rootfs, "etc/debian_version").apply {
+                parentFile?.mkdirs()
+                writeText("13.0\n")
+            }
+            val packV1 =
+                buildTarGz(
+                    listOf(
+                        TarFixture("share/vulkan/icd.d/virtio_icd.json", "{\"v\":1}", PosixTarIo.MODE_FILE),
+                    ),
+                )
+            val metaV1 = BundledMesaMeta("25.0.0", sha256Hex(packV1))
+            val installedV1 =
+                BundledMesaPackInstaller.syncFromStreams(rootfs, metaV1) { ByteArrayInputStream(packV1) }
+            assertTrue(installedV1.installed)
+            assertTrue(installedV1.bundledAvailable)
+            assertEquals("25.0.0", installedV1.version)
+            assertEquals(BundledMesaPackInstaller.SOURCE_BUNDLED, installedV1.installedSource)
+
+            val packV2 =
+                buildTarGz(
+                    listOf(
+                        TarFixture("share/vulkan/icd.d/virtio_icd.json", "{\"v\":2}", PosixTarIo.MODE_FILE),
+                    ),
+                )
+            val metaV2 = BundledMesaMeta("25.0.1", sha256Hex(packV2))
+            val upgraded =
+                BundledMesaPackInstaller.syncFromStreams(rootfs, metaV2) { ByteArrayInputStream(packV2) }
+            assertEquals("25.0.1", upgraded.version)
+            assertEquals(BundledMesaPackInstaller.SOURCE_BUNDLED, upgraded.installedSource)
+
+            MesaPackManager.installFromTarGz(
+                    ByteArrayInputStream(packV1),
+                    rootfs,
+                    expectedSha256 = sha256Hex(packV1),
+                    version = "custom-99",
+                    source = "custom",
+                )
+                .getOrThrow()
+            val preserved =
+                BundledMesaPackInstaller.syncFromStreams(rootfs, metaV2) { ByteArrayInputStream(packV2) }
+            assertEquals("custom-99", preserved.version)
+            assertEquals("custom", preserved.installedSource)
         } finally {
             rootfs.deleteRecursively()
         }
