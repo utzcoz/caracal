@@ -112,7 +112,8 @@ impl VulkanInfo {
     ) -> String {
         let safe_name = sanitize_caps_value(&self.device_name);
         let ahb = ahb_enabled && self.ahb_supported;
-        let turnip = crate::turnip::probe_turnip().as_caps_value();
+        let turnip = crate::turnip::probe_turnip_for_device(self.vendor_id, &self.device_name)
+            .as_caps_value();
         let exec = if vk_3d_ready {
             "vk_3d+ahb_sync"
         } else {

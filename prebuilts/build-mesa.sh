@@ -105,7 +105,6 @@ MESON_ARGS=(
     --prefix=/usr/local/lib/caracal/mesa
     -Dplatforms=wayland,x11
     -Dgallium-drivers=zink,swrast
-    -Dvulkan-drivers=freedreno,virtio
     -Dglx=dri
     -Degl=enabled
     -Dgles1=disabled
@@ -115,6 +114,18 @@ MESON_ARGS=(
     -Dllvm=disabled
     -Dbuild-tests=false
 )
+if [[ "${ARCH}" == "arm64" ]]; then
+    MESON_ARGS+=(
+        -Dvulkan-drivers=freedreno,virtio
+        -Dfreedreno-kmds=kgsl
+    )
+    VK_ICD_JSON=$'    "share/vulkan/icd.d/virtio_icd.json",\n    "share/vulkan/icd.d/freedreno_icd.json"'
+else
+    MESON_ARGS+=(
+        -Dvulkan-drivers=virtio
+    )
+    VK_ICD_JSON='    "share/vulkan/icd.d/virtio_icd.json"'
+fi
 
 if [[ -n "${CROSS_FILE:-}" ]]; then
     MESON_ARGS+=(--cross-file "${CROSS_FILE}")
@@ -166,8 +177,7 @@ cat > "${OUT_DIR}/mesa-manifest.json" <<EOF
   "sha256Xz": "${ARCHIVE_XZ_SHA}",
 ${EXPIRES_LINE}  "installPrefix": "/usr/local/lib/caracal/mesa",
   "vkIcdPaths": [
-    "share/vulkan/icd.d/virtio_icd.json",
-    "share/vulkan/icd.d/freedreno_icd.json"
+${VK_ICD_JSON}
   ]
 }
 EOF

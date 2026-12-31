@@ -7,6 +7,9 @@ pub const TURNIP_ENV_VAR: &str = "CARACAL_EXPERIMENTAL_TURNIP";
 /// Default Qualcomm KGSL character device node path.
 pub const KGSL_DEVICE_PATH: &str = "/dev/kgsl-3d0";
 
+/// Qualcomm PCI/Vulkan vendor ID used to gate automatic Turnip/KGSL probing.
+pub const QUALCOMM_VENDOR_ID: u32 = 0x5143;
+
 /// Result of the experimental opt-in Turnip/KGSL device probe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TurnipStatus {
@@ -75,6 +78,63 @@ pub fn probe_turnip_with(enabled: bool, path: &str) -> TurnipStatus {
         return TurnipStatus::Disabled;
     }
     probe_kgsl_path(path)
+}
+
+/// Extracts the numeric Adreno GPU model from a Vulkan `deviceName` string
+/// (e.g., `"Adreno (TM) 750"` -> `Some(750)`).
+pub fn parse_adreno_model(device_name: &str) -> Option<u32> {
+    let lower = device_name.to_ascii_lowercase();
+    let idx = lower.find("adreno")?;
+    let tail = &lower[idx + "adreno".len()..];
+    let digits: String = tail
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit())
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    if digits.is_empty() {
+        None
+    } else {
+        digits.parse::<u32>().ok()
+    }
+}
+
+/// Returns `true` for Qualcomm Adreno 6xx/7xx devices where Mesa Turnip over KGSL
+/// is prioritized ahead of Venus. Adreno 8xx stays on Venus via the host driver
+/// until Mesa Turnip support matures.
+pub fn is_supported_turnip_adreno(vendor_id: u32, device_name: &str) -> bool {
+    vendor_id == QUALCOMM_VENDOR_ID && matches!(parse_adreno_model(device_name), Some(600..=799))
+}
+
+/// Probes `path` using `env_val` override (`Some("0")` disables, `Some("1")` forces)
+/// or automatic Adreno 6xx/7xx detection when `env_val` is unset.
+pub fn probe_turnip_for_device_with(
+    env_val: Option<&str>,
+    vendor_id: u32,
+    device_name: &str,
+    path: &str,
+) -> TurnipStatus {
+    match env_val {
+        Some("0") => TurnipStatus::Disabled,
+        Some("1") => probe_kgsl_path(path),
+        _ => {
+            if is_supported_turnip_adreno(vendor_id, device_name) {
+                probe_kgsl_path(path)
+            } else {
+                TurnipStatus::Disabled
+            }
+        }
+    }
+}
+
+/// Runs the Turnip/KGSL probe automatically on supported Adreno 6xx/7xx devices,
+/// or as overridden by `CARACAL_EXPERIMENTAL_TURNIP` (`"0"` disables, `"1"` forces).
+pub fn probe_turnip_for_device(vendor_id: u32, device_name: &str) -> TurnipStatus {
+    probe_turnip_for_device_with(
+        env::var(TURNIP_ENV_VAR).ok().as_deref(),
+        vendor_id,
+        device_name,
+        KGSL_DEVICE_PATH,
+    )
 }
 
 /// Runs the experimental Turnip/KGSL probe if and only if `CARACAL_EXPERIMENTAL_TURNIP=1`.
@@ -152,6 +212,75 @@ mod tests {
         assert_eq!(
             classify_access_errno(libc::ENODEV),
             TurnipStatus::NotPresent
+        );
+    }
+
+    #[test]
+    fn parse_adreno_model_and_support_gate() {
+        assert_eq!(parse_adreno_model("Adreno (TM) 750"), Some(750));
+        assert_eq!(parse_adreno_model("Adreno 650"), Some(650));
+        assert_eq!(parse_adreno_model("Qualcomm Adreno(TM) 735"), Some(735));
+        assert_eq!(parse_adreno_model("Adreno (TM) 830"), Some(830));
+        assert_eq!(parse_adreno_model("Mali-G715 MC7"), None);
+
+        for name in [
+            "Adreno (TM) 619",
+            "Adreno 650",
+            "Adreno (TM) 740",
+            "Adreno (TM) 750",
+        ] {
+            assert!(is_supported_turnip_adreno(QUALCOMM_VENDOR_ID, name));
+        }
+        assert!(!is_supported_turnip_adreno(
+            QUALCOMM_VENDOR_ID,
+            "Adreno 540"
+        ));
+        assert!(!is_supported_turnip_adreno(
+            QUALCOMM_VENDOR_ID,
+            "Adreno (TM) 830"
+        ));
+        assert!(!is_supported_turnip_adreno(
+            QUALCOMM_VENDOR_ID,
+            "Adreno unknown"
+        ));
+        assert!(!is_supported_turnip_adreno(0x13b5, "Adreno 750"));
+    }
+
+    #[test]
+    fn probe_turnip_for_device_respects_auto_and_overrides() {
+        // Auto mode skips non-Qualcomm / Mali GPUs without touching the path.
+        assert_eq!(
+            probe_turnip_for_device_with(None, 0x13b5, "Mali-G715 MC7", "/dev/null"),
+            TurnipStatus::Disabled
+        );
+        // Auto mode probes supported Adreno 6xx/7xx GPUs.
+        assert_eq!(
+            probe_turnip_for_device_with(None, QUALCOMM_VENDOR_ID, "Adreno (TM) 750", "/dev/null"),
+            TurnipStatus::Available
+        );
+        assert_eq!(
+            probe_turnip_for_device_with(
+                None,
+                QUALCOMM_VENDOR_ID,
+                "Adreno (TM) 750",
+                "/dev/caracal-nonexistent-kgsl-3d0"
+            ),
+            TurnipStatus::NotPresent
+        );
+        // Explicit "0" disables even on supported Adreno 750.
+        assert_eq!(
+            probe_turnip_for_device_with(
+                Some("0"),
+                QUALCOMM_VENDOR_ID,
+                "Adreno (TM) 750",
+                "/dev/null"
+            ),
+            TurnipStatus::Disabled
+        );
+        // Explicit "1" forces probe even on non-Adreno GPUs.
+        assert_eq!(
+            probe_turnip_for_device_with(Some("1"), 0x13b5, "Mali-G715 MC7", "/dev/null"),
+            TurnipStatus::Available
         );
     }
 }
