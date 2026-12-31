@@ -59,20 +59,39 @@ class MesaPackManagerTest {
 
     private fun verifyMesaEnvAndRemove(rootfs: File) {
         assertTrue(MesaPackManager.hasHardwareVulkanIcd(rootfs, turnipEnabled = false))
-        val venusEnv = MesaPackManager.resolveMesaGpuEnv(rootfs, turnipEnabled = false)
+        val venusEnv =
+            MesaPackManager.resolveMesaGpuEnv(rootfs, turnipEnabled = false, venusSocketPresent = true)
         assertEquals(
             "/usr/local/lib/caracal/mesa/share/vulkan/icd.d/virtio_icd.json",
             venusEnv["VK_ICD_FILENAMES"],
         )
+        assertEquals("zink", venusEnv["GALLIUM_DRIVER"])
         assertEquals("zink", venusEnv["MESA_LOADER_DRIVER_OVERRIDE"])
+        assertEquals("vtest", venusEnv["VN_DEBUG"])
+        assertEquals("/run/caracal-host/caps/venus.sock", venusEnv["VTEST_SOCKET_NAME"])
         assertEquals("/usr/local/lib/caracal/mesa/lib", venusEnv["CARACAL_MESA_LIB_DIR"])
-        val turnipEnv = MesaPackManager.resolveMesaGpuEnv(rootfs, turnipEnabled = true)
+        val venusNoSock =
+            MesaPackManager.resolveMesaGpuEnv(rootfs, turnipEnabled = false, venusSocketPresent = false)
+        assertFalse(venusNoSock.containsKey("VN_DEBUG"))
+        assertFalse(venusNoSock.containsKey("VTEST_SOCKET_NAME"))
+        val turnipEnv =
+            MesaPackManager.resolveMesaGpuEnv(rootfs, turnipEnabled = true, venusSocketPresent = true)
         assertEquals(
             "/usr/local/lib/caracal/mesa/share/vulkan/icd.d/freedreno_icd.json",
             turnipEnv["VK_ICD_FILENAMES"],
         )
-        val quirkEnv = resolveQuirkLaunchEnv("qt-wayland", rootfs, turnipEnabled = false)
+        assertFalse(turnipEnv.containsKey("VN_DEBUG"))
+        assertFalse(turnipEnv.containsKey("VTEST_SOCKET_NAME"))
+        val quirkEnv =
+            resolveQuirkLaunchEnv(
+                "qt-wayland",
+                rootfs,
+                turnipEnabled = false,
+                venusSocketPresent = true,
+            )
         assertEquals(venusEnv["VK_ICD_FILENAMES"], quirkEnv["VK_ICD_FILENAMES"])
+        assertEquals("vtest", quirkEnv["VN_DEBUG"])
+        assertEquals("/run/caracal-host/caps/venus.sock", quirkEnv["VTEST_SOCKET_NAME"])
         assertFalse(quirkEnv.containsKey("LIBGL_ALWAYS_SOFTWARE"))
         val launchCmd =
             buildGuestLaunchCommand(

@@ -478,18 +478,18 @@ private object StoreRuntime {
             sharedDbusAvailable && File(env.rootfsDir, "usr/local/bin/caracal-xdg-portal").isFile
         val capsDir = File(env.appContext.filesDir, "run/caps").apply { mkdirs() }
         writeGuestThemeFile(env.appContext, xdgDir)
-        val portalSock = File(capsDir, "portal.sock")
+        val venusSocketPresent = File(capsDir, "venus.sock").exists()
         val binds = buildList {
             add(sessionDir.absolutePath to AppStoreManager.GUEST_SESSION_DIR)
             add(xdgDir.absolutePath to AppStoreManager.GUEST_XDG_DIR)
-            if (portalSock.exists()) {
-                add(portalSock.absolutePath to "${AppStoreManager.GUEST_CAPS_DIR}/portal.sock")
+            for (name in listOf("portal.sock", "venus.sock")) {
+                val sock = File(capsDir, name)
+                if (sock.exists()) add(sock.absolutePath to "${AppStoreManager.GUEST_CAPS_DIR}/$name")
             }
         }
         val pidPath = "${AppStoreManager.GUEST_SESSION_DIR}/${CompositorLifecycle.PID_FILE}"
         val turnipEnabled = BackendSelector.isTurnipEnabled(env.appContext)
         val hasVulkanIcd = MesaPackManager.hasHardwareVulkanIcd(env.rootfsDir, turnipEnabled)
-        val mesaEnv = MesaPackManager.resolveMesaGpuEnv(env.rootfsDir, turnipEnabled)
         val compositorEnv = buildMap {
             put("CARACAL_HOST_DIR", AppStoreManager.GUEST_SESSION_DIR)
             put("XDG_RUNTIME_DIR", AppStoreManager.GUEST_XDG_DIR)
@@ -498,28 +498,21 @@ private object StoreRuntime {
             put("PULSE_SERVER", GUEST_PULSE_SERVER)
             put("CARACAL_PRESENT_SWAPCHAIN", "1")
             resolveCompositorXkbLayout(env.appContext)?.let { put("CARACAL_XKB_LAYOUT", it) }
-            putAll(mesaEnv)
+            putAll(MesaPackManager.resolveMesaGpuEnv(env.rootfsDir, turnipEnabled, venusSocketPresent))
             if (xwaylandPresent) {
                 put("CARACAL_XWAYLAND", "1")
-                if (hasVulkanIcd) {
-                    put("CARACAL_XWAYLAND_GLAMOR", "1")
-                }
+                if (hasVulkanIcd) put("CARACAL_XWAYLAND_GLAMOR", "1")
             }
         }
-        val spec =
-            ShellLaunchSpec(
-                command =
-                    buildCompositorLaunchCommand(
-                        pidPath,
-                        compBin,
-                        audioBridgeAvailable,
-                        sharedDbusAvailable,
-                        portalDaemonAvailable,
-                    ),
-                binds = binds,
-                extraEnv = compositorEnv,
-                persona = TraceboxPersona.COMPOSITOR,
+        val command =
+            buildCompositorLaunchCommand(
+                pidPath,
+                compBin,
+                audioBridgeAvailable,
+                sharedDbusAvailable,
+                portalDaemonAvailable,
             )
+        val spec = ShellLaunchSpec(command, binds, compositorEnv, persona = TraceboxPersona.COMPOSITOR)
         CompositorLifecycle.process = startDetachedShell(env, spec, onOutput, "compositor")
         val connected = awaitCondition(COMPOSITOR_TIMEOUT_MS) { CaracalHostNative.nativeIsCtrlConnected() }
         if (connected && xwaylandPresent) {
@@ -543,7 +536,8 @@ private object StoreRuntime {
         val turnipEnabled = BackendSelector.isTurnipEnabled(env.appContext)
         val hasVulkanIcd = MesaPackManager.hasHardwareVulkanIcd(env.rootfsDir, turnipEnabled)
         val xwaylandPresent = File(env.rootfsDir, "usr/bin/Xwayland").isFile
-        val mesaEnv = MesaPackManager.resolveMesaGpuEnv(env.rootfsDir, turnipEnabled)
+        val venusSocketPresent = File(capsDir, "venus.sock").exists()
+        val mesaEnv = MesaPackManager.resolveMesaGpuEnv(env.rootfsDir, turnipEnabled, venusSocketPresent)
         val effectiveExec =
             resolveEffectiveLaunchExec(
                 resolved.exec,
@@ -581,6 +575,7 @@ private object StoreRuntime {
                             env.rootfsDir,
                             turnipEnabled,
                             exec = resolved.exec,
+                            venusSocketPresent = venusSocketPresent,
                         ),
                 persona = TraceboxPersona.USER,
             )
@@ -706,6 +701,7 @@ internal fun resolveCapabilityBinds(
 ): List<Pair<String, String>> = buildList {
     val allowed = buildList {
         add("gpu.sock")
+        add("venus.sock")
         add("portal.sock")
         if (cameraEnabled) add("camera.sock")
         if (usbEnabled) add("usb.sock")

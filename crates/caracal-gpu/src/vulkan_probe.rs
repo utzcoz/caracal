@@ -101,6 +101,15 @@ impl VulkanInfo {
     }
 
     pub fn caps_string_with_exec(&self, ahb_enabled: bool, vk_3d_ready: bool) -> String {
+        self.caps_string_with_features(ahb_enabled, vk_3d_ready, false)
+    }
+
+    pub fn caps_string_with_features(
+        &self,
+        ahb_enabled: bool,
+        vk_3d_ready: bool,
+        venus_vtest_ready: bool,
+    ) -> String {
         let safe_name = sanitize_caps_value(&self.device_name);
         let ahb = ahb_enabled && self.ahb_supported;
         let turnip = crate::turnip::probe_turnip().as_caps_value();
@@ -109,8 +118,13 @@ impl VulkanInfo {
         } else {
             "ahb_sync"
         };
+        let venus = if venus_vtest_ready {
+            "ready"
+        } else {
+            "unavailable"
+        };
         format!(
-            "vulkan={};device={};ahb={};api={};vendor=0x{:04x};devid=0x{:04x};turnip={};execbuffer={exec}",
+            "vulkan={};device={};ahb={};api={};vendor=0x{:04x};devid=0x{:04x};turnip={};execbuffer={exec};venus_vtest={venus}",
             self.vulkan,
             safe_name,
             ahb,
@@ -316,9 +330,13 @@ mod tests {
         assert!(caps.contains(";ahb="));
         assert!(caps.contains(";turnip="));
         assert!(caps.contains(";execbuffer=ahb_sync"));
+        assert!(caps.contains(";venus_vtest=unavailable"));
         assert!(info
             .caps_string_with_exec(false, true)
             .contains(";execbuffer=vk_3d+ahb_sync"));
+        let full = info.caps_string_with_features(false, true, true);
+        assert!(full.contains(";execbuffer=vk_3d+ahb_sync"));
+        assert!(full.contains(";venus_vtest=ready"));
     }
 
     #[test]

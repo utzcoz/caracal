@@ -60,13 +60,18 @@ internal object MesaPackManager {
         return sysVirtio || packVirtio || packTurnip
     }
 
-    fun resolveMesaGpuEnv(rootfsDir: File, turnipEnabled: Boolean): Map<String, String> = buildMap {
+    fun resolveMesaGpuEnv(
+        rootfsDir: File,
+        turnipEnabled: Boolean,
+        venusSocketPresent: Boolean = false,
+    ): Map<String, String> = buildMap {
         val mesaDir = File(rootfsDir, MESA_INSTALL_REL)
         val turnipIcd = File(mesaDir, TURNIP_ICD_REL)
         val virtioIcd = File(mesaDir, VIRTIO_ICD_REL)
+        val useTurnip = turnipEnabled && turnipIcd.isFile
         val chosenIcd =
             when {
-                turnipEnabled && turnipIcd.isFile -> "$MESA_GUEST_PREFIX/$TURNIP_ICD_REL"
+                useTurnip -> "$MESA_GUEST_PREFIX/$TURNIP_ICD_REL"
                 virtioIcd.isFile -> "$MESA_GUEST_PREFIX/$VIRTIO_ICD_REL"
                 else -> null
             }
@@ -74,8 +79,18 @@ internal object MesaPackManager {
             put("VK_ICD_FILENAMES", chosenIcd)
             put("LIBGL_DRIVERS_PATH", "$MESA_GUEST_PREFIX/lib/dri")
             put("EGL_VENDOR_LIBRARY_FILENDIRS", "$MESA_GUEST_PREFIX/share/glvnd/egl_vendor.d")
+            put("GALLIUM_DRIVER", "zink")
             put("MESA_LOADER_DRIVER_OVERRIDE", "zink")
             put("CARACAL_MESA_LIB_DIR", "$MESA_GUEST_PREFIX/lib")
+            if (!useTurnip && venusSocketPresent) {
+                put("VN_DEBUG", "vtest")
+                put("VTEST_SOCKET_NAME", "${AppStoreManager.GUEST_CAPS_DIR}/venus.sock")
+            }
+        } else if (File(rootfsDir, SYS_VIRTIO_ICD_REL).isFile && venusSocketPresent) {
+            put("GALLIUM_DRIVER", "zink")
+            put("MESA_LOADER_DRIVER_OVERRIDE", "zink")
+            put("VN_DEBUG", "vtest")
+            put("VTEST_SOCKET_NAME", "${AppStoreManager.GUEST_CAPS_DIR}/venus.sock")
         }
     }
 

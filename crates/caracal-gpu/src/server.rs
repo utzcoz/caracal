@@ -15,18 +15,19 @@ use caracal_proto::{
     Cr3dDispatchCmd, Cr3dDrawCmd, GpuReq, GpuResp, CARACAL_DMABUF_TOKEN_MASK, CR3D_OP_BLIT,
     CR3D_OP_CLEAR, CR3D_OP_CREATE_SHADER, CR3D_OP_DESTROY_SHADER, CR3D_OP_DISPATCH_COMPUTE,
     CR3D_OP_DRAW, CR3D_STAGE_COMPUTE, CR3D_STAGE_FRAGMENT, CR3D_STAGE_VERTEX,
-    GPU_EXEC_CAP_AHB_SYNC, GPU_EXEC_CAP_VK_BLIT, GPU_EXEC_CAP_VK_CLEAR, GPU_EXEC_CAP_VK_COMPUTE,
-    GPU_EXEC_CAP_VK_GRAPHICS, GPU_FLAG_DAMAGE_RECT, GPU_FLAG_EXPORT_TOKEN, GPU_FLAG_RELEASE_TOKEN,
-    GPU_FLAG_RETURN_FENCE, GPU_MAX_PAYLOAD, GPU_OP_CONTEXT_INIT, GPU_OP_EXECBUFFER,
-    GPU_OP_EXPORT_AHB, GPU_OP_EXPORT_BLOB, GPU_OP_GET_CAPS, GPU_OP_GET_PARAM, GPU_OP_IMPORT_AHB,
-    GPU_OP_IMPORT_FD, GPU_OP_PING, GPU_OP_RESOURCE_CREATE_3D, GPU_OP_RESOURCE_CREATE_BLOB,
-    GPU_OP_RESOURCE_INFO, GPU_OP_RESOURCE_UNREF, GPU_OP_TRANSFER_FROM_HOST,
-    GPU_OP_TRANSFER_TO_HOST, GPU_OP_WAIT, GPU_PARAM_AHB_SUPPORTED, GPU_PARAM_EXECBUFFER_CAPS,
-    GPU_PARAM_MAX_CONTEXTS, GPU_PARAM_MAX_RESOURCES, GPU_PARAM_VULKAN_API, GPU_RESP_FLAG_HAS_FENCE,
-    GPU_STATUS_ERR_INVALID, GPU_STATUS_ERR_NOMEM, GPU_STATUS_ERR_UNSUPPORTED, GPU_STATUS_OK,
-    MAGIC_CR3D, MAGIC_GPU, PROTO_VERSION,
+    GPU_EXEC_CAP_AHB_SYNC, GPU_EXEC_CAP_VENUS_VTEST, GPU_EXEC_CAP_VK_BLIT, GPU_EXEC_CAP_VK_CLEAR,
+    GPU_EXEC_CAP_VK_COMPUTE, GPU_EXEC_CAP_VK_GRAPHICS, GPU_FLAG_DAMAGE_RECT, GPU_FLAG_EXPORT_TOKEN,
+    GPU_FLAG_RELEASE_TOKEN, GPU_FLAG_RETURN_FENCE, GPU_MAX_PAYLOAD, GPU_OP_CONTEXT_INIT,
+    GPU_OP_EXECBUFFER, GPU_OP_EXPORT_AHB, GPU_OP_EXPORT_BLOB, GPU_OP_GET_CAPS, GPU_OP_GET_PARAM,
+    GPU_OP_IMPORT_AHB, GPU_OP_IMPORT_FD, GPU_OP_PING, GPU_OP_RESOURCE_CREATE_3D,
+    GPU_OP_RESOURCE_CREATE_BLOB, GPU_OP_RESOURCE_INFO, GPU_OP_RESOURCE_UNREF,
+    GPU_OP_TRANSFER_FROM_HOST, GPU_OP_TRANSFER_TO_HOST, GPU_OP_WAIT, GPU_PARAM_AHB_SUPPORTED,
+    GPU_PARAM_EXECBUFFER_CAPS, GPU_PARAM_MAX_CONTEXTS, GPU_PARAM_MAX_RESOURCES,
+    GPU_PARAM_VULKAN_API, GPU_RESP_FLAG_HAS_FENCE, GPU_STATUS_ERR_INVALID, GPU_STATUS_ERR_NOMEM,
+    GPU_STATUS_ERR_UNSUPPORTED, GPU_STATUS_OK, MAGIC_CR3D, MAGIC_GPU, PROTO_VERSION,
 };
 
+use crate::venus_vtest::VenusVtestBridge;
 use crate::vk_exec::VkExecutor;
 use crate::vulkan_probe::{probe_vulkan, VulkanInfo};
 
@@ -926,6 +927,7 @@ pub struct GpuServer {
     sock_path: PathBuf,
     shared: Arc<SharedState>,
     accept_thread: Option<JoinHandle<()>>,
+    venus_bridge: Option<VenusVtestBridge>,
 }
 
 impl GpuServer {
@@ -941,6 +943,11 @@ impl GpuServer {
         } else {
             None
         };
+        let venus_bridge = if gpu_info.vulkan {
+            VenusVtestBridge::try_start(dir)
+        } else {
+            None
+        };
         let mut execbuffer_caps = GPU_EXEC_CAP_AHB_SYNC;
         if vk_exec.is_some() {
             execbuffer_caps |= GPU_EXEC_CAP_VK_CLEAR
@@ -948,8 +955,15 @@ impl GpuServer {
                 | GPU_EXEC_CAP_VK_GRAPHICS
                 | GPU_EXEC_CAP_VK_COMPUTE;
         }
+        if venus_bridge.is_some() {
+            execbuffer_caps |= GPU_EXEC_CAP_VENUS_VTEST;
+        }
         let effective_ahb = use_ahb && gpu_info.ahb_supported;
-        let caps_string = gpu_info.caps_string_with_exec(effective_ahb, vk_exec.is_some());
+        let caps_string = gpu_info.caps_string_with_features(
+            effective_ahb,
+            vk_exec.is_some(),
+            venus_bridge.is_some(),
+        );
         let summary = caps_string.clone();
 
         let shared = Arc::new(SharedState {
@@ -970,10 +984,14 @@ impl GpuServer {
 
         let accept_shared = Arc::clone(&shared);
         let accept_sock_path = sock_path.clone();
+        let mut venus_holder = venus_bridge;
         let accept_thread = thread::Builder::new()
             .name(String::from("caracal-gpu-accept"))
             .spawn(move || accept_loop(listen_fd, accept_shared, &accept_sock_path))
             .map_err(|_| {
+                if let Some(ref mut vb) = venus_holder {
+                    vb.stop();
+                }
                 unsafe {
                     libc::close(listen_fd);
                 }
@@ -985,6 +1003,7 @@ impl GpuServer {
             sock_path,
             shared,
             accept_thread: Some(accept_thread),
+            venus_bridge: venus_holder,
         })
     }
 
@@ -1016,6 +1035,9 @@ impl GpuServer {
         self.shared.stop_flag.store(true, Ordering::Release);
         if let Some(handle) = self.accept_thread.take() {
             let _ = handle.join();
+        }
+        if let Some(mut vb) = self.venus_bridge.take() {
+            vb.stop();
         }
         unlink_quiet(&self.sock_path);
     }

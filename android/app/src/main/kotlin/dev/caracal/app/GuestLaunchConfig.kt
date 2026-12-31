@@ -149,11 +149,12 @@ internal fun resolveQuirkLaunchEnv(
     rootfsDir: File,
     turnipEnabled: Boolean = false,
     exec: String = "",
+    venusSocketPresent: Boolean = false,
 ): Map<String, String> = buildMap {
     val hasHardwareVulkanIcd = MesaPackManager.hasHardwareVulkanIcd(rootfsDir, turnipEnabled)
     val xwaylandPresent = File(rootfsDir, "usr/bin/Xwayland").isFile
     val useSoftwareX11 = usesSoftwareX11Fallback(exec, hasHardwareVulkanIcd, xwaylandPresent)
-    putAll(MesaPackManager.resolveMesaGpuEnv(rootfsDir, turnipEnabled))
+    putAll(MesaPackManager.resolveMesaGpuEnv(rootfsDir, turnipEnabled, venusSocketPresent))
     when (quirkProfile) {
         "qt-wayland" -> {
             put("QT_QPA_PLATFORM", "wayland;xcb")

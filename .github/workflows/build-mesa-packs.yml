@@ -1,0 +1,99 @@
+name: Build Mesa Packs
+
+on:
+  workflow_dispatch:
+    inputs:
+      mesa_version:
+        description: "Mesa version to build"
+        required: false
+        default: "25.0.0"
+        type: string
+      mesa_sha256:
+        description: "Pinned SHA-256 of mesa-<version>.tar.xz"
+        required: false
+        default: "96a53501fd59679654273258c6c6a1055a20e352ee1429f0b123516c7190e5b0"
+        type: string
+      sign_kid:
+        description: "Optional Ed25519 keyring key ID (emits kid:<id>:<b64>)"
+        required: false
+        default: ""
+        type: string
+      expires_at:
+        description: "Optional ISO-8601 UTC manifest expiry (expiresAt)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-mesa:
+    name: Build Mesa (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    container:
+      image: debian:trixie-slim
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            bison build-essential ca-certificates curl flex git libdrm-dev libelf-dev \
+            libexpat1-dev libwayland-dev libwayland-egl-backend-dev libx11-dev \
+            libx11-xcb-dev libxcb-dri2-0-dev libxcb-dri3-dev libxcb-glx0-dev \
+            libxcb-present-dev libxcb-randr0-dev libxcb-shm0-dev libxcb-sync-dev \
+            libxcb-xfixes0-dev libxext-dev libxfixes-dev libxshmfence-dev libxxf86vm-dev \
+            libzstd-dev meson ninja-build openssl pkg-config python3 python3-mako \
+            python3-packaging python3-yaml wayland-protocols xz-utils zlib1g-dev \
+            binutils tar
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build MIT-only Mesa pack
+        env:
+          MESA_VERSION: ${{ inputs.mesa_version }}
+          MESA_SHA256: ${{ inputs.mesa_sha256 }}
+          MESA_SIGN_KID: ${{ inputs.sign_kid }}
+          MESA_MANIFEST_EXPIRES_AT: ${{ inputs.expires_at }}
+          MESA_SIGN_KEY_PEM: ${{ secrets.MESA_SIGN_KEY_PEM }}
+        run: |
+          KEY_FILE=""
+          cleanup() {
+            if [[ -n "${KEY_FILE}" && -f "${KEY_FILE}" ]]; then
+              rm -f "${KEY_FILE}"
+            fi
+          }
+          trap cleanup EXIT
+          if [[ -n "${MESA_SIGN_KEY_PEM:-}" ]]; then
+            KEY_FILE="$(mktemp)"
+            chmod 0600 "${KEY_FILE}"
+            printf '%s\n' "${MESA_SIGN_KEY_PEM}" > "${KEY_FILE}"
+            export MESA_SIGN_KEY="${KEY_FILE}"
+          fi
+          ./prebuilts/build-mesa.sh "${{ matrix.arch }}"
+          OUT_DIR="prebuilts/out/mesa-${{ matrix.arch }}"
+          cp "${OUT_DIR}/mesa-manifest.json" "${OUT_DIR}/mesa-manifest-${{ matrix.arch }}.json"
+          if [[ -f "${OUT_DIR}/mesa-manifest.json.sig" ]]; then
+            cp "${OUT_DIR}/mesa-manifest.json.sig" "${OUT_DIR}/mesa-manifest-${{ matrix.arch }}.json.sig"
+          fi
+
+      - name: Upload Mesa pack artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: caracal-mesa-${{ inputs.mesa_version }}-${{ matrix.arch }}
+          if-no-files-found: error
+          path: |
+            prebuilts/out/mesa-${{ matrix.arch }}/caracal-mesa-*.tar.gz
+            prebuilts/out/mesa-${{ matrix.arch }}/caracal-mesa-*.tar.xz
+            prebuilts/out/mesa-${{ matrix.arch }}/mesa-manifest-${{ matrix.arch }}.json
+            prebuilts/out/mesa-${{ matrix.arch }}/mesa-manifest-${{ matrix.arch }}.json.sig
+            prebuilts/out/mesa-${{ matrix.arch }}/SHA256SUMS

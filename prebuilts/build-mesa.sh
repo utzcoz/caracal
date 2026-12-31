@@ -7,15 +7,17 @@ set -euo pipefail
 # Usage:
 #   MESA_VERSION=25.0.0 MESA_SHA256=<64-hex> ./prebuilts/build-mesa.sh [amd64|arm64]
 # Optional env:
-#   MESA_SRC_DIR   Use an existing unpacked Mesa source tree instead of downloading.
-#   CROSS_FILE     Path to a Meson cross file when cross-compiling.
-#   OUT_DIR        Output artifact directory (default: prebuilts/out/mesa-<arch>).
-#   MESA_SIGN_KEY  Optional path to an Ed25519 private key PEM to emit mesa-manifest.json.sig.
+#   MESA_SRC_DIR             Use an existing unpacked Mesa source tree instead of downloading.
+#   CROSS_FILE               Path to a Meson cross file when cross-compiling.
+#   OUT_DIR                  Output artifact directory (default: prebuilts/out/mesa-<arch>).
+#   MESA_SIGN_KEY            Optional path to an Ed25519 private key PEM to emit .sig.
+#   MESA_SIGN_KID            Optional keyring key ID (emits kid:<id>:<base64> signature format).
+#   MESA_MANIFEST_EXPIRES_AT Optional ISO-8601 UTC expiry emitted as "expiresAt" in manifest.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ARCH="${1:-arm64}"
 MESA_VERSION="${MESA_VERSION:-25.0.0}"
-MESA_SHA256="${MESA_SHA256:-REPLACE_WITH_PINNED_MESA_TARBALL_SHA256}"
+MESA_SHA256="${MESA_SHA256:-96a53501fd59679654273258c6c6a1055a20e352ee1429f0b123516c7190e5b0}"
 OUT_DIR="${OUT_DIR:-${SCRIPT_DIR}/out/mesa-${ARCH}}"
 WORK_DIR="${WORK_DIR:-${SCRIPT_DIR}/work/mesa-${ARCH}}"
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1735689600}"
@@ -136,6 +138,10 @@ printf '%s\n%s\n' "${SHA_XZ_LINE}" "${SHA_GZ_LINE}" | tee "${OUT_DIR}/SHA256SUMS
 ARCHIVE_XZ_SHA="${SHA_XZ_LINE%% *}"
 ARCHIVE_GZ_SHA="${SHA_GZ_LINE%% *}"
 ARCHIVE_GZ_BYTES="$(wc -c < "${ARCHIVE_GZ}" | tr -d '[:space:]')"
+EXPIRES_LINE=""
+if [[ -n "${MESA_MANIFEST_EXPIRES_AT:-}" ]]; then
+    EXPIRES_LINE="  \"expiresAt\": \"${MESA_MANIFEST_EXPIRES_AT}\","$'\n'
+fi
 cat > "${OUT_DIR}/mesa-manifest.json" <<EOF
 {
   "version": "${MESA_VERSION}",
@@ -145,7 +151,7 @@ cat > "${OUT_DIR}/mesa-manifest.json" <<EOF
   "sizeBytes": ${ARCHIVE_GZ_BYTES},
   "archiveXz": "caracal-mesa-${MESA_VERSION}-${ARCH}.tar.xz",
   "sha256Xz": "${ARCHIVE_XZ_SHA}",
-  "installPrefix": "/usr/local/lib/caracal/mesa",
+${EXPIRES_LINE}  "installPrefix": "/usr/local/lib/caracal/mesa",
   "vkIcdPaths": [
     "share/vulkan/icd.d/virtio_icd.json",
     "share/vulkan/icd.d/freedreno_icd.json"
@@ -157,9 +163,13 @@ if [[ -n "${MESA_SIGN_KEY:-}" ]]; then
         echo "error: MESA_SIGN_KEY file not found: ${MESA_SIGN_KEY}" >&2
         exit 1
     fi
-    openssl pkeyutl -sign -inkey "${MESA_SIGN_KEY}" -rawin \
-        -in "${OUT_DIR}/mesa-manifest.json" | openssl base64 -A > "${OUT_DIR}/mesa-manifest.json.sig"
-    printf '\n' >> "${OUT_DIR}/mesa-manifest.json.sig"
+    SIG_B64="$(openssl pkeyutl -sign -inkey "${MESA_SIGN_KEY}" -rawin \
+        -in "${OUT_DIR}/mesa-manifest.json" | openssl base64 -A)"
+    if [[ -n "${MESA_SIGN_KID:-}" ]]; then
+        printf 'kid:%s:%s\n' "${MESA_SIGN_KID}" "${SIG_B64}" > "${OUT_DIR}/mesa-manifest.json.sig"
+    else
+        printf '%s\n' "${SIG_B64}" > "${OUT_DIR}/mesa-manifest.json.sig"
+    fi
     echo "Signed: ${OUT_DIR}/mesa-manifest.json.sig"
 fi
 echo "Done: ${ARCHIVE_XZ} and ${ARCHIVE_GZ}"
