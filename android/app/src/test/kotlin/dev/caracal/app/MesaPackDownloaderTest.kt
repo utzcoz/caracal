@@ -153,10 +153,11 @@ class MesaPackDownloaderTest {
             serveHttp(routes) { baseUrl ->
                 res =
                     MesaPackDownloader.downloadAndInstall(
-                        "$baseUrl/mesa-manifest-arm64.json",
-                        pubB64,
-                        rootfs,
-                        DebianMirrorSelection.DEFAULT,
+                        manifestUrl = "$baseUrl/mesa-manifest-arm64.json",
+                        pubkeyBase64 = pubB64,
+                        rootfsDir = rootfs,
+                        mirrorSelection = DebianMirrorSelection.DEFAULT,
+                        allowLoopbackHttp = true,
                     )
                 if (res.isFailure) {
                     assertFalse(MesaPackManager.inspect(rootfs).installed)

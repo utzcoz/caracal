@@ -10,6 +10,7 @@ object CatalogManager {
     const val ASSET_CATALOG_JSON = "catalog/catalog.json"
     const val ASSET_CATALOG_SIG = "catalog/catalog.sig"
     const val ASSET_PUBKEY = "catalog/pubkey.ed25519"
+    const val ASSET_KEYRING = "catalog/keyring.json"
     private const val HASH_PRIME = 31
 
     data class ArchPackageSpec(
@@ -87,12 +88,18 @@ object CatalogManager {
         }
     }
 
+    fun loadBundledKeyring(context: Context): Ed25519Keyring = runCatching {
+        Ed25519Keyring.fromJson(readAssetBytes(context, ASSET_KEYRING).toString(Charsets.UTF_8))
+    }
+        .getOrElse {
+            Ed25519Keyring.fromSingleKey(readAssetBytes(context, ASSET_PUBKEY).toString(Charsets.UTF_8))
+        }
+
     @Throws(IOException::class, SecurityException::class, JSONException::class)
     fun loadVerifiedCatalog(context: Context): VerifiedCatalog {
         val rawJson = readAssetBytes(context, ASSET_CATALOG_JSON)
         val sigBase64 = readAssetBytes(context, ASSET_CATALOG_SIG).toString(Charsets.UTF_8)
-        val pubkeyBase64 = readAssetBytes(context, ASSET_PUBKEY).toString(Charsets.UTF_8)
-        val keyring = Ed25519Keyring.fromSingleKey(pubkeyBase64)
+        val keyring = loadBundledKeyring(context)
         if (!keyring.verify(rawJson, sigBase64)) {
             throw SecurityException("Catalog Ed25519 signature verification failed")
         }

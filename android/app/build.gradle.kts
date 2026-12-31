@@ -153,7 +153,7 @@ val catalogAssetsOut = layout.buildDirectory.dir("generated/catalogAssets")
 val copyCatalogAssets =
     tasks.register<Copy>("copyCatalogAssets") {
         from(rootProject.file("../catalog")) {
-            include("catalog.json", "catalog.sig", "pubkey.ed25519")
+            include("catalog.json", "catalog.sig", "pubkey.ed25519", "keyring.json")
         }
         into(catalogAssetsOut.map { it.dir("catalog") })
     }
@@ -162,7 +162,12 @@ val rootfsManifestAssetsOut = layout.buildDirectory.dir("generated/rootfsManifes
 val copyRootfsManifestAssets =
     tasks.register<Copy>("copyRootfsManifestAssets") {
         from(rootProject.file("../prebuilts")) {
-            include("rootfs-manifest.json", "rootfs-manifest.sig", "rootfs-pubkey.ed25519")
+            include(
+                "rootfs-manifest.json",
+                "rootfs-manifest.sig",
+                "rootfs-pubkey.ed25519",
+                "rootfs-keyring.json",
+            )
         }
         into(rootfsManifestAssetsOut.map { it.dir("rootfs") })
     }

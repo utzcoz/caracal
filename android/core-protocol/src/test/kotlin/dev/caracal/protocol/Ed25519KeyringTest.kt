@@ -4,7 +4,9 @@ import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.Signature
 import java.util.Base64
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -71,5 +73,29 @@ class Ed25519KeyringTest {
         assertFalse(ManifestFreshnessPolicy.validateAntiRollback(1L, 2L, "2099-01-01T00:00:00Z", nowMs))
         assertFalse(ManifestFreshnessPolicy.validateAntiRollback(3L, 2L, "2020-01-01T00:00:00Z", nowMs))
         assertFalse(ManifestFreshnessPolicy.validateAntiRollback(3L, 2L, "not-a-timestamp", nowMs))
+    }
+
+    @Test
+    fun parsesMultiKeyJsonAndRejectsInvalidOrEmptyKeyring() {
+        val json =
+            """
+            {
+              "keys": {
+                "default": "MCowBQYDK2VwAyEAT7cz/+q7MlwLsPC3iyfOjY75VAk8yK3bO7+5KDHEiu0=",
+                "next": "MCowBQYDK2VwAyEAKkc13PKR9s+mu1zZCmm1i3rV/bw9IC73m/6crjSmCvo="
+              },
+              "revokedKeyIds": ["default"]
+            }
+            """
+                .trimIndent()
+        val ring = Ed25519Keyring.fromJson(json)
+        assertEquals(2, ring.keysById.size)
+        assertEquals(setOf("default"), ring.revokedKeyIds)
+        assertThrows(IllegalArgumentException::class.java) {
+            Ed25519Keyring.fromJson("""{"keys":{}}""")
+        }
+        assertThrows(IllegalStateException::class.java) {
+            Ed25519Keyring.fromJson("""{"revokedKeyIds":[]}""")
+        }
     }
 }

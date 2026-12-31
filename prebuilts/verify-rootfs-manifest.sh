@@ -76,4 +76,26 @@ for pack_id, pack in runtime_packs.items():
 PY
 fi
 
+KEYRING_FILE="${PREBUILTS_DIR}/rootfs-keyring.json"
+if [ -f "$KEYRING_FILE" ] && command -v python3 >/dev/null 2>&1; then
+  python3 - "$KEYRING_FILE" "$PUBKEY_FILE" <<'PY'
+import json
+import sys
+
+keyring_path, pubkey_path = sys.argv[1], sys.argv[2]
+with open(keyring_path, "r", encoding="utf-8") as fh:
+    doc = json.load(fh)
+with open(pubkey_path, "r", encoding="utf-8") as fh:
+    pubkey = fh.read().strip()
+
+keys = doc.get("keys")
+revoked = set(doc.get("revokedKeyIds", []))
+if not isinstance(keys, dict) or not keys:
+    raise SystemExit("verify-rootfs-manifest: rootfs-keyring.json must define non-empty 'keys'")
+matching = [kid for kid, val in keys.items() if str(val).strip() == pubkey and kid not in revoked]
+if not matching:
+    raise SystemExit("verify-rootfs-manifest: rootfs-pubkey.ed25519 missing or revoked in keyring")
+PY
+fi
+
 echo "verify-rootfs-manifest: OK (${MANIFEST_FILE})"

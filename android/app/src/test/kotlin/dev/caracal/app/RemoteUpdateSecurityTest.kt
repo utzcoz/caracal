@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import dev.caracal.protocol.Ed25519Keyring
 import java.io.File
+import java.io.IOException
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.Signature
@@ -125,5 +126,58 @@ class RemoteUpdateSecurityTest {
         val manifest = candidates.first { it.isFile }.readText()
         assertTrue(manifest.contains("androidx.core.content.FileProvider"))
         assertTrue(manifest.contains("\${applicationId}.fileprovider"))
+    }
+
+    @Test
+    fun mesaPackDownloaderEnforcesKeyringExpiryAndHttpsRedirects() {
+        val kp = genKeyPair()
+        val ring = Ed25519Keyring.fromSingleKey(spkiBase64(kp), "gpu1")
+        val sha = "b".repeat(64)
+        val json =
+            """{"version":"25.0.0","arch":"arm64","archive":"mesa.tar.gz",""" +
+                """"sha256":"$sha","sizeBytes":1024,"expiresAt":"2099-01-01T00:00:00Z"}"""
+        val bytes = json.toByteArray(Charsets.UTF_8)
+        val sig = signKid(kp, "gpu1", bytes)
+
+        val parsed = MesaPackDownloader.verifyMesaManifest(bytes, sig, ring, 1_800_000_000_000L)
+        assertEquals("25.0.0", parsed.version)
+
+        var expired = false
+        try {
+            MesaPackDownloader.verifyMesaManifest(bytes, sig, ring, 4_200_000_000_000L)
+        } catch (_: SecurityException) {
+            expired = true
+        }
+        assertTrue(expired)
+
+        assertEquals(
+            "https://dl.example/mesa/v2.json",
+            MesaPackDownloader.resolveHttpsRedirect("https://dl.example/mesa/v1.json", "v2.json"),
+        )
+        var downgradeRejected = false
+        try {
+            MesaPackDownloader.resolveHttpsRedirect(
+                "https://dl.example/v1.json",
+                "http://bad.example/v1.json",
+            )
+        } catch (_: IOException) {
+            downgradeRejected = true
+        }
+        assertTrue(downgradeRejected)
+    }
+
+    @Test
+    fun checkedInKeyringsMatchPinnedPublicKeys() {
+        val catDir =
+            listOf(File("catalog"), File("../catalog"), File("../../catalog")).first { it.isDirectory }
+        val catKeyring = Ed25519Keyring.fromJson(File(catDir, "keyring.json").readText())
+        val catPub = File(catDir, "pubkey.ed25519").readText().trim()
+        assertTrue(catKeyring.keysById.values.contains(catPub))
+
+        val preDir =
+            listOf(File("prebuilts"), File("../prebuilts"), File("../../prebuilts")).first { it.isDirectory }
+        val rootfsKeyring = Ed25519Keyring.fromJson(File(preDir, "rootfs-keyring.json").readText())
+        val rootfsPub = File(preDir, "rootfs-pubkey.ed25519").readText().trim()
+        assertTrue(rootfsKeyring.keysById.values.contains(rootfsPub))
     }
 }

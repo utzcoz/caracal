@@ -1,10 +1,13 @@
 package dev.caracal.backend.tracebox
 
 import android.content.Context
-import dev.caracal.protocol.Ed25519SignatureVerifier
+import dev.caracal.protocol.Ed25519Keyring
+import dev.caracal.protocol.ManifestFreshnessPolicy
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
+import java.util.Locale
 
 data class SignedArtifactEntry(
     val format: String,
@@ -39,6 +42,7 @@ data class VerifiedRootfsManifest(
     val protoVersion: Int,
     val baseImages: Map<String, BaseImageEntry>,
     val runtimePacks: Map<String, RuntimePackEntry>,
+    val expiresAt: String? = null,
 )
 
 /**
@@ -49,32 +53,59 @@ object RootfsManifest {
     const val ASSET_MANIFEST_JSON = "rootfs/rootfs-manifest.json"
     const val ASSET_MANIFEST_SIG = "rootfs/rootfs-manifest.sig"
     const val ASSET_PUBKEY = "rootfs/rootfs-pubkey.ed25519"
+    const val ASSET_KEYRING = "rootfs/rootfs-keyring.json"
     const val DEFAULT_BASE_IMAGE_ID = "debian-13-trixie"
     const val DEFAULT_CHUNK_BYTES = 4L * 1024L * 1024L
     private const val MAX_MANIFEST_BYTES = 256 * 1024
-    private const val CONNECT_TIMEOUT_MS = 15_000
-    private const val READ_TIMEOUT_MS = 20_000
-    private const val HTTP_OK_START = 200
-    private const val HTTP_OK_END = 299
 
     @Throws(SecurityException::class, IllegalArgumentException::class)
     fun verifyAndParse(
         rawJson: ByteArray,
         sigBase64: String,
         pubkeyBase64: String,
+    ): VerifiedRootfsManifest =
+        verifyAndParse(
+            rawJson = rawJson,
+            sigValue = sigBase64,
+            keyring = Ed25519Keyring.fromSingleKey(pubkeyBase64),
+        )
+
+    @Throws(SecurityException::class, IllegalArgumentException::class)
+    fun verifyAndParse(
+        rawJson: ByteArray,
+        sigValue: String,
+        keyring: Ed25519Keyring,
+        minVersion: Int = 1,
+        nowEpochMs: Long = System.currentTimeMillis(),
     ): VerifiedRootfsManifest {
-        if (!Ed25519SignatureVerifier.verifyBase64(rawJson, sigBase64, pubkeyBase64)) {
+        if (!keyring.verify(rawJson, sigValue)) {
             throw SecurityException("Rootfs manifest Ed25519 signature verification failed")
         }
-        return RootfsManifestParser.parseVerifiedJson(rawJson.toString(Charsets.UTF_8))
+        val manifest = RootfsManifestParser.parseVerifiedJson(rawJson.toString(Charsets.UTF_8))
+        val fresh =
+            ManifestFreshnessPolicy.validateAntiRollback(
+                candidateVersion = manifest.manifestVersion.toLong(),
+                minAllowedVersion = minVersion.toLong(),
+                expiresAtIso = manifest.expiresAt,
+                nowEpochMs = nowEpochMs,
+            )
+        if (!fresh) {
+            throw SecurityException("Rootfs manifest failed anti-rollback or expiry check")
+        }
+        return manifest
     }
+
+    @Throws(IOException::class)
+    fun loadBundledKeyring(context: Context): Ed25519Keyring = runCatching {
+        Ed25519Keyring.fromJson(readAssetBytes(context, ASSET_KEYRING).toString(Charsets.UTF_8))
+    }
+        .getOrElse { Ed25519Keyring.fromSingleKey(readBundledPubkey(context)) }
 
     @Throws(IOException::class, SecurityException::class)
     fun loadBundled(context: Context): VerifiedRootfsManifest {
         val rawJson = readAssetBytes(context, ASSET_MANIFEST_JSON)
         val sigBase64 = readAssetBytes(context, ASSET_MANIFEST_SIG).toString(Charsets.UTF_8)
-        val pubkeyBase64 = readAssetBytes(context, ASSET_PUBKEY).toString(Charsets.UTF_8)
-        return verifyAndParse(rawJson, sigBase64, pubkeyBase64)
+        return verifyAndParse(rawJson, sigBase64, loadBundledKeyring(context))
     }
 
     @Throws(IOException::class)
@@ -87,12 +118,14 @@ object RootfsManifest {
         remoteManifestUrl: String? = null,
         mirrorSelection: DebianMirrorSelection = DebianMirrorSelection.DEFAULT,
     ): VerifiedRootfsManifest {
-        val bundledPubkey = readBundledPubkey(context)
-        if (!remoteManifestUrl.isNullOrBlank()) {
-            val remote = fetchRemoteManifest(remoteManifestUrl, mirrorSelection, bundledPubkey)
-            if (remote != null) return remote
+        val bundled = loadBundled(context)
+        val keyring = loadBundledKeyring(context)
+        return if (!remoteManifestUrl.isNullOrBlank()) {
+            fetchRemoteManifest(remoteManifestUrl, mirrorSelection, keyring, bundled.manifestVersion)
+                ?: bundled
+        } else {
+            bundled
         }
-        return loadBundled(context)
     }
 
     fun resolveBaseImageArtifact(
@@ -108,7 +141,8 @@ object RootfsManifest {
     private fun fetchRemoteManifest(
         remoteManifestUrl: String,
         mirrorSelection: DebianMirrorSelection,
-        pubkeyBase64: String,
+        keyring: Ed25519Keyring,
+        minVersion: Int,
     ): VerifiedRootfsManifest? {
         val candidates = resolveProxyCandidates(remoteManifestUrl, mirrorSelection)
         var verified: VerifiedRootfsManifest? = null
@@ -116,9 +150,11 @@ object RootfsManifest {
         while (idx < candidates.size && verified == null) {
             val url = candidates[idx++]
             try {
-                val rawJson = readBoundedBytes(url, MAX_MANIFEST_BYTES)
-                val sigText = readBoundedBytes("$url.sig", MAX_MANIFEST_BYTES).toString(Charsets.UTF_8)
-                verified = verifyAndParse(rawJson, sigText, pubkeyBase64)
+                val rawJson = ManifestHttpsFetcher.readBoundedHttps(url, MAX_MANIFEST_BYTES)
+                val sigText =
+                    ManifestHttpsFetcher.readBoundedHttps("$url.sig", MAX_MANIFEST_BYTES)
+                        .toString(Charsets.UTF_8)
+                verified = verifyAndParse(rawJson, sigText, keyring, minVersion)
             } catch (_: IOException) {
                 verified = null
             }
@@ -146,26 +182,75 @@ object RootfsManifest {
         return out.toList()
     }
 
-    private fun readBoundedBytes(urlStr: String, maxBytes: Int): ByteArray {
-        val conn = URL(urlStr).openConnection() as HttpURLConnection
-        conn.connectTimeout = CONNECT_TIMEOUT_MS
-        conn.readTimeout = READ_TIMEOUT_MS
-        conn.instanceFollowRedirects = true
-        return try {
+    private fun readAssetBytes(context: Context, assetPath: String): ByteArray =
+        context.assets.open(assetPath).use { it.readBytes() }
+}
+
+internal object ManifestHttpsFetcher {
+    private const val CONNECT_TIMEOUT_MS = 15_000
+    private const val READ_TIMEOUT_MS = 20_000
+    private const val MAX_REDIRECTS = 5
+    private const val HTTP_OK_START = 200
+    private const val HTTP_OK_END = 299
+    private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+
+    fun requireHttps(rawUrl: String): URI {
+        val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: throw IOException("Invalid URL: $rawUrl")
+        if (uri.scheme?.lowercase(Locale.ROOT) != "https" || uri.host.isNullOrBlank()) {
+            throw IOException("Refusing non-HTTPS URL: $rawUrl")
+        }
+        return uri
+    }
+
+    fun resolveRedirect(currentUrl: String, location: String?): String {
+        val target = location?.trim().orEmpty()
+        if (target.isEmpty()) throw IOException("Redirect missing Location header")
+        val resolved = requireHttps(currentUrl).resolve(target).toString()
+        requireHttps(resolved)
+        return resolved
+    }
+
+    fun readBoundedHttps(initialUrl: String, maxBytes: Int): ByteArray {
+        var current = initialUrl
+        for (hop in 0..MAX_REDIRECTS) {
+            requireHttps(current)
+            val conn =
+                (URL(current).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = CONNECT_TIMEOUT_MS
+                    readTimeout = READ_TIMEOUT_MS
+                    instanceFollowRedirects = false
+                }
+            val (nextUrl, body) = readStep(conn, current, maxBytes)
+            if (body != null) return body
+            current = requireNotNull(nextUrl)
+        }
+        throw IOException("Too many redirects fetching $initialUrl")
+    }
+
+    private fun readStep(
+        conn: HttpURLConnection,
+        current: String,
+        maxBytes: Int,
+    ): Pair<String?, ByteArray?> =
+        try {
             val code = conn.responseCode
-            if (code !in HTTP_OK_START..HTTP_OK_END) throw IOException("HTTP $code")
-            conn.inputStream.use { input ->
-                val data = input.readNBytes(maxBytes + 1)
-                if (data.size > maxBytes) throw IOException("Manifest exceeds $maxBytes bytes")
-                data
+            if (code in REDIRECT_CODES) {
+                resolveRedirect(current, conn.getHeaderField("Location")) to null
+            } else {
+                null to readOkBody(conn, code, maxBytes)
             }
         } finally {
             conn.disconnect()
         }
-    }
 
-    private fun readAssetBytes(context: Context, assetPath: String): ByteArray =
-        context.assets.open(assetPath).use { it.readBytes() }
+    private fun readOkBody(conn: HttpURLConnection, code: Int, maxBytes: Int): ByteArray {
+        if (code !in HTTP_OK_START..HTTP_OK_END) throw IOException("HTTP $code")
+        return conn.inputStream.use { input ->
+            val data = input.readNBytes(maxBytes + 1)
+            if (data.size > maxBytes) throw IOException("Manifest exceeds $maxBytes bytes")
+            data
+        }
+    }
 }
 
 private object RootfsManifestParser {
@@ -195,6 +280,7 @@ private object RootfsManifestParser {
             protoVersion = asInt(root["protoVersion"]),
             baseImages = baseImages,
             runtimePacks = packs,
+            expiresAt = (root["expiresAt"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
         )
     }
 

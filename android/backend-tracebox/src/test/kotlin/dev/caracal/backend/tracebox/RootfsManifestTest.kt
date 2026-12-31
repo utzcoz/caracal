@@ -1,7 +1,9 @@
 package dev.caracal.backend.tracebox
 
+import dev.caracal.protocol.Ed25519Keyring
 import dev.caracal.protocol.Ed25519SignatureVerifier
 import java.io.File
+import java.io.IOException
 import java.security.KeyPairGenerator
 import java.security.Signature
 import java.util.Base64
@@ -76,6 +78,65 @@ class RootfsManifestTest {
         assertEquals(listOf(shaA, shaB), art.chunkSha256)
         assertEquals("25.0.1", parsed.runtimePacks["mesa-zink-venus"]?.version)
         assertEquals(200L, parsed.runtimePacks["mesa-zink-venus"]?.artifacts?.get("arm64")?.sizeBytes)
+    }
+
+    @Test
+    fun verifyAndParseEnforcesKeyringExpiryAndHttpsRedirects() {
+        val kpOld = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
+        val kpNew = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
+        val sha = "a".repeat(64)
+        val json =
+            sampleSignedManifestJson(sha, sha)
+                .toString(Charsets.UTF_8)
+                .replace(
+                    """"protoVersion": 1,""",
+                    """"protoVersion": 1, "expiresAt": "2099-01-01T00:00:00Z",""",
+                )
+                .toByteArray(Charsets.UTF_8)
+        val sigNew =
+            Signature.getInstance("Ed25519")
+                .apply {
+                    initSign(kpNew.private)
+                    update(json)
+                }
+                .sign()
+        val sigOld =
+            Signature.getInstance("Ed25519")
+                .apply {
+                    initSign(kpOld.private)
+                    update(json)
+                }
+                .sign()
+        val ring =
+            Ed25519Keyring(
+                keysById =
+                    mapOf(
+                        "old" to Base64.getEncoder().encodeToString(kpOld.public.encoded),
+                        "new" to Base64.getEncoder().encodeToString(kpNew.public.encoded),
+                    ),
+                revokedKeyIds = setOf("old"),
+            )
+        val sigNewKid = "kid:new:${Base64.getEncoder().encodeToString(sigNew)}"
+        val sigOldKid = "kid:old:${Base64.getEncoder().encodeToString(sigOld)}"
+
+        val ok = RootfsManifest.verifyAndParse(json, sigNewKid, ring, 1, 1_800_000_000_000L)
+        assertEquals("2099-01-01T00:00:00Z", ok.expiresAt)
+        assertThrows(SecurityException::class.java) {
+            RootfsManifest.verifyAndParse(json, sigOldKid, ring, 1, 1_800_000_000_000L)
+        }
+        assertThrows(SecurityException::class.java) {
+            RootfsManifest.verifyAndParse(json, sigNewKid, ring, 1, 4_200_000_000_000L)
+        }
+        assertEquals(
+            "https://cdn.example/next/manifest.json",
+            ManifestHttpsFetcher.resolveRedirect(
+                "https://cdn.example/v1/manifest.json",
+                "../next/manifest.json",
+            ),
+        )
+        assertThrows(IOException::class.java) {
+            ManifestHttpsFetcher.resolveRedirect("https://cdn.example/v1", "http://downgrade.example/v1")
+        }
     }
 
     private fun sampleSignedManifestJson(shaA: String, shaB: String): ByteArray =

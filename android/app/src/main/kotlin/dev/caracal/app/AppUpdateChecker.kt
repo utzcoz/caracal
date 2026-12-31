@@ -113,10 +113,7 @@ internal object AppUpdateChecker {
             null
         } else {
             runCatching {
-                val pubkey =
-                    CatalogManager.readAssetBytes(context, CatalogManager.ASSET_PUBKEY)
-                        .toString(Charsets.UTF_8)
-                val keyring = Ed25519Keyring.fromSingleKey(pubkey)
+                val keyring = CatalogManager.loadBundledKeyring(context)
                 val currentVersionCode = runCatching {
                     context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode.toInt()
                 }
