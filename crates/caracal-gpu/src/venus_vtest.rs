@@ -1,15 +1,22 @@
 use core::ffi::{c_void, CStr};
 use core::mem::zeroed;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::thread;
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const START_TIMEOUT: Duration = Duration::from_millis(500);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+const WATCHDOG_POLL: Duration = Duration::from_millis(50);
+const BACKOFF_BASE_MS: u64 = 100;
+const BACKOFF_MAX_MS: u64 = 1_600;
+const RESTART_WINDOW: Duration = Duration::from_secs(60);
+const MAX_RESTARTS_PER_WINDOW: u32 = 5;
 const ENV_SERVER_BIN: &str = "CARACAL_VENUS_SERVER_BIN";
 const ENV_RENDER_SERVER_BIN: &str = "CARACAL_VENUS_RENDER_SERVER_BIN";
 
@@ -79,60 +86,165 @@ pub fn find_virgl_render_server_binary(server_bin: &Path) -> Option<PathBuf> {
     None
 }
 
+fn spawn_and_wait(bin: &Path, render_bin: Option<&Path>, sock_path: &Path) -> Option<Child> {
+    unlink_quiet(sock_path);
+    let mut cmd = Command::new(bin);
+    cmd.arg("--no-fork")
+        .arg("--multi-clients")
+        .arg("--no-virgl")
+        .arg("--venus")
+        .arg("--socket-path")
+        .arg(sock_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(rb) = render_bin {
+        cmd.env("RENDER_SERVER_EXEC_PATH", rb);
+    }
+    let mut child = cmd.spawn().ok()?;
+    let deadline = Instant::now() + START_TIMEOUT;
+    while Instant::now() < deadline {
+        if sock_path.exists() {
+            chmod_0600(sock_path);
+            return Some(child);
+        }
+        if !matches!(child.try_wait(), Ok(None)) {
+            let _ = child.wait();
+            unlink_quiet(sock_path);
+            return None;
+        }
+        thread::sleep(POLL_INTERVAL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    unlink_quiet(sock_path);
+    None
+}
+
+fn sleep_interruptible(duration: Duration, stop_flag: &AtomicBool) -> bool {
+    let deadline = Instant::now() + duration;
+    while Instant::now() < deadline {
+        if stop_flag.load(Ordering::Acquire) {
+            return false;
+        }
+        let rem = deadline.saturating_duration_since(Instant::now());
+        thread::sleep(rem.min(WATCHDOG_POLL));
+    }
+    !stop_flag.load(Ordering::Acquire)
+}
+
+fn watchdog_loop(
+    bin: PathBuf,
+    render_bin: Option<PathBuf>,
+    sock_path: PathBuf,
+    stop_flag: Arc<AtomicBool>,
+    child_slot: Arc<Mutex<Option<Child>>>,
+    restarts: Arc<AtomicU32>,
+) {
+    let mut window_start = Instant::now();
+    let mut window_restarts = 0u32;
+    let mut backoff_ms = BACKOFF_BASE_MS;
+
+    while !stop_flag.load(Ordering::Acquire) {
+        thread::sleep(WATCHDOG_POLL);
+        if stop_flag.load(Ordering::Acquire) {
+            break;
+        }
+        let exited = {
+            let mut guard = child_slot.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.as_mut() {
+                Some(child) => !matches!(child.try_wait(), Ok(None)),
+                None => true,
+            }
+        };
+        if !exited {
+            continue;
+        }
+        if window_start.elapsed() >= RESTART_WINDOW {
+            window_start = Instant::now();
+            window_restarts = 0;
+            backoff_ms = BACKOFF_BASE_MS;
+        }
+        if window_restarts >= MAX_RESTARTS_PER_WINDOW {
+            break;
+        }
+        if !sleep_interruptible(Duration::from_millis(backoff_ms), &stop_flag) {
+            break;
+        }
+        if let Some(new_child) = spawn_and_wait(&bin, render_bin.as_deref(), &sock_path) {
+            let mut guard = child_slot.lock().unwrap_or_else(|e| e.into_inner());
+            if stop_flag.load(Ordering::Acquire) {
+                let mut c = new_child;
+                let _ = c.kill();
+                let _ = c.wait();
+                unlink_quiet(&sock_path);
+                break;
+            }
+            *guard = Some(new_child);
+            window_restarts += 1;
+            restarts.fetch_add(1, Ordering::Relaxed);
+        } else {
+            window_restarts += 1;
+        }
+        backoff_ms = (backoff_ms * 2).min(BACKOFF_MAX_MS);
+    }
+}
+
 pub struct VenusVtestBridge {
-    child: Option<Child>,
+    stop_flag: Arc<AtomicBool>,
+    child: Arc<Mutex<Option<Child>>>,
+    restarts: Arc<AtomicU32>,
+    watchdog: Option<JoinHandle<()>>,
     sock_path: PathBuf,
 }
 
 impl VenusVtestBridge {
     pub fn try_start(caps_dir: &Path) -> Option<Self> {
         let bin = find_virgl_server_binary()?;
+        let render_bin = find_virgl_render_server_binary(&bin);
         let sock_path = caps_dir.join("venus.sock");
-        unlink_quiet(&sock_path);
+        let child = spawn_and_wait(&bin, render_bin.as_deref(), &sock_path)?;
 
-        let mut cmd = Command::new(&bin);
-        cmd.arg("--no-virgl")
-            .arg("--venus")
-            .arg("--socket-path")
-            .arg(&sock_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if let Some(render_bin) = find_virgl_render_server_binary(&bin) {
-            cmd.env("RENDER_SERVER_EXEC_PATH", &render_bin);
-        }
-        let child = cmd.spawn().ok()?;
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let child_slot = Arc::new(Mutex::new(Some(child)));
+        let restarts = Arc::new(AtomicU32::new(0));
 
-        let mut bridge = Self {
-            child: Some(child),
+        let wd_stop = Arc::clone(&stop_flag);
+        let wd_child = Arc::clone(&child_slot);
+        let wd_restarts = Arc::clone(&restarts);
+        let wd_sock = sock_path.clone();
+        let watchdog = thread::Builder::new()
+            .name(String::from("caracal-venus-wd"))
+            .spawn(move || watchdog_loop(bin, render_bin, wd_sock, wd_stop, wd_child, wd_restarts))
+            .ok();
+
+        Some(Self {
+            stop_flag,
+            child: child_slot,
+            restarts,
+            watchdog,
             sock_path,
-        };
-
-        let deadline = Instant::now() + START_TIMEOUT;
-        while Instant::now() < deadline {
-            if bridge.sock_path.exists() {
-                chmod_0600(&bridge.sock_path);
-                return Some(bridge);
-            }
-            if let Some(ref mut proc) = bridge.child {
-                if !matches!(proc.try_wait(), Ok(None)) {
-                    bridge.stop();
-                    return None;
-                }
-            }
-            thread::sleep(POLL_INTERVAL);
-        }
-
-        bridge.stop();
-        None
+        })
     }
 
     pub fn socket_path(&self) -> &Path {
         &self.sock_path
     }
 
+    pub fn restart_count(&self) -> u32 {
+        self.restarts.load(Ordering::Relaxed)
+    }
+
     pub fn stop(&mut self) {
-        if let Some(mut child) = self.child.take() {
+        self.stop_flag.store(true, Ordering::Release);
+        if let Some(handle) = self.watchdog.take() {
+            let _ = handle.join();
+        }
+        let child_opt = {
+            let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
+        if let Some(mut child) = child_opt {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -165,7 +277,6 @@ fn unlink_quiet(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -198,7 +309,7 @@ mod tests {
 
     #[cfg(not(target_os = "android"))]
     #[test]
-    fn start_enforces_0600_and_stop_cleans_up() {
+    fn start_enforces_0600_watchdog_restarts_and_stop_cleans_up() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = unique_dir("mock");
         std::fs::create_dir_all(&dir).unwrap();
@@ -224,7 +335,7 @@ while [[ $# -gt 0 ]]; do
     shift
   fi
 done
-python3 - "$sock" <<'PY'
+exec python3 - "$sock" <<'PY'
 import os, signal, socket, sys, time
 p = sys.argv[1]
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -256,13 +367,30 @@ PY
         assert_eq!(mode, 0o600, "venus.sock must be chmodded to 0600");
         let recorded = std::fs::read_to_string(&args_log).unwrap();
         assert!(
-            recorded.contains("--no-virgl --venus --socket-path"),
+            recorded.contains("--no-fork --multi-clients --no-virgl --venus --socket-path"),
             "unexpected mock args: {recorded}"
         );
         assert!(
             recorded.contains(&format!("RENDER_SERVER_EXEC_PATH={}", render_bin.display())),
             "missing RENDER_SERVER_EXEC_PATH in: {recorded}"
         );
+
+        // Simulate crash and verify watchdog auto-restarts and re-applies 0600.
+        {
+            let mut guard = bridge.child.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(ref mut c) = *guard {
+                let _ = c.kill();
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && bridge.restart_count() == 0 {
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert!(bridge.restart_count() >= 1, "watchdog should restart child");
+        assert!(sock.exists(), "venus.sock must exist after restart");
+        let mode_after = std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode_after, 0o600, "restarted venus.sock must be 0600");
+
         bridge.stop();
         assert!(!sock.exists(), "venus.sock must be unlinked on stop");
 
