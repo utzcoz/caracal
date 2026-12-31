@@ -51,19 +51,19 @@ vendor agreements, hardware labs, or executive product decisions before commerci
 
 ### 3.1 Signed Mesa & virglrenderer Pack Publishing
 
-- **Current state in code:** `caracal-gpu` now implements real pure-Rust Vulkan 1.0/1.1 `CR3D`
-  graphics, compute, blit, and clear execution (`vk_exec.rs`, `;execbuffer=vk_3d+ahb_sync`) and an
-  optional Venus `vtest` supervisor (`venus_vtest.rs`, `venus.sock`). `prebuilts/build-mesa.sh`
-  pins Mesa `25.0.0` (`96a53501fd59679654273258c6c6a1055a20e352ee1429f0b123516c7190e5b0`),
-  `release.yml` builds and bundles MIT-only Mesa packs into release APKs as uncompressed
-  `assets/mesa/<arch>/mesa-pack.tgz` (auto-installed offline by `BundledMesaPackInstaller`, keeping
-  custom user packs intact), and `prebuilts/build-virglrenderer.sh` pins `virglrenderer` `1.1.1`
-  (`1fc34ffbf2a4f5cf161228f13242e28283bd818901d7daf0027e6ae5fcaeaf9b`) with `STAGE_ANDROID=1`.
-- **Remaining external step:** Provide an Android cross-sysroot (`PKG_CONFIG_LIBDIR`) with MIT
-  `libepoxy` + `libdrm` to build and bundle `libcaracal_virgl_server.so` in `jniLibs/<abi>/`,
-  optionally host signed standalone Mesa packs on an owned multi-region CDN/release, and validate
-  Venus/Zink end-to-end on target OEM SoCs (Snapdragon/Adreno, MediaTek/Mali, Exynos/Xclipse,
-  Tensor/Mali).
+- **Current state in code:** `caracal-gpu` implements real pure-Rust Vulkan 1.0/1.1 `CR3D`
+  graphics, compute, blit, and clear execution (`vk_exec.rs`, `;execbuffer=vk_3d+ahb_sync`) and a
+  Venus `vtest` supervisor (`venus_vtest.rs`, `venus.sock`, passing `--no-virgl` and
+  `RENDER_SERVER_EXEC_PATH`). `prebuilts/build-mesa.sh` pins Mesa `25.0.0`
+  (`96a53501fd59679654273258c6c6a1055a20e352ee1429f0b123516c7190e5b0`) and
+  `prebuilts/build-virglrenderer.sh` builds a self-contained MIT-only Android cross-sysroot
+  (static `libdrm` `2.4.124`, `libepoxy` `1.5.10`, `virglrenderer` `1.1.1`, 16 KB `PT_LOAD`-aligned,
+  Android system `DT_NEEDED` only). `release.yml` builds and bundles both the Mesa packs
+  (`assets/mesa/<arch>/mesa-pack.tgz`) and both virglrenderer server binaries
+  (`lib/<abi>/libcaracal_virgl_{server,render_server}.so`) into release APKs.
+- **Remaining external step:** Optionally host signed standalone Mesa packs on an owned
+  multi-region CDN/release, and validate Venus/Zink end-to-end on target OEM SoCs
+  (Snapdragon/Adreno, MediaTek/Mali, Exynos/Xclipse, Tensor/Mali).
 
 ### 3.2 Owned Multi-Region CDN & Key Management (KMS/HSM)
 

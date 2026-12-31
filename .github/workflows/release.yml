@@ -105,8 +105,40 @@ jobs:
             prebuilts/out/mesa-${{ matrix.arch }}/caracal-mesa-*.tar.gz
             prebuilts/out/mesa-${{ matrix.arch }}/mesa-manifest.json
 
+  build-virglrenderer:
+    name: Build virglrenderer (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [android-arm64, android-x86_64]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Meson and build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            curl meson ninja-build pkg-config python3 xz-utils
+      - name: Install Android NDK 28.2.13676358
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=${SDK_ROOT}/ndk/28.2.13676358" >> "$GITHUB_ENV"
+      - name: Build MIT-only virglrenderer Venus vtest server
+        run: ./prebuilts/build-virglrenderer.sh "${{ matrix.target }}"
+      - name: Upload virglrenderer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: virglrenderer-${{ matrix.target }}
+          if-no-files-found: error
+          path: |
+            prebuilts/out/virglrenderer-${{ matrix.target }}/libcaracal_virgl_server.so
+            prebuilts/out/virglrenderer-${{ matrix.target }}/libcaracal_virgl_render_server.so
+            prebuilts/out/virglrenderer-${{ matrix.target }}/SHA256SUMS
+
   release:
-    needs: [verify, build-mesa]
+    needs: [verify, build-mesa, build-virglrenderer]
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -161,14 +193,6 @@ jobs:
         run: ./scripts/build-native.sh --guest-arm64
       - name: Verify staged guest binary ELF dependencies (amd64 + arm64)
         run: ./scripts/check-licenses.sh --guest amd64 --guest arm64
-      - name: Cross-compile Android Rust libraries (x86_64 + arm64-v8a)
-        run: ./scripts/build-native.sh --android
-      - name: Verify Android jniLibs 16 KB PT_LOAD alignment
-        run: ./scripts/check-licenses.sh --android-elf
-      - name: Verify signed app catalog
-        run: ./catalog/verify-catalog.sh
-      - name: Verify signed rootfs manifest
-        run: ./prebuilts/verify-rootfs-manifest.sh
       - name: Download Mesa amd64 pack
         uses: actions/download-artifact@v4
         with:
@@ -179,8 +203,26 @@ jobs:
         with:
           name: mesa-pack-arm64
           path: prebuilts/out/mesa-arm64
-      - name: Stage Mesa GPU packs for APK bundling
+      - name: Download virglrenderer android-arm64
+        uses: actions/download-artifact@v4
+        with:
+          name: virglrenderer-android-arm64
+          path: prebuilts/out/virglrenderer-android-arm64
+      - name: Download virglrenderer android-x86_64
+        uses: actions/download-artifact@v4
+        with:
+          name: virglrenderer-android-x86_64
+          path: prebuilts/out/virglrenderer-android-x86_64
+      - name: Stage Mesa and virglrenderer packs for APK bundling
         run: ./prebuilts/stage-apk-gpu-packs.sh
+      - name: Cross-compile Android Rust libraries (x86_64 + arm64-v8a)
+        run: ./scripts/build-native.sh --android
+      - name: Verify Android jniLibs 16 KB PT_LOAD alignment
+        run: ./scripts/check-licenses.sh --android-elf
+      - name: Verify signed app catalog
+        run: ./catalog/verify-catalog.sh
+      - name: Verify signed rootfs manifest
+        run: ./prebuilts/verify-rootfs-manifest.sh
       - name: Run Android formatting, static analysis, and unit tests
         working-directory: android
         run: |
@@ -239,17 +281,25 @@ jobs:
           }
           verify_apk "${UNIV_APK}" \
             "lib/arm64-v8a/libcaracal_tracebox.so" \
+            "lib/arm64-v8a/libcaracal_virgl_server.so" \
+            "lib/arm64-v8a/libcaracal_virgl_render_server.so" \
             "lib/x86_64/libcaracal_tracebox.so" \
+            "lib/x86_64/libcaracal_virgl_server.so" \
+            "lib/x86_64/libcaracal_virgl_render_server.so" \
             "assets/guest-bins/arm64/usr/local/bin/caracal-compositor" \
             "assets/guest-bins/amd64/usr/local/bin/caracal-compositor" \
             "assets/mesa/arm64/mesa-pack.tgz" \
             "assets/mesa/amd64/mesa-pack.tgz"
           verify_apk "${ARM64_APK}" \
             "lib/arm64-v8a/libcaracal_tracebox.so" \
+            "lib/arm64-v8a/libcaracal_virgl_server.so" \
+            "lib/arm64-v8a/libcaracal_virgl_render_server.so" \
             "assets/guest-bins/arm64/usr/local/bin/caracal-compositor" \
             "assets/mesa/arm64/mesa-pack.tgz"
           verify_apk "${X64_APK}" \
             "lib/x86_64/libcaracal_tracebox.so" \
+            "lib/x86_64/libcaracal_virgl_server.so" \
+            "lib/x86_64/libcaracal_virgl_render_server.so" \
             "assets/guest-bins/amd64/usr/local/bin/caracal-compositor" \
             "assets/mesa/amd64/mesa-pack.tgz"
           (cd release-dist && sha256sum caracal-* > SHA256SUMS.txt)

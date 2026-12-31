@@ -7,22 +7,46 @@ set -euo pipefail
 # Usage:
 #   ./prebuilts/stage-apk-gpu-packs.sh
 #   ./prebuilts/stage-apk-gpu-packs.sh --build-mesa [amd64|arm64|all]
+#   ./prebuilts/stage-apk-gpu-packs.sh --build-virgl [arm64|x86_64|all]
+#   ./prebuilts/stage-apk-gpu-packs.sh --build-all
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 MESA_VERSION="${MESA_VERSION:-25.0.0}"
 BUILD_MESA_MODE=""
+BUILD_VIRGL_MODE=""
 
-if [[ "${1:-}" == "--build-mesa" ]]; then
-    BUILD_MESA_MODE="${2:-all}"
-    case "${BUILD_MESA_MODE}" in
-        amd64|arm64|all) ;;
-        *)
-            echo "error: unsupported arch '${BUILD_MESA_MODE}' (expected amd64, arm64, or all)" >&2
-            exit 1
-            ;;
-    esac
-fi
+case "${1:-}" in
+    "") ;;
+    --build-mesa)
+        BUILD_MESA_MODE="${2:-all}"
+        case "${BUILD_MESA_MODE}" in
+            amd64|arm64|all) ;;
+            *)
+                echo "error: unsupported arch '${BUILD_MESA_MODE}' (expected amd64, arm64, or all)" >&2
+                exit 1
+                ;;
+        esac
+        ;;
+    --build-virgl)
+        BUILD_VIRGL_MODE="${2:-all}"
+        case "${BUILD_VIRGL_MODE}" in
+            arm64|x86_64|all) ;;
+            *)
+                echo "error: unsupported arch '${BUILD_VIRGL_MODE}' (expected arm64, x86_64, or all)" >&2
+                exit 1
+                ;;
+        esac
+        ;;
+    --build-all)
+        BUILD_MESA_MODE="all"
+        BUILD_VIRGL_MODE="all"
+        ;;
+    *)
+        echo "usage: $0 [--build-mesa [amd64|arm64|all]|--build-virgl [arm64|x86_64|all]|--build-all]" >&2
+        exit 2
+        ;;
+esac
 
 build_mesa_in_docker() {
     local arch="$1"
@@ -65,6 +89,15 @@ if [[ -n "${BUILD_MESA_MODE}" ]]; then
     fi
 fi
 
+if [[ -n "${BUILD_VIRGL_MODE}" ]]; then
+    if [[ "${BUILD_VIRGL_MODE}" == "all" ]]; then
+        STAGE_ANDROID=1 "${SCRIPT_DIR}/build-virglrenderer.sh" android-arm64
+        STAGE_ANDROID=1 "${SCRIPT_DIR}/build-virglrenderer.sh" android-x86_64
+    else
+        STAGE_ANDROID=1 "${SCRIPT_DIR}/build-virglrenderer.sh" "android-${BUILD_VIRGL_MODE}"
+    fi
+fi
+
 STAGED_COUNT=0
 for arch in amd64 arm64; do
     OUT_DIR="${SCRIPT_DIR}/out/mesa-${arch}"
@@ -83,20 +116,22 @@ done
 for pair in "android-arm64:arm64-v8a" "android-x86_64:x86_64"; do
     TARGET="${pair%%:*}"
     ABI="${pair##*:}"
-    VIRGL_BIN="${SCRIPT_DIR}/out/virglrenderer-${TARGET}/libcaracal_virgl_server.so"
-    if [[ -f "${VIRGL_BIN}" ]]; then
-        DEST_DIR="${REPO_ROOT}/android/app/src/main/jniLibs/${ABI}"
-        mkdir -p "${DEST_DIR}"
-        cp -f "${VIRGL_BIN}" "${DEST_DIR}/libcaracal_virgl_server.so"
-        chmod 0755 "${DEST_DIR}/libcaracal_virgl_server.so"
-        echo "[stage] virglrenderer ${ABI} -> ${DEST_DIR}/libcaracal_virgl_server.so"
-        STAGED_COUNT=$((STAGED_COUNT + 1))
-    fi
+    for so_name in libcaracal_virgl_server.so libcaracal_virgl_render_server.so; do
+        VIRGL_BIN="${SCRIPT_DIR}/out/virglrenderer-${TARGET}/${so_name}"
+        if [[ -f "${VIRGL_BIN}" ]]; then
+            DEST_DIR="${REPO_ROOT}/android/app/src/main/jniLibs/${ABI}"
+            mkdir -p "${DEST_DIR}"
+            cp -f "${VIRGL_BIN}" "${DEST_DIR}/${so_name}"
+            chmod 0755 "${DEST_DIR}/${so_name}"
+            echo "[stage] virglrenderer ${ABI} -> ${DEST_DIR}/${so_name}"
+            STAGED_COUNT=$((STAGED_COUNT + 1))
+        fi
+    done
 done
 
 if [[ "${STAGED_COUNT}" -eq 0 ]]; then
     echo "No prebuilt Mesa or virglrenderer artifacts found under ${SCRIPT_DIR}/out/."
-    echo "Run with '--build-mesa [amd64|arm64|all]' or build via prebuilts/build-mesa.sh first."
+    echo "Run with '--build-mesa', '--build-virgl', or '--build-all' first."
 else
     echo "[stage] staged ${STAGED_COUNT} GPU pack artifact(s) for APK bundling."
 fi

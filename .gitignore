@@ -27,6 +27,8 @@ target/
 
 # Prebuilt caches and downloaded rootfs tarballs
 prebuilts/cache/
+prebuilts/out/
+prebuilts/work/
 *.tar.gz
 *.tar.xz
 *.tar.zst

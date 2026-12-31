@@ -298,12 +298,14 @@ build_android() {
     if [[ "${abi}" == "arm64-v8a" ]]; then
       virgl_target="android-arm64"
     fi
-    local virgl_bin="${ROOT}/prebuilts/out/virglrenderer-${virgl_target}/libcaracal_virgl_server.so"
-    if [[ -f "${virgl_bin}" ]]; then
-      cp -f "${virgl_bin}" "${out}/libcaracal_virgl_server.so"
-      chmod 0755 "${out}/libcaracal_virgl_server.so"
-      echo "[android:${abi}] staged optional libcaracal_virgl_server.so"
-    fi
+    for virgl_so in libcaracal_virgl_server.so libcaracal_virgl_render_server.so; do
+      local virgl_bin="${ROOT}/prebuilts/out/virglrenderer-${virgl_target}/${virgl_so}"
+      if [[ -f "${virgl_bin}" ]]; then
+        cp -f "${virgl_bin}" "${out}/${virgl_so}"
+        chmod 0755 "${out}/${virgl_so}"
+        echo "[android:${abi}] staged optional ${virgl_so}"
+      fi
+    done
 
     check_no_dt_needed "${out}/libcaracal_loader.so" "${bin}"
 

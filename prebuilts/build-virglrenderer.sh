@@ -2,19 +2,28 @@
 set -euo pipefail
 
 # Reproducible MIT-only build script for virglrenderer Venus vtest server.
-# Stages libcaracal_virgl_server.so for optional launch by caracal-gpu's venus_vtest supervisor.
+# For android-arm64 and android-x86_64, builds a self-contained static MIT-only cross-sysroot
+# (libdrm 2.4.124 + libepoxy 1.5.10 + NDK vulkan.pc) automatically when PKG_CONFIG_LIBDIR is unset.
+#
+# Stages:
+#   libcaracal_virgl_server.so        (from virgl_test_server)
+#   libcaracal_virgl_render_server.so (from virgl_render_server)
 #
 # Usage:
 #   ./prebuilts/build-virglrenderer.sh [host|android-arm64|android-x86_64]
 # Optional env:
-#   VIRGL_VERSION   Upstream virglrenderer release tag/version (default: 1.1.1).
-#   VIRGL_SHA256    Pinned SHA-256 of the upstream tarball.
-#   VIRGL_SRC_DIR   Use an existing unpacked virglrenderer source tree instead of downloading.
-#   ANDROID_NDK_HOME Path to Android NDK (required for android-arm64 / android-x86_64).
-#   ANDROID_API     NDK API level (default: 34).
-#   PKG_CONFIG_LIBDIR Cross sysroot pkg-config path providing MIT libepoxy + libdrm for Android.
-#   STAGE_ANDROID   Set to 1 to copy libcaracal_virgl_server.so into android/app/src/main/jniLibs/.
-#   OUT_DIR         Output artifact directory (default: prebuilts/out/virglrenderer-<target>).
+#   VIRGL_VERSION      Upstream virglrenderer release tag (default: 1.1.1).
+#   VIRGL_SHA256       Pinned SHA-256 of virglrenderer tarball.
+#   VIRGL_SRC_DIR      Use an existing unpacked virglrenderer source tree.
+#   LIBDRM_VERSION     Upstream libdrm version (default: 2.4.124).
+#   LIBDRM_SHA256      Pinned SHA-256 of libdrm tarball.
+#   LIBEPOXY_VERSION   Upstream libepoxy version (default: 1.5.10).
+#   LIBEPOXY_SHA256    Pinned SHA-256 of libepoxy tarball.
+#   ANDROID_NDK_HOME   Path to Android NDK (auto-detected if unset).
+#   ANDROID_API        NDK API level (default: 34).
+#   PKG_CONFIG_LIBDIR  Optional pre-built Android cross-sysroot pkg-config path.
+#   STAGE_ANDROID      Set to 1 to copy both .so files into android/app/src/main/jniLibs/<abi>/.
+#   OUT_DIR            Output artifact directory (default: prebuilts/out/virglrenderer-<target>).
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -22,7 +31,12 @@ TARGET="${1:-host}"
 ANDROID_API="${ANDROID_API:-34}"
 VIRGL_VERSION="${VIRGL_VERSION:-1.1.1}"
 VIRGL_SHA256="${VIRGL_SHA256:-1fc34ffbf2a4f5cf161228f13242e28283bd818901d7daf0027e6ae5fcaeaf9b}"
+LIBDRM_VERSION="${LIBDRM_VERSION:-2.4.124}"
+LIBDRM_SHA256="${LIBDRM_SHA256:-ac36293f61ca4aafaf4b16a2a7afff312aa4f5c37c9fbd797de9e3c0863ca379}"
+LIBEPOXY_VERSION="${LIBEPOXY_VERSION:-1.5.10}"
+LIBEPOXY_SHA256="${LIBEPOXY_SHA256:-a7ced37f4102b745ac86d6a70a9da399cc139ff168ba6b8002b4d8d43c900c15}"
 STAGE_ANDROID="${STAGE_ANDROID:-0}"
+CACHE_DIR="${SCRIPT_DIR}/cache"
 OUT_DIR="${OUT_DIR:-${SCRIPT_DIR}/out/virglrenderer-${TARGET}}"
 WORK_DIR="${WORK_DIR:-${SCRIPT_DIR}/work/virglrenderer-${TARGET}}"
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1735689600}"
@@ -36,7 +50,7 @@ case "${TARGET}" in
         ;;
 esac
 
-mkdir -p "${OUT_DIR}" "${WORK_DIR}"
+mkdir -p "${OUT_DIR}" "${WORK_DIR}" "${CACHE_DIR}"
 
 sha256_file() {
     if command -v sha256sum >/dev/null 2>&1; then
@@ -62,52 +76,87 @@ verify_sha256() {
     fi
 }
 
-if [[ -n "${VIRGL_SRC_DIR:-}" ]]; then
-    SRC_DIR="${VIRGL_SRC_DIR}"
-else
-    if [[ -z "${VIRGL_VERSION:-}" || -z "${VIRGL_SHA256:-}" ]]; then
-        echo "error: set VIRGL_VERSION and VIRGL_SHA256 (or pass VIRGL_SRC_DIR)" >&2
-        exit 1
+fetch_and_unpack() {
+    local url="$1"
+    local tarball="$2"
+    local sha256="$3"
+    local out_subdir="$4"
+    local tarball_path="${CACHE_DIR}/${tarball}"
+    if [[ ! -f "${tarball_path}" ]]; then
+        echo "Downloading ${tarball}..."
+        curl --fail --location --retry 3 --output "${tarball_path}" "${url}"
     fi
-    TARBALL="virglrenderer-${VIRGL_VERSION}.tar.gz"
-    TARBALL_PATH="${WORK_DIR}/${TARBALL}"
-    VIRGL_URL="https://gitlab.freedesktop.org/virgl/virglrenderer/-/archive/${VIRGL_VERSION}/${TARBALL}"
-    if [[ ! -f "${TARBALL_PATH}" ]]; then
-        curl --fail --location --retry 3 --output "${TARBALL_PATH}" "${VIRGL_URL}"
+    verify_sha256 "${sha256}" "${tarball_path}"
+    local dest="${WORK_DIR}/${out_subdir}"
+    if [[ ! -d "${dest}" ]]; then
+        tar -xf "${tarball_path}" -C "${WORK_DIR}"
     fi
-    verify_sha256 "${VIRGL_SHA256}" "${TARBALL_PATH}"
-    tar -xf "${TARBALL_PATH}" -C "${WORK_DIR}"
-    SRC_DIR="${WORK_DIR}/virglrenderer-${VIRGL_VERSION}"
-fi
+}
 
-BUILD_DIR="${WORK_DIR}/build"
+resolve_ndk() {
+    local sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-${HOME}/Android/Sdk}}"
+    local c
+    for c in "${ANDROID_NDK_HOME:-}" "${ANDROID_NDK_ROOT:-}" "${sdk_root}/ndk/28.2.13676358"; do
+        if [[ -n "${c}" && -d "${c}/toolchains/llvm/prebuilt" ]]; then
+            echo "${c}"
+            return 0
+        fi
+    done
+    if [[ -d "${sdk_root}/ndk" ]]; then
+        local newest
+        newest="$(find "${sdk_root}/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1 || true)"
+        if [[ -n "${newest}" && -d "${newest}/toolchains/llvm/prebuilt" ]]; then
+            echo "${newest}"
+            return 0
+        fi
+    fi
+    echo "error: ANDROID_NDK_HOME must point to an installed Android NDK" >&2
+    exit 1
+}
+
 MESON_ARGS=(
+    --default-library=static
     --buildtype=release
     -Dvenus=true
+    -Dplatforms=auto
+    -Drender-server-worker=thread
     -Dminigbm_allocation=false
     -Dtests=false
     -Dvalgrind=false
     -Dvideo=false
 )
 
+READELF_BIN=""
 if [[ "${TARGET}" == android-* ]]; then
-    NDK_ROOT="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
-    if [[ -z "${NDK_ROOT}" || ! -d "${NDK_ROOT}" ]]; then
-        echo "error: ANDROID_NDK_HOME must point to an installed Android NDK" >&2
+    NDK_ROOT="$(resolve_ndk)"
+    HOST_OS="$(uname -s)"
+    if [[ "${HOST_OS}" == "Darwin" ]]; then
+        HOST_TAG="darwin-x86_64"
+    else
+        HOST_TAG="linux-x86_64"
+    fi
+    TOOLCHAIN="${NDK_ROOT}/toolchains/llvm/prebuilt/${HOST_TAG}"
+    if [[ ! -d "${TOOLCHAIN}/bin" ]]; then
+        echo "error: NDK toolchain not found at ${TOOLCHAIN}/bin" >&2
         exit 1
     fi
-    HOST_TAG="linux-x86_64"
-    TOOLCHAIN="${NDK_ROOT}/toolchains/llvm/prebuilt/${HOST_TAG}"
+    READELF_BIN="${TOOLCHAIN}/bin/llvm-readelf"
     if [[ "${TARGET}" == "android-arm64" ]]; then
         TRIPLE="aarch64-linux-android"
         CPU_FAMILY="aarch64"
         CPU="armv8-a"
+        JNI_ABI="arm64-v8a"
     else
         TRIPLE="x86_64-linux-android"
         CPU_FAMILY="x86_64"
         CPU="x86_64"
+        JNI_ABI="x86_64"
     fi
+
+    SYSROOT="${WORK_DIR}/sysroot"
     CROSS_FILE="${WORK_DIR}/android-cross.ini"
+    EFFECTIVE_PKG_CONFIG="${PKG_CONFIG_LIBDIR:-${SYSROOT}/lib/pkgconfig}"
+
     cat > "${CROSS_FILE}" <<EOF
 [binaries]
 c = '${TOOLCHAIN}/bin/${TRIPLE}${ANDROID_API}-clang'
@@ -117,7 +166,11 @@ strip = '${TOOLCHAIN}/bin/llvm-strip'
 pkg-config = 'pkg-config'
 
 [built-in options]
-c_link_args = ['-Wl,-z,max-page-size=16384']
+c_args = ['-I${SYSROOT}/include']
+c_link_args = ['-Wl,-z,max-page-size=16384', '-llog']
+
+[properties]
+pkg_config_libdir = '${EFFECTIVE_PKG_CONFIG}'
 
 [host_machine]
 system = 'android'
@@ -125,50 +178,190 @@ cpu_family = '${CPU_FAMILY}'
 cpu = '${CPU}'
 endian = 'little'
 EOF
+
+    if [[ -z "${PKG_CONFIG_LIBDIR:-}" ]]; then
+        echo "Building self-contained MIT cross-sysroot (${TARGET}) at ${SYSROOT}..."
+        mkdir -p "${SYSROOT}/lib/pkgconfig"
+
+        # Expose NDK Vulkan stub library to pkg-config.
+        cat > "${SYSROOT}/lib/pkgconfig/vulkan.pc" <<EOF
+Name: vulkan
+Description: Android NDK Vulkan Loader Stub
+Version: 1.3.0
+Libs: -lvulkan
+Cflags:
+EOF
+
+        # Minimal NDK shim headers for virglrenderer's src/mesa/util/os_misc.c (AOSP-only paths).
+        mkdir -p "${SYSROOT}/include/log" "${SYSROOT}/include/cutils"
+        cat > "${SYSROOT}/include/log/log.h" <<'EOF'
+#ifndef CARACAL_NDK_LOG_SHIM_H
+#define CARACAL_NDK_LOG_SHIM_H
+#include <android/log.h>
+#ifndef LOG_PRI
+#define LOG_PRI(prio, tag, ...) __android_log_print((prio), (tag), __VA_ARGS__)
+#endif
+#endif
+EOF
+        cat > "${SYSROOT}/include/cutils/properties.h" <<'EOF'
+#ifndef CARACAL_NDK_PROPERTIES_SHIM_H
+#define CARACAL_NDK_PROPERTIES_SHIM_H
+#include <sys/system_properties.h>
+#ifndef PROPERTY_KEY_MAX
+#define PROPERTY_KEY_MAX PROP_NAME_MAX
+#endif
+#ifndef PROPERTY_VALUE_MAX
+#define PROPERTY_VALUE_MAX PROP_VALUE_MAX
+#endif
+static inline int property_get(const char *key, char *value, const char *default_value) {
+    int len = __system_property_get(key, value);
+    if (len > 0) return len;
+    if (default_value) {
+        int i = 0;
+        while (default_value[i] && i < PROPERTY_VALUE_MAX - 1) {
+            value[i] = default_value[i];
+            i++;
+        }
+        value[i] = '\0';
+        return i;
+    }
+    value[0] = '\0';
+    return 0;
+}
+#endif
+EOF
+
+        # 1. Static MIT libdrm (KMS/vendor backends disabled; core drm headers + libdrm.a only).
+        LIBDRM_TAR="libdrm-${LIBDRM_VERSION}.tar.xz"
+        fetch_and_unpack \
+            "https://dri.freedesktop.org/libdrm/${LIBDRM_TAR}" \
+            "${LIBDRM_TAR}" \
+            "${LIBDRM_SHA256}" \
+            "libdrm-${LIBDRM_VERSION}"
+        LIBDRM_BUILD="${WORK_DIR}/build-libdrm"
+        rm -rf "${LIBDRM_BUILD}"
+        meson setup "${LIBDRM_BUILD}" "${WORK_DIR}/libdrm-${LIBDRM_VERSION}" \
+            --cross-file "${CROSS_FILE}" \
+            --default-library=static \
+            --buildtype=release \
+            --prefix="${SYSROOT}" \
+            --libdir=lib \
+            -Dintel=disabled \
+            -Dradeon=disabled \
+            -Damdgpu=disabled \
+            -Dnouveau=disabled \
+            -Dvmwgfx=disabled \
+            -Domap=disabled \
+            -Dexynos=disabled \
+            -Dfreedreno=disabled \
+            -Dtegra=disabled \
+            -Dvc4=disabled \
+            -Detnaviv=disabled \
+            -Dcairo-tests=disabled \
+            -Dman-pages=disabled \
+            -Dvalgrind=disabled \
+            -Dinstall-test-programs=false \
+            -Dudev=false \
+            -Dtests=false
+        ninja -C "${LIBDRM_BUILD}"
+        ninja -C "${LIBDRM_BUILD}" install
+
+        # 2. Static MIT libepoxy (EGL enabled, GLX/X11 disabled).
+        LIBEPOXY_TAR="libepoxy-${LIBEPOXY_VERSION}.tar.gz"
+        fetch_and_unpack \
+            "https://github.com/anholt/libepoxy/archive/refs/tags/${LIBEPOXY_VERSION}.tar.gz" \
+            "${LIBEPOXY_TAR}" \
+            "${LIBEPOXY_SHA256}" \
+            "libepoxy-${LIBEPOXY_VERSION}"
+        LIBEPOXY_BUILD="${WORK_DIR}/build-libepoxy"
+        rm -rf "${LIBEPOXY_BUILD}"
+        meson setup "${LIBEPOXY_BUILD}" "${WORK_DIR}/libepoxy-${LIBEPOXY_VERSION}" \
+            --cross-file "${CROSS_FILE}" \
+            --default-library=static \
+            --buildtype=release \
+            --prefix="${SYSROOT}" \
+            --libdir=lib \
+            -Ddocs=false \
+            -Dglx=no \
+            -Degl=yes \
+            -Dx11=false \
+            -Dtests=false
+        ninja -C "${LIBEPOXY_BUILD}"
+        ninja -C "${LIBEPOXY_BUILD}" install
+    fi
+
     MESON_ARGS+=(--cross-file "${CROSS_FILE}")
 fi
 
+if [[ -n "${VIRGL_SRC_DIR:-}" ]]; then
+    SRC_DIR="${VIRGL_SRC_DIR}"
+else
+    VIRGL_TAR="virglrenderer-${VIRGL_VERSION}.tar.gz"
+    fetch_and_unpack \
+        "https://gitlab.freedesktop.org/virgl/virglrenderer/-/archive/${VIRGL_VERSION}/${VIRGL_TAR}" \
+        "${VIRGL_TAR}" \
+        "${VIRGL_SHA256}" \
+        "virglrenderer-${VIRGL_VERSION}"
+    SRC_DIR="${WORK_DIR}/virglrenderer-${VIRGL_VERSION}"
+fi
+
+BUILD_DIR="${WORK_DIR}/build-virglrenderer"
+rm -rf "${BUILD_DIR}"
 echo "Configuring virglrenderer Venus vtest server (${TARGET})..."
 meson setup "${BUILD_DIR}" "${SRC_DIR}" "${MESON_ARGS[@]}"
 echo "Building virglrenderer (${TARGET})..."
 ninja -C "${BUILD_DIR}"
 
-BUILT_BIN="$(find "${BUILD_DIR}" -maxdepth 3 -type f -name 'virgl_test_server' | head -n1 || true)"
-if [[ -z "${BUILT_BIN}" ]]; then
-    echo "error: virgl_test_server binary not found under ${BUILD_DIR}" >&2
+VTEST_BIN="$(find "${BUILD_DIR}" -maxdepth 3 -type f -name 'virgl_test_server' | head -n1 || true)"
+RENDER_BIN="$(find "${BUILD_DIR}" -maxdepth 3 -type f -name 'virgl_render_server' | head -n1 || true)"
+if [[ -z "${VTEST_BIN}" || -z "${RENDER_BIN}" ]]; then
+    echo "error: expected virgl_test_server and virgl_render_server under ${BUILD_DIR}" >&2
     exit 1
 fi
 
-OUT_BIN="${OUT_DIR}/libcaracal_virgl_server.so"
-cp -f "${BUILT_BIN}" "${OUT_BIN}"
-chmod 0755 "${OUT_BIN}"
+OUT_VTEST="${OUT_DIR}/libcaracal_virgl_server.so"
+OUT_RENDER="${OUT_DIR}/libcaracal_virgl_render_server.so"
+cp -f "${VTEST_BIN}" "${OUT_VTEST}"
+cp -f "${RENDER_BIN}" "${OUT_RENDER}"
+chmod 0755 "${OUT_VTEST}" "${OUT_RENDER}"
 
-if command -v readelf >/dev/null 2>&1 || command -v llvm-readelf >/dev/null 2>&1; then
-    READELF_BIN="$(command -v readelf || command -v llvm-readelf)"
-    if "${READELF_BIN}" -d "${OUT_BIN}" 2>/dev/null | grep -qi 'libLLVM'; then
-        echo "error: ${OUT_BIN} unexpectedly links libLLVM (violates MIT-only policy)" >&2
-        exit 1
-    fi
-    if [[ "${TARGET}" == android-* ]]; then
-        if ! "${READELF_BIN}" -lW "${OUT_BIN}" | awk '$1 == "LOAD" { print $NF }' | \
-            awk '{ if (strtonum($1) < 16384) exit 1 }'; then
-            echo "error: ${OUT_BIN} is not 16 KB PT_LOAD aligned" >&2
+if [[ -z "${READELF_BIN}" ]]; then
+    READELF_BIN="$(command -v readelf || command -v llvm-readelf || true)"
+fi
+if [[ -n "${READELF_BIN}" ]]; then
+    for bin_file in "${OUT_VTEST}" "${OUT_RENDER}"; do
+        if "${READELF_BIN}" -d "${bin_file}" 2>/dev/null | grep -qi 'libLLVM'; then
+            echo "error: ${bin_file} unexpectedly links libLLVM (violates MIT-only policy)" >&2
             exit 1
         fi
-    fi
+        if [[ "${TARGET}" == android-* ]]; then
+            bad_aligns="$("${READELF_BIN}" -W -l "${bin_file}" | awk '/^[[:space:]]*LOAD[[:space:]]/{print $NF}' | while read -r al; do
+                dec="$(printf '%d' "${al}" 2>/dev/null || echo 0)"
+                if [[ "${dec}" -lt 16384 ]]; then
+                    echo "${al}"
+                fi
+            done)"
+            if [[ -n "${bad_aligns}" ]]; then
+                echo "error: ${bin_file} has PT_LOAD alignment < 0x4000 (16 KB): ${bad_aligns}" >&2
+                exit 1
+            fi
+            echo "DT_NEEDED for $(basename "${bin_file}"):"
+            "${READELF_BIN}" -d "${bin_file}" | grep NEEDED || true
+        fi
+    done
 fi
 
-sha256_file "${OUT_BIN}" | tee "${OUT_DIR}/SHA256SUMS"
+{
+    sha256_file "${OUT_VTEST}"
+    sha256_file "${OUT_RENDER}"
+} | tee "${OUT_DIR}/SHA256SUMS"
+
 if [[ "${STAGE_ANDROID}" == "1" && "${TARGET}" == android-* ]]; then
-    if [[ "${TARGET}" == "android-arm64" ]]; then
-        JNI_ABI="arm64-v8a"
-    else
-        JNI_ABI="x86_64"
-    fi
     JNI_DIR="${REPO_ROOT}/android/app/src/main/jniLibs/${JNI_ABI}"
     mkdir -p "${JNI_DIR}"
-    cp -f "${OUT_BIN}" "${JNI_DIR}/libcaracal_virgl_server.so"
-    chmod 0755 "${JNI_DIR}/libcaracal_virgl_server.so"
-    echo "Staged for APK jniLibs: ${JNI_DIR}/libcaracal_virgl_server.so"
+    cp -f "${OUT_VTEST}" "${JNI_DIR}/libcaracal_virgl_server.so"
+    cp -f "${OUT_RENDER}" "${JNI_DIR}/libcaracal_virgl_render_server.so"
+    chmod 0755 "${JNI_DIR}/libcaracal_virgl_server.so" "${JNI_DIR}/libcaracal_virgl_render_server.so"
+    echo "Staged for APK jniLibs: ${JNI_DIR}/libcaracal_virgl_{server,render_server}.so"
 fi
-echo "Done: ${OUT_BIN}"
+echo "Done: ${OUT_VTEST} and ${OUT_RENDER}"

@@ -315,24 +315,26 @@ if [[ "${CHECK_ANDROID_ELF}" -eq 1 ]]; then
         exit 1
       fi
     done
-    virgl_so="${abi_dir}/libcaracal_virgl_server.so"
-    if [[ -f "${virgl_so}" ]]; then
-      if "${reader}" -d "${virgl_so}" 2>/dev/null | grep -qi 'libLLVM'; then
-        echo "error: ${virgl_so} unexpectedly links libLLVM (violates MIT-only policy)" >&2
-        exit 1
-      fi
-      bad_aligns="$("${reader}" -W -l "${virgl_so}" | awk '/^[[:space:]]*LOAD[[:space:]]/{print $NF}' | while read -r al; do
-        dec="$(printf '%d' "${al}" 2>/dev/null || echo 0)"
-        if [[ "${dec}" -lt 16384 ]]; then
-          echo "${al}"
+    for opt_so in libcaracal_virgl_server.so libcaracal_virgl_render_server.so; do
+      virgl_so="${abi_dir}/${opt_so}"
+      if [[ -f "${virgl_so}" ]]; then
+        if "${reader}" -d "${virgl_so}" 2>/dev/null | grep -qi 'libLLVM'; then
+          echo "error: ${virgl_so} unexpectedly links libLLVM (violates MIT-only policy)" >&2
+          exit 1
         fi
-      done)"
-      if [[ -n "${bad_aligns}" ]]; then
-        echo "error: ${virgl_so} has PT_LOAD alignment < 0x4000 (16 KB): ${bad_aligns}" >&2
-        exit 1
+        bad_aligns="$("${reader}" -W -l "${virgl_so}" | awk '/^[[:space:]]*LOAD[[:space:]]/{print $NF}' | while read -r al; do
+          dec="$(printf '%d' "${al}" 2>/dev/null || echo 0)"
+          if [[ "${dec}" -lt 16384 ]]; then
+            echo "${al}"
+          fi
+        done)"
+        if [[ -n "${bad_aligns}" ]]; then
+          echo "error: ${virgl_so} has PT_LOAD alignment < 0x4000 (16 KB): ${bad_aligns}" >&2
+          exit 1
+        fi
+        echo "  -> OK android/jniLibs/${abi}/${opt_so} (>= 16 KB aligned, zero libLLVM)"
       fi
-      echo "  -> OK android/jniLibs/${abi}/libcaracal_virgl_server.so (>= 16 KB aligned, zero libLLVM)"
-    fi
+    done
     echo "  -> OK android/jniLibs/${abi} (all 4 .so files >= 16 KB PT_LOAD aligned)"
   done
 fi
