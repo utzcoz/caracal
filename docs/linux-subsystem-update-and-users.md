@@ -62,13 +62,12 @@ flowchart TD
 
 | Packaging Mechanism | Pros | Cons / Constraints | Caracal Decision |
 | --- | --- | --- | --- |
-| **APK-bundled `assets/guest-bins/<arch>` & `assets/guest-overlay/`** | Zero network requirement during APK updates; host (`libcaracal_host.so`, `libcaracal_tracebox.so`, `libcaracal_loader.so`, `libcaracal_gpu.so`) and guest (`caracal-compositor`, `libcaracal_shim.so`) are always atomically protocol-locked; works completely offline after first-run setup. | Increases APK size; fat universal APKs duplicate both `arm64` and `amd64` assets if ABI splits are not used. | **Use for Core Runtime Layer** (~4–8 MB stripped per ABI) with per-ABI APK splits (`arm64-v8a`, `x86_64`) for GitHub/F-Droid and Android App Bundle (`.aab`) ABI targeting for Google Play. |
-| **On-demand signed CDN / OCI Rootfs & Mesa Packs** | Keeps Play Store base module well below the 200 MB limit (and F-Droid/GitHub APKs compact at ~15–25 MB); allows pinning refreshed Debian security snapshots without re-uploading binaries; supports optional heavy Mesa Zink/Venus packs (~25–45 MB) only on devices using `:gpu` acceleration. | Requires network during first-run initialization; demands strict cryptographic verification, resumable download handling, and mirror failover. | **Use for Base OS Image** (`debian-13-trixie-slim`, ~30 MB) and **Optional Mesa Zink/Venus Pack**, verified via Ed25519-signed manifest + SHA-256 digests. |
+| **APK-bundled `assets/guest-bins/<arch>` & `assets/guest-overlay/`** | Zero network requirement during APK updates; host (`libcaracal_host.so`, `libcaracal_tracebox.so`, `libcaracal_loader.so`, `libcaracal_gpu.so`) and guest (`caracal-compositor`, `libcaracal_shim.so`) are always atomically protocol-locked; works completely offline after first-run setup. | Increases APK size; fat universal APKs duplicate both `arm64` and `amd64` assets if ABI splits are not used. | **Use for Core Runtime Layer** (~4–8 MB stripped per ABI) bundled in universal or per-ABI APK builds (`arm64-v8a`, `x86_64`) for GitHub Releases and F-Droid. |
+| **On-demand signed CDN / OCI Rootfs & Mesa Packs** | Keeps APKs compact at ~15–25 MB; allows pinning refreshed Debian security snapshots without re-uploading binaries; supports optional heavy Mesa Zink/Venus packs (~25–45 MB) only on devices using `:gpu` acceleration. | Requires network during first-run initialization; demands strict cryptographic verification, resumable download handling, and mirror failover. | **Use for Base OS Image** (`debian-13-trixie-slim`, ~30 MB) and **Optional Mesa Zink/Venus Pack**, verified via Ed25519-signed manifest + SHA-256 digests. |
 
-#### ABI Split Packaging Layout
+#### APK Packaging Layout
 
-- **Play Store (`play` flavor, `.aab`):** Gradle generates ABI-targeted splits for `nativeLibraryDir` (`lib/arm64-v8a/*.so`, `lib/x86_64/*.so`) and places per-arch `guest-bins/<arch>/` into ABI-targeted asset packs (or trims unmatched arch in ABI split builds) so an `arm64-v8a` phone never downloads `amd64` guest binaries.
-- **FOSS / GitHub (`foss` flavor, `.apk`):** Publishes `caracal-foss-arm64-v8a.apk` and `caracal-foss-x86_64.apk` (with an optional universal APK), each bundling only its matching `assets/guest-bins/<arch>/` tree.
+- **Direct distribution (GitHub Releases / F-Droid, `.apk`):** Publishes a signed universal `caracal-<version>-release.apk` bundling both `arm64-v8a` and `x86_64` native libraries and `assets/guest-bins/<arch>/` trees (per-ABI splits remain optional for size-constrained distribution).
 
 ### 1.3 Cryptographic Verification & Atomic Extraction
 
@@ -430,7 +429,7 @@ flowchart LR
     class GuestResolv guest
 ```
 
-- **Permission:** Add `<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />` to `android/app/src/main/AndroidManifest.xml` (normal, install-time, Play Store compliant).
+- **Permission:** Add `<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />` to `android/app/src/main/AndroidManifest.xml` (normal, install-time permission).
 - **Live Sync Mechanics:**
   - `HostDnsResolver` registers a `ConnectivityManager.NetworkCallback` while `CaracalHostService` is active (and refreshes synchronously right before any standalone `TraceboxBackend` / `AppStoreManager` command).
   - Reads `LinkProperties.dnsServers` (preserving order for both IPv4 and IPv6 addresses, stripping scope IDs if link-local is unusable) and `LinkProperties.domains` (emitting `search <domains>`).
@@ -473,7 +472,7 @@ Users can switch Debian package and rootfs download mirrors directly in Settings
 
 ### 3.4 Optional Signed Caracal Guest APT Repository
 
-To decouple guest-side updates (portal helper improvements, Mesa Zink/Venus bugfixes, `quirks.rs` compositor profiles, or `caracal-compositor` patches) from Google Play review cycles, Caracal supports an optional signed APT repository:
+To decouple guest-side updates (portal helper improvements, Mesa Zink/Venus bugfixes, `quirks.rs` compositor profiles, or `caracal-compositor` patches) from APK release cycles, Caracal supports an optional signed APT repository:
 
 - **Deb822 Source (`/etc/apt/sources.list.d/caracal.sources`):**
   ```deb822

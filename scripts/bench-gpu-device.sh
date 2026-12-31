@@ -9,14 +9,14 @@ set -euo pipefail
 #
 # Options:
 #   --serial <adb-serial>   ADB device serial (or ANDROID_SERIAL env var)
-#   --pkg <android-pkg>     Android package name (default: dev.caracal.app.play)
+#   --pkg <android-pkg>     Android package name (default: dev.caracal.app)
 #   --frames <N>            Number of frames to benchmark (default: 60)
 #   --width <W>             Frame width in pixels (default: 1280)
 #   --height <H>            Frame height in pixels (default: 720)
 #   -h, --help              Show this help
 
 SERIAL="${ANDROID_SERIAL:-}"
-APP_PKG="dev.caracal.app.play"
+APP_PKG="dev.caracal.app"
 FRAMES=60
 WIDTH=1280
 HEIGHT=720

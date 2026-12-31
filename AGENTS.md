@@ -19,7 +19,7 @@ Caracal is a clean-room, open-source Linux desktop runtime that runs GPU-acceler
   - `caracal-host`: Android JNI `cdylib` (broker, swapchain, `ANativeWindow`, AAudio, bridges, `CREV` `elevate.sock` PTY sudo broker)
   - `caracal-gpu`: isolated `:gpu` `CRGS` Vulkan/`AHardwareBuffer` RPC server and probe
   - `caracal-compositor`: pure-Rust Wayland compositor, quirks, XWayland/IME, clipboard, `caracal-xdg-portal`, `caracal-audio-fwd`, `caracal-sudo` (static `musl` guest helpers)
-- `android/` — Kotlin Android project (Gradle, AGP, Jetpack Compose, Material 3, Robolectric, Android NDK, `play` & `foss` flavors):
+- `android/` — Kotlin Android project (Gradle, AGP, Jetpack Compose, Material 3, Robolectric, Android NDK):
   - `:core-protocol`, `:backend-api`, `:backend-tracebox`, `:backend-shizuku`, `:backend-avf`, `:backend-root`, `:gpu-host`, `:bridge-template`, `:app`
 - `catalog/` — Ed25519-signed v2 app store catalog (`catalog.json`, `schema.json`, `catalog.sig`, `pubkey.ed25519`, `verify-catalog.sh`)
 - `guest-overlay/` — Debian 13 runtime scripts, PulseAudio config, `apt`/`dpkg`/`sudo`/portal wrappers
@@ -61,7 +61,7 @@ Before making or pushing commits, run the matching local checks from `.github/wo
 
 1. **`commit-message-check`:** Validate every commit with `./scripts/check-commit-msg.sh --commit HEAD` (and `--range origin/main..HEAD` before finishing).
 2. **`rust-host-and-tests` (any Rust, catalog, or prebuilt change):** Using the latest installed stable toolchain (`+<latest>`, e.g. `+1.101.0`), run `cargo +<latest> fmt --all -- --check`, all three `cargo +<latest> clippy ... -D warnings` commands (plus `cargo +<latest> clippy --release -p caracal-shim --lib -- -D warnings`), all `cargo +<latest> test -p ...` crates, `./scripts/build-native.sh --host`, `./build/host/caracal-fuzz-proto --seconds 15`, `LD_PRELOAD=./build/host/libcaracal_shim.so ./build/host/test_shim`, `./build/host/test_compositor_host`, `./build/host/test_gpu_host`, `bash -n prebuilts/*.sh scripts/*.sh`, `CARACAL_CAPS_DIR="$(mktemp -d)" ./build/host/libcaracal_tracebox.so -r / -l ./build/host/libcaracal_loader.so -- ./build/host/test_v4l2_bridge`, `./scripts/check-licenses.sh --rust --elf`, `./catalog/verify-catalog.sh`, and `./prebuilts/verify-rootfs-manifest.sh`.
-3. **`android-build` & release lint (any Android, native, or catalog change):** Run `./scripts/build-native.sh --android`, `./catalog/verify-catalog.sh`, `./prebuilts/verify-rootfs-manifest.sh`, and in `android/` run `gradle spotlessCheck detekt :app:checkReleaseLicenses :core-protocol:testDebugUnitTest :backend-tracebox:testDebugUnitTest :bridge-template:testDebugUnitTest :backend-shizuku:testDebugUnitTest :backend-avf:testDebugUnitTest :backend-root:testDebugUnitTest :app:testPlayDebugUnitTest :app:lintPlayDebug :app:lintFossDebug :app:lintVitalPlayRelease :app:lintVitalFossRelease :app:assemblePlayDebug :app:assembleFossDebug --no-daemon`.
+3. **`android-build` & release lint (any Android, native, or catalog change):** Run `./scripts/build-native.sh --android`, `./catalog/verify-catalog.sh`, `./prebuilts/verify-rootfs-manifest.sh`, and in `android/` run `gradle spotlessCheck detekt :app:checkReleaseLicenses :core-protocol:testDebugUnitTest :backend-tracebox:testDebugUnitTest :bridge-template:testDebugUnitTest :backend-shizuku:testDebugUnitTest :backend-avf:testDebugUnitTest :backend-root:testDebugUnitTest :app:testDebugUnitTest :app:lintDebug :app:lintVitalRelease :app:assembleDebug --no-daemon`.
 
 ## Build, Lint & Test Commands
 
@@ -89,10 +89,9 @@ gradle spotlessApply spotlessCheck detekt \
   :core-protocol:testDebugUnitTest :backend-tracebox:testDebugUnitTest \
   :bridge-template:testDebugUnitTest :backend-shizuku:testDebugUnitTest \
   :backend-avf:testDebugUnitTest :backend-root:testDebugUnitTest \
-  :app:testPlayDebugUnitTest \
-  :app:lintPlayDebug :app:lintFossDebug \
-  :app:lintVitalPlayRelease :app:lintVitalFossRelease \
-  :app:assemblePlayDebug :app:assembleFossDebug --no-daemon
+  :app:testDebugUnitTest \
+  :app:lintDebug :app:lintVitalRelease \
+  :app:assembleDebug --no-daemon
 ```
 
 ### Catalog & Manifest Verification
@@ -103,7 +102,7 @@ gradle spotlessApply spotlessCheck detekt \
 
 ### Real-Device Verification (Only When a Device Is Provided)
 ```bash
-./scripts/run-showcase.sh --flavor play --reuse-rootfs <adb-serial>
+./scripts/run-showcase.sh --reuse-rootfs <adb-serial>
 ./scripts/test-device.sh --reuse-rootfs <adb-serial>
 ```
 Device rules:
@@ -120,4 +119,4 @@ Device rules:
 - **Wireless ADB instrumentation:** `connectedAndroidTest` can drop split installs over Wi-Fi ADB; `scripts/test-device.sh` installs APKs with `adb install --no-streaming` and runs `am instrument`.
 - **Android 17 `linker64` SELinux noise:** Benign `avc: denied { search }` logs occur for `tcontext=u:object_r:shell_test_data_file:s0` under `/data/local/tests/*`; device scripts filter only that exact context.
 - **Local vs. CI Rust versions:** CI uses `dtolnay/rust-toolchain@stable`, which may be newer than the default local `rustc` (e.g., `1.90.0` vs `1.99.1`). Always check `rustup toolchain list` and run `cargo +<latest>` against the newest installed stable toolchain (e.g., `+1.99.1`) before committing any Rust change.
-- **Release Android lint (`lintVitalPlayRelease` / `lintVitalFossRelease`):** Release APK/AAB jobs fail on `[ExtraTranslation]`, `[MissingTranslation]`, and manifest/API lint errors that debug builds skip. Keep `strings.xml` and `catalog_strings.xml` synchronized across `values`, `values-zh`, `values-zh-rCN`, `values-zh-rHK`, and `values-zh-rTW`, and always run `:app:lintPlayDebug :app:lintFossDebug :app:lintVitalPlayRelease :app:lintVitalFossRelease` before committing Android or catalog changes.
+- **Release Android lint (`lintVitalRelease`):** Release APK jobs fail on `[ExtraTranslation]`, `[MissingTranslation]`, and manifest/API lint errors that debug builds skip. Keep `strings.xml` and `catalog_strings.xml` synchronized across `values`, `values-zh`, `values-zh-rCN`, `values-zh-rHK`, and `values-zh-rTW`, and always run `:app:lintDebug :app:lintVitalRelease` before committing Android or catalog changes.

@@ -27,19 +27,15 @@ class PermissionsAndCompatTest {
     @get:Rule val composeRule = createComposeRule()
 
     @Test
-    fun mainAndFossManifestsEnforcePermissionSeparation() {
+    fun mainManifestDeclaresRequiredAndOptionalPermissions() {
         val mainManifest = locateManifest("src/main/AndroidManifest.xml").readText()
-        val fossManifest = locateManifest("src/foss/AndroidManifest.xml").readText()
 
         assertTrue(mainManifest.contains("android.permission.RECORD_AUDIO"))
         assertTrue(mainManifest.contains("android.hardware.camera"))
         assertTrue(mainManifest.contains("android.hardware.microphone"))
         assertTrue(mainManifest.contains(".PortalFileChooserActivity"))
-        assertFalse(mainManifest.contains("MANAGE_EXTERNAL_STORAGE"))
-        assertFalse(mainManifest.contains("REQUEST_INSTALL_PACKAGES"))
-
-        assertTrue(fossManifest.contains("MANAGE_EXTERNAL_STORAGE"))
-        assertTrue(fossManifest.contains("REQUEST_INSTALL_PACKAGES"))
+        assertTrue(mainManifest.contains("MANAGE_EXTERNAL_STORAGE"))
+        assertTrue(mainManifest.contains("REQUEST_INSTALL_PACKAGES"))
     }
 
     @Test
@@ -199,8 +195,7 @@ class PermissionsAndCompatTest {
             CaracalExpressiveTheme {
                 SharedFoldersCard(
                     folders = listOf(SharedFolderMount("u", "/storage/emulated/0/Docs", "Docs", true)),
-                    permissions =
-                        CapabilityPermissionsState(isFossFlavor = true, allFilesAccessGranted = false),
+                    permissions = CapabilityPermissionsState(allFilesAccessGranted = false),
                     onMountFolder = { mounted = true },
                     onToggleReadOnly = { _, _ -> },
                     onRemoveFolder = {},

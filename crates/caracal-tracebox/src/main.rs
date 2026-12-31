@@ -6148,7 +6148,7 @@ mod tests {
             gid: 1000,
             groups: vec![1000],
         };
-        let rootfs = b"/data/user/0/dev.caracal.app.play/files/rootfs";
+        let rootfs = b"/data/user/0/dev.caracal.app/files/rootfs";
         assert_eq!(
             virtual_owner_for_host_fd_path(&cred, rootfs, Some(rootfs)),
             (0, 0)
@@ -6157,7 +6157,7 @@ mod tests {
             virtual_owner_for_host_fd_path(
                 &cred,
                 rootfs,
-                Some(b"/data/user/0/dev.caracal.app.play/files/rootfs/usr/lib/libc.so.6")
+                Some(b"/data/user/0/dev.caracal.app/files/rootfs/usr/lib/libc.so.6")
             ),
             (0, 0)
         );
@@ -6165,7 +6165,7 @@ mod tests {
             virtual_owner_for_host_fd_path(
                 &cred,
                 rootfs,
-                Some(b"/data/user/0/dev.caracal.app.play/files/rootfs/etc/hosts")
+                Some(b"/data/user/0/dev.caracal.app/files/rootfs/etc/hosts")
             ),
             (0, 0)
         );
@@ -6173,7 +6173,7 @@ mod tests {
             virtual_owner_for_host_fd_path(
                 &cred,
                 rootfs,
-                Some(b"/data/user/0/dev.caracal.app.play/files/rootfs/var/lib/dpkg/status")
+                Some(b"/data/user/0/dev.caracal.app/files/rootfs/var/lib/dpkg/status")
             ),
             (0, 0)
         );
@@ -6181,7 +6181,7 @@ mod tests {
             virtual_owner_for_host_fd_path(
                 &cred,
                 rootfs,
-                Some(b"/data/user/0/dev.caracal.app.play/files/rootfs/var/tmp/foo")
+                Some(b"/data/user/0/dev.caracal.app/files/rootfs/var/tmp/foo")
             ),
             (1000, 1000)
         );
@@ -6189,7 +6189,7 @@ mod tests {
             virtual_owner_for_host_fd_path(
                 &cred,
                 rootfs,
-                Some(b"/data/user/0/dev.caracal.app.play/files/rootfs/home/caracal/doc.txt")
+                Some(b"/data/user/0/dev.caracal.app/files/rootfs/home/caracal/doc.txt")
             ),
             (1000, 1000)
         );
@@ -6213,7 +6213,7 @@ mod tests {
             virtual_owner_for_host_fd_path(
                 &VirtCred::fake_root(),
                 rootfs,
-                Some(b"/data/user/0/dev.caracal.app.play/files/rootfs/home/caracal/a")
+                Some(b"/data/user/0/dev.caracal.app/files/rootfs/home/caracal/a")
             ),
             (0, 0)
         );

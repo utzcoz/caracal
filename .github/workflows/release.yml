@@ -124,14 +124,14 @@ jobs:
             :core-protocol:testDebugUnitTest :backend-tracebox:testDebugUnitTest \
             :bridge-template:testDebugUnitTest :backend-shizuku:testDebugUnitTest \
             :backend-avf:testDebugUnitTest :backend-root:testDebugUnitTest \
-            :app:testPlayDebugUnitTest --no-daemon
+            :app:testDebugUnitTest --no-daemon
       - name: Decode Android release keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '[:space:]' | base64 --decode > "${RUNNER_TEMP}/caracal-release.p12"
           chmod 600 "${RUNNER_TEMP}/caracal-release.p12"
-      - name: Build signed release APKs and AAB
+      - name: Build signed release APK
         working-directory: android
         env:
           CARACAL_VERSION_NAME: ${{ github.ref_name }}
@@ -140,38 +140,32 @@ jobs:
           CARACAL_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           CARACAL_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          gradle :app:assembleFossRelease :app:assemblePlayRelease :app:bundlePlayRelease --no-daemon
+          gradle :app:assembleRelease --no-daemon
       - name: Stage, verify signatures, and checksum release artifacts
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           mkdir -p release-dist
-          cp android/app/build/outputs/apk/foss/release/app-foss-release.apk "release-dist/caracal-${VERSION}-foss-release.apk"
-          cp android/app/build/outputs/apk/play/release/app-play-release.apk "release-dist/caracal-${VERSION}-play-release.apk"
-          cp android/app/build/outputs/bundle/playRelease/app-play-release.aab "release-dist/caracal-${VERSION}-play-release.aab"
-          "${ANDROID_HOME}/build-tools/37.0.0/apksigner" verify --verbose --print-certs "release-dist/caracal-${VERSION}-foss-release.apk"
-          "${ANDROID_HOME}/build-tools/37.0.0/apksigner" verify --verbose --print-certs "release-dist/caracal-${VERSION}-play-release.apk"
-          for apk in \
-            "release-dist/caracal-${VERSION}-foss-release.apk" \
-            "release-dist/caracal-${VERSION}-play-release.apk"; do
-            entries="$(unzip -l "${apk}")"
-            for required in \
-              "lib/arm64-v8a/libcaracal_tracebox.so" \
-              "lib/x86_64/libcaracal_tracebox.so" \
-              "assets/guest-bins/arm64/usr/local/bin/caracal-compositor" \
-              "assets/guest-bins/amd64/usr/local/bin/caracal-compositor" \
-              "assets/licenses/APACHE-2.0.txt" \
-              "assets/licenses/NOTICE.txt"; do
-              if ! grep -q "${required}" <<<"${entries}"; then
-                echo "::error::Universal APK ${apk} is missing ${required}"
-                exit 1
-              fi
-            done
-            if grep -qE 'assets/guest-bins/[^/]+/usr/local/bin/test_' <<<"${entries}"; then
-              echo "::error::Release APK ${apk} must not bundle debug-only test_* guest binaries"
+          APK="release-dist/caracal-${VERSION}-release.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "${APK}"
+          "${ANDROID_HOME}/build-tools/37.0.0/apksigner" verify --verbose --print-certs "${APK}"
+          entries="$(unzip -l "${APK}")"
+          for required in \
+            "lib/arm64-v8a/libcaracal_tracebox.so" \
+            "lib/x86_64/libcaracal_tracebox.so" \
+            "assets/guest-bins/arm64/usr/local/bin/caracal-compositor" \
+            "assets/guest-bins/amd64/usr/local/bin/caracal-compositor" \
+            "assets/licenses/APACHE-2.0.txt" \
+            "assets/licenses/NOTICE.txt"; do
+            if ! grep -q "${required}" <<<"${entries}"; then
+              echo "::error::Universal APK ${APK} is missing ${required}"
               exit 1
             fi
-            echo "Verified universal contents (arm64-v8a + x86_64): ${apk}"
           done
+          if grep -qE 'assets/guest-bins/[^/]+/usr/local/bin/test_' <<<"${entries}"; then
+            echo "::error::Release APK ${APK} must not bundle debug-only test_* guest binaries"
+            exit 1
+          fi
+          echo "Verified universal contents (arm64-v8a + x86_64): ${APK}"
           (cd release-dist && sha256sum caracal-* > SHA256SUMS.txt)
           cat release-dist/SHA256SUMS.txt
       - name: Generate release notes against previous stable release

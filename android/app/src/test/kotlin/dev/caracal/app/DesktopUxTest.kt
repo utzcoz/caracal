@@ -179,18 +179,14 @@ class DesktopUxTest {
     }
 
     @Test
-    fun openWithActivityIsRegisteredAndPermissionsStaySeparated() {
+    fun openWithActivityAndPermissionsAreRegistered() {
         val mainManifest = locateManifest("src/main/AndroidManifest.xml").readText()
-        val fossManifest = locateManifest("src/foss/AndroidManifest.xml").readText()
 
         assertTrue(mainManifest.contains("android:name=\".OpenWithLinuxActivity\""))
         assertTrue(mainManifest.contains("android.intent.action.VIEW"))
         assertTrue(mainManifest.contains("android.intent.action.SEND"))
-        assertFalse(mainManifest.contains("MANAGE_EXTERNAL_STORAGE"))
-        assertFalse(mainManifest.contains("REQUEST_INSTALL_PACKAGES"))
-
-        assertTrue(fossManifest.contains("MANAGE_EXTERNAL_STORAGE"))
-        assertTrue(fossManifest.contains("REQUEST_INSTALL_PACKAGES"))
+        assertTrue(mainManifest.contains("MANAGE_EXTERNAL_STORAGE"))
+        assertTrue(mainManifest.contains("REQUEST_INSTALL_PACKAGES"))
     }
 
     private fun sampleApp(id: String, name: String): CatalogManager.CatalogApp =

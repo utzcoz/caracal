@@ -9,11 +9,11 @@ set -euo pipefail
 #
 # Options:
 #   --serial <adb-serial>   ADB device serial (or ANDROID_SERIAL env var)
-#   --pkg <android-pkg>     Android package name (default: dev.caracal.app.play)
+#   --pkg <android-pkg>     Android package name (default: dev.caracal.app)
 #   -h, --help              Show this help
 
 SERIAL="${ANDROID_SERIAL:-}"
-APP_PKG="dev.caracal.app.play"
+APP_PKG="dev.caracal.app"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in

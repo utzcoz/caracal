@@ -9,7 +9,7 @@ set -euo pipefail
 #
 # Options:
 #   --serial <adb-serial>   ADB device serial (or ANDROID_SERIAL env var)
-#   --pkg <android-pkg>     Android package name (default: dev.caracal.app.play)
+#   --pkg <android-pkg>     Android package name (default: dev.caracal.app)
 #   --only <id1,id2,...>    Test only the listed catalog app IDs
 #   --from <id>             Start from the given catalog app ID
 #   --resume                Skip apps already recorded as PASS in the report
@@ -22,7 +22,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CATALOG_FILE="${ROOT}/catalog/catalog.json"
 SERIAL="${ANDROID_SERIAL:-}"
-APP_PKG="dev.caracal.app.play"
+APP_PKG="dev.caracal.app"
 ONLY_IDS=""
 FROM_ID=""
 RESUME=0

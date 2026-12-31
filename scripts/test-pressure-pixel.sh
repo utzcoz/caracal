@@ -17,7 +17,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SERIAL="${ANDROID_SERIAL:-}"
-APP_PKG="dev.caracal.app.play"
+APP_PKG="dev.caracal.app"
 RUNS=1
 
 while [[ $# -gt 0 ]]; do

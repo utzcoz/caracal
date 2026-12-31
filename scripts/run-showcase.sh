@@ -12,23 +12,18 @@ set -euo pipefail
 #   [6/6] Live Wayland compositor and window presentation
 #
 # Usage:
-#   scripts/run-showcase.sh [--flavor play|foss] [--reuse-rootfs] [--out-dir <dir>] <adb-serial>
+#   scripts/run-showcase.sh [--reuse-rootfs] [--out-dir <dir>] <adb-serial>
 #
 # Tip: To record a demo video during the run, start your screen recorder
 # before invoking this script (or tap "Run Full Core Showcase" inside the app).
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-FLAVOR="play"
 REUSE_ROOTFS=0
 OUT_DIR="/tmp/caracal-showcase-output"
 SERIAL="${ANDROID_SERIAL:-}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --flavor)
-      FLAVOR="${2:-}"
-      shift 2
-      ;;
     --reuse-rootfs)
       REUSE_ROOTFS=1
       shift
@@ -48,25 +43,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-case "${FLAVOR}" in
-  play)
-    PKG="dev.caracal.app.play"
-    APK="${ROOT}/android/app/build/outputs/apk/play/debug/app-play-debug.apk"
-    ASSEMBLE_TASK="assemblePlayDebug"
-    ;;
-  foss)
-    PKG="dev.caracal.app.foss"
-    APK="${ROOT}/android/app/build/outputs/apk/foss/debug/app-foss-debug.apk"
-    ASSEMBLE_TASK="assembleFossDebug"
-    ;;
-  *)
-    echo "error: unsupported flavor '${FLAVOR}' (expected play or foss)" >&2
-    exit 2
-    ;;
-esac
+PKG="dev.caracal.app"
+APK="${ROOT}/android/app/build/outputs/apk/debug/app-debug.apk"
+ASSEMBLE_TASK="assembleDebug"
 
 if [[ -z "${SERIAL}" ]]; then
-  echo "usage: $0 [--flavor play|foss] [--reuse-rootfs] [--out-dir <dir>] <adb-serial>" >&2
+  echo "usage: $0 [--reuse-rootfs] [--out-dir <dir>] <adb-serial>" >&2
   exit 2
 fi
 
@@ -109,7 +91,7 @@ case "${ABI}" in
     ;;
 esac
 
-echo "=== Showcase target: ${SERIAL} (flavor=${FLAVOR}, abi=${ABI}) ==="
+echo "=== Showcase target: ${SERIAL} (abi=${ABI}) ==="
 adb_install "${APK}"
 
 if [[ "${REUSE_ROOTFS}" -eq 1 ]] && adb -s "${SERIAL}" shell "run-as ${PKG} test -f files/rootfs/etc/debian_version" >/dev/null 2>&1; then

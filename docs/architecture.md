@@ -6,14 +6,14 @@ Caracal runs unmodified Debian 13 (`trixie/slim`) desktop applications inside a 
 
 | Constraint on stock Android 14+ | Caracal design |
 | --- | --- |
-| No privileged updater (`INSTALL_PACKAGES`) | Distribute directly via F-Droid, GitHub Releases, or Play Store. |
+| No privileged updater (`INSTALL_PACKAGES`) | Distribute directly via F-Droid or GitHub Releases. |
 | No OEM `vendor_sepolicy.cil` access to `/dev/dri/renderD128` | Run host Vulkan `gfxstream`/Venus in an isolated `:gpu` process over `AF_UNIX` + `AHardwareBuffer` as the primary GPU backend on all SoCs. |
 | No pre-granted `SYSTEM_ALERT_WINDOW` | Core windows are standard `Activity` tasks; request `SYSTEM_ALERT_WINDOW` only for optional background-launch relief or the Dev HUD overlay. |
 | Phantom Process Monitor defaults to 32 child processes | Isolate apps into `:slot_0..15` services, detect active/default monitoring via `PhantomProcessDetector` (refreshing live on `ON_RESUME`), guide users to **Developer Options > Disable child process restrictions**, and offer optional Shizuku/Wireless ADB relief (`backend-shizuku`). |
 | No `proc_mem.force_override=ptrace` kernel cmdline | Use `process_vm_readv`/`process_vm_writev` first; fall back automatically to `PTRACE_PEEKDATA`/`PTRACE_POKEDATA` when denied by vendor kernels. |
 | Varying kernel Landlock ABI across OEM 5.15/6.1/6.18 kernels | Probe Landlock ABI at runtime (`landlock_abi()`) and apply ABI-v1–v5 rulesets (`REFER`, `TRUNCATE`, `NET` TCP deny for `--no-net`, `IOCTL_DEV` on v5) with separate `:ro` and `:rw` bind rules (graceful downgrade when ABI is unavailable). |
 | Slow or unreachable Debian mirrors on regional networks | Provide configurable APT and rootfs mirror presets (`DebianMirrorConfig` + `MirrorSettingsActivity`): Official Debian, Tsinghua TUNA, USTC, Aliyun, BFSU, Tencent Cloud, NJU, or custom Deb822 URIs with live latency probing. |
-| Play Store `REQUEST_INSTALL_PACKAGES` and `MANAGE_EXTERNAL_STORAGE` policy | Default to **Zero-Install Mode** (`documentLaunchMode="always"`, `setLaunchBounds()`, dynamic `TaskDescription`, `ShortcutManager`) + SAF. Keep `REQUEST_INSTALL_PACKAGES`, `MANAGE_EXTERNAL_STORAGE`, and Bridge APKs strictly in `android/app/src/foss/AndroidManifest.xml`. |
+| Optional elevated file & Bridge APK permissions | Default to **Zero-Install Mode** (`documentLaunchMode="always"`, `setLaunchBounds()`, dynamic `TaskDescription`, `ShortcutManager`) + SAF. Declare optional user-granted `REQUEST_INSTALL_PACKAGES` and `MANAGE_EXTERNAL_STORAGE` in `android/app/src/main/AndroidManifest.xml`. |
 | Slow on-device compilation of compositor and Mesa | Ship prebuilt, Ed25519/SHA-256-verified pure-Rust compositor helpers and signed Mesa tarballs (`prebuilts/`). |
 
 ## 2. System architecture
@@ -24,7 +24,7 @@ flowchart TB
         Hub["MainActivity (Compose Material 3 Adaptive UI, Themes, Localization, Store, Mirrors, Permissions, Settings)"]
         Diag["DiagnosticsActivity, LicensesActivity, MirrorSettingsActivity & PortalFileChooserActivity (non-exported)"]
         Win["CaracalWindowActivity (documentLaunchMode=always, freeform / DeX)"]
-        BridgeOpt["Optional Bridge APKs (foss flavor: bridge-template EC v2 signer)"]
+        BridgeOpt["Optional Bridge APKs (bridge-template EC v2 signer)"]
         HostSvc["CaracalHostService (FGS, libcaracal_host.so broker, ProcTelemetryUpdater, session/ & caps/)"]
         GpuSvc["CaracalGpuService (:gpu, libcaracal_gpu.so CRGS 16-opcode + Zero-Copy AHB)"]
         Slots["CaracalSlot0..15Service (:slot_0..15, OOM priority + crash isolation)"]
@@ -100,7 +100,7 @@ interface RuntimeBackend {
 | Tier | Module / Backend | Privileges | Purpose |
 | --- | --- | --- | --- |
 | Tier 0 (default) | `backend-tracebox` (`TraceboxBackend`) | None (`untrusted_app`) | Runs glibc Debian 13 binaries on the host kernel via `ptrace`, `seccomp`, dynamic Landlock probing, and a static-PIE loader. |
-| Tier 1 (optional) | `backend-shizuku` (`ShizukuBackend`) | Shizuku / Wireless ADB | Keeps Tier 0 execution; lifts `max_phantom_processes` and enables silent updates of optional `foss` Bridge APKs. |
+| Tier 1 (optional) | `backend-shizuku` (`ShizukuBackend`) | Shizuku / Wireless ADB | Keeps Tier 0 execution; lifts `max_phantom_processes` and enables silent updates of optional Bridge APKs. |
 | Tier 2 (optional) | `backend-avf` (`AvfBackend`) | Android AVF (API 35+) | Delegates execution to a Debian VM over `vsock` for Docker/KVM workloads and stronger hypervisor isolation while reusing Caracal's UI and bridges. |
 | Tier 3 (optional) | `backend-root` (`RootNsBackend`) | Root / custom ROM | Uses real `clone(CLONE_NEWNS|CLONE_NEWPID|CLONE_NEWUSER)` namespaces with zero `ptrace` overhead. |
 
@@ -205,8 +205,8 @@ The 64-byte `MEMFD` trailer (`PresentTrailer` / `CRTR`) uses a three-phase bound
 
 ## 5. Multi-window, input, and desktop integration
 
-- **Zero-Install Mode (default, Play Store safe):** `CaracalWindowActivity` declares `documentLaunchMode="always"`, `resizeableActivity="true"`, full `configChanges`, and desktop default `<layout>` bounds (`960dp` x `640dp`). `ActivityOptions.setLaunchBounds()` places freeform windows on Android Desktop Mode and Samsung DeX. `TaskDescription` sets title and icon dynamically; `ShortcutHelper` pins shortcuts.
-- **Bridge APK Mode (optional, `foss` flavor):** `android/bridge-template/` provides a pure-Kotlin template builder (`BridgeApkBuilder`), APK Signature Scheme v2 ECDSA-SHA256 (`secp256r1`, `0x7109871a`, `0x0201`) signer (`ApkSchemeV2Signer`), and constant-time certificate digest verifier (`BridgeCallerVerifier`).
+- **Zero-Install Mode (default):** `CaracalWindowActivity` declares `documentLaunchMode="always"`, `resizeableActivity="true"`, full `configChanges`, and desktop default `<layout>` bounds (`960dp` x `640dp`). `ActivityOptions.setLaunchBounds()` places freeform windows on Android Desktop Mode and Samsung DeX. `TaskDescription` sets title and icon dynamically; `ShortcutHelper` pins shortcuts.
+- **Bridge APK Mode (optional):** `android/bridge-template/` provides a pure-Kotlin template builder (`BridgeApkBuilder`), APK Signature Scheme v2 ECDSA-SHA256 (`secp256r1`, `0x7109871a`, `0x0201`) signer (`ApkSchemeV2Signer`), and constant-time certificate digest verifier (`BridgeCallerVerifier`).
 - **Pure-Rust compositor (`crates/caracal-compositor/`):** Zero runtime dependency on `libwayland-*`, `libpixman-*`, or `libffi` (enforced by `scripts/test-local.sh`). Includes `--version-json` for startup protocol checks, Wayland desktop extensions (`xdg_popup`/`xdg_positioner`, `xdg_toplevel` lifecycle with non-zero `Maximized`/`Fullscreen` configure guards, `zxdg_decoration_manager_v1`, `wp_viewporter`, `wp_fractional_scale_manager_v1`, `wp_cursor_shape_manager_v1`, non-blocking `zwp_primary_selection_device_manager_v1`, `zwp_relative_pointer_manager_v1`, `zwp_pointer_constraints_v1`, `xdg_activation_v1`, `zwp_linux_dmabuf_v1`, `StartDrag` cancellation), automatic `present.sock` reconnect on disconnected mapped surfaces, XWayland support (`xwayland.rs`), per-app quirk profiles (`quirks.rs`, incl. Qt6 LibreOffice), `xkbcomp`-validated keymap (`keymap.rs`), bidirectional clipboard (`clipboard.rs`), IME (`ime.rs`), shared session D-Bus (`/run/user/1000/bus`), pure-Rust `caracal-xdg-portal` (`org.freedesktop.portal.Desktop` D-Bus 1.0 daemon bridging `Settings`, `OpenURI`, `Notification`, `FileChooser`, `Print`, and `ScreenCast` with `caracal-theme` color-scheme sync and activation-queue preservation), and `caracal-audio-fwd`.
 - **Display scaling:** `CtrlDisplayMetrics` pushes live width, height, fractional scale, DPI, and refresh rate over `ctrl.sock`, and `CTRL_WINDOW_ACTIVATE` synchronizes focus.
 - **Input and IME:** Separate `input.sock` carries fixed 36-byte `InputMsg` records driven by `InputEventMapper.kt` (evdev keys with `INPUT_KEY_HAS_MODS` and XKB modifiers, pointer motion/hover leave `INPUT_PTR_LEAVE`, buttons incl. `INPUT_BTN_TAP`, fixed-256 scroll axes `INPUT_AXIS_FIXED256`, touch, and pinch gestures). `CaracalSurfaceView` forwards full CJK composing preedit (`CTRL_IME_PREEDIT` with UTF-8 cursor byte offset) and `CTRL_IME_DELETE_SURROUNDING` over `ctrl.sock` to Wayland `zwp_text_input_v3`.
@@ -216,7 +216,7 @@ The 64-byte `MEMFD` trailer (`PresentTrailer` / `CRTR`) uses a three-phase bound
 
 | Bridge | Android host | Guest side | Notes |
 | --- | --- | --- | --- |
-| Files | `CaracalDocumentsProvider`, `SafMountManager` (`SharedFolderMount`), `PortalFileChooserActivity` (`MANAGE_EXTERNAL_STORAGE` strictly in `foss`) | Late bind mounts (`CRLB`), `caracal-open-file`, `caracal-save-file` | Exposes `/home/caracal` as **Caracal Files** in the Android Files app (never `/root`); mounts user-selected SAF folders (`:ro`/`:rw`) under `/mnt/android/<name>` and handles `PORTAL_OP_OPEN_FILE`/`SAVE_FILE`. |
+| Files | `CaracalDocumentsProvider`, `SafMountManager` (`SharedFolderMount`), `PortalFileChooserActivity` (optional `MANAGE_EXTERNAL_STORAGE`) | Late bind mounts (`CRLB`), `caracal-open-file`, `caracal-save-file` | Exposes `/home/caracal` as **Caracal Files** in the Android Files app (never `/root`); mounts user-selected SAF folders (`:ro`/`:rw`) under `/mnt/android/<name>` and handles `PORTAL_OP_OPEN_FILE`/`SAVE_FILE`. |
 | Audio and mic | `crates/caracal-host/src/audio_aaudio.rs` (`AAudio`) | PulseAudio (`guest-overlay/etc/pulse/caracal.pa`) + `caracal-audio-fwd` | Unframed `s16le` 48 kHz stereo PCM (64 KiB ring buffer); suspends idle mic/sink. |
 | Camera | `Camera2` (`CameraBridgeCapture`) + `CaracalBridgeManager` | `crates/caracal-tracebox/src/v4l2.rs` | Opt-in `camera.sock` toggle and runtime `CAMERA` permission check; unlinked FIFO + pump thread with only 6 `VIDIOC_*` seccomp traps (zero `read`/`close` traps); `YUV_420_888` -> `YUYV`/`NV12`/`I420` up to `1920x1080@30fps`; closes immediately on EOF via `CameraSessionGuard`. |
 | Screen share | `ScreencastService` (`MediaProjection` FGS) | `portal.sock` (`PORTAL_OP_SCREENCAST_START`/`STOP`) | Implements screencast lifecycle cleanly behind foreground service and `MediaProjection` consent guard. |
@@ -230,7 +230,7 @@ The 64-byte `MEMFD` trailer (`PresentTrailer` / `CRTR`) uses a three-phase bound
 
 ## 7. Security model summary
 
-See [docs/security.md](security.md) for the complete threat model, trust boundaries, socket permissions (`0700`/`0600`), `SO_PEERCRED` enforcement, execution confinement (`seccomp-BPF`, Landlock ABI probing, `--anon-exec`, `x86_64` `SIGSYS` rewriting, `BIND_FLAG_READONLY` `-EROFS`), cryptography, privacy controls, and Play Store vs `foss` permission separation.
+See [docs/security.md](security.md) for the complete threat model, trust boundaries, socket permissions (`0700`/`0600`), `SO_PEERCRED` enforcement, execution confinement (`seccomp-BPF`, Landlock ABI probing, `--anon-exec`, `x86_64` `SIGSYS` rewriting, `BIND_FLAG_READONLY` `-EROFS`), cryptography, privacy controls, and optional permission handling.
 
 ## 8. Repository layout
 
@@ -253,8 +253,8 @@ caracal/
 │   ├── backend-avf/            # Tier 2 optional AVF Linux Terminal vsock backend
 │   ├── backend-root/           # Tier 3 optional root clone-namespace backend
 │   ├── gpu-host/               # :gpu isolated CaracalGpuService + JNI bindings
-│   ├── bridge-template/        # Optional foss Bridge APK builder, EC v2 signer, constant-time verifier
-│   └── app/                    # Compose/Android UI, play & foss flavors, :slot_0..15, bridges, catalog
+│   ├── bridge-template/        # Optional Bridge APK builder, EC v2 signer, constant-time verifier
+│   └── app/                    # Compose/Android UI, :slot_0..15, bridges, catalog
 ├── catalog/                    # Ed25519-signed catalog.json, catalog.sig, pubkey.ed25519, schema.json, verify-catalog.sh
 ├── prebuilts/                  # Reproducible scripts for Mesa Zink/Venus, compositor/shim, Debian 13 rootfs
 ├── guest-overlay/              # Debian 13 scripts (apt/dpkg/sudo/notify/open-url/print/open-file/save-file/secret/kde-session), org.freedesktop.portal.Desktop.service, fonts, BreezeDark kdeglobals, PulseAudio, policy-rc.d

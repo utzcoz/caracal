@@ -152,14 +152,12 @@ internal fun SharedFoldersCard(
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
-            if (permissions.isFossFlavor) {
-                PermissionGrantRow(
-                    label = stringResource(R.string.settings_perm_all_files),
-                    granted = permissions.allFilesAccessGranted,
-                    onGrant = onOpenAllFilesSettings,
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            }
+            PermissionGrantRow(
+                label = stringResource(R.string.settings_perm_all_files),
+                granted = permissions.allFilesAccessGranted,
+                onGrant = onOpenAllFilesSettings,
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             if (folders.isEmpty()) {
                 Text(
                     text = stringResource(R.string.settings_folders_empty),

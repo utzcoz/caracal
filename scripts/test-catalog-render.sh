@@ -15,12 +15,12 @@ set -euo pipefail
 #   --shards <N>            Number of parallel emulator shards (default: 1)
 #   --shard-memory <MB>     RAM per auto-booted shard emulator (default: 4096)
 #   --shard-cores <N>       CPU cores per auto-booted shard emulator (default: 4)
-#   --pkg <android-pkg>     Android package name (default: dev.caracal.app.play)
+#   --pkg <android-pkg>     Android package name (default: dev.caracal.app)
 #   --only <id1,id2,...>    Test only the listed catalog app IDs
 #   --from <id>             Start from the given catalog app ID
 #   --resume                Skip apps already recorded as PASS in the report
 #   --skip-install          Skip apt-get update/install and launch pre-installed apps
-#   --no-install-apk        Skip installing play debug + androidTest APKs
+#   --no-install-apk        Skip installing debug + androidTest APKs
 #   --prune-below-mb <MB>   Prune non-core apps after testing when free /data drops below MB (default: 3500)
 #   --timeout <sec>         Per-app launch+render timeout in seconds (default: 45)
 #   --report <path>         JSON report path (default: build/catalog-render-report.json)
@@ -36,7 +36,7 @@ SERIALS_RAW=""
 SHARDS=1
 SHARD_MEMORY_MB=4096
 SHARD_CORES=4
-APP_PKG="dev.caracal.app.play"
+APP_PKG="dev.caracal.app"
 ONLY_IDS=""
 FROM_ID=""
 RESUME=0
@@ -128,12 +128,12 @@ if [[ "${SHARDS}" -gt 1 || "${#SHARD_SERIALS[@]}" -gt 1 ]]; then
   trap cleanup_shards EXIT
 
   if [[ "${NO_INSTALL_APK}" -eq 0 ]]; then
-    PLAY_APK="${ROOT}/android/app/build/outputs/apk/play/debug/app-play-debug.apk"
-    TEST_APK="${ROOT}/android/app/build/outputs/apk/androidTest/play/debug/app-play-debug-androidTest.apk"
-    if [[ ! -f "${PLAY_APK}" || ! -f "${TEST_APK}" ]]; then
+    APP_APK="${ROOT}/android/app/build/outputs/apk/debug/app-debug.apk"
+    TEST_APK="${ROOT}/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+    if [[ ! -f "${APP_APK}" || ! -f "${TEST_APK}" ]]; then
       (
         cd "${ROOT}/android"
-        gradle :app:assemblePlayDebug :app:assemblePlayDebugAndroidTest --no-daemon
+        gradle :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon
       )
     fi
   fi
@@ -471,16 +471,16 @@ case "${ABI}" in
 esac
 
 if [[ "${NO_INSTALL_APK}" -eq 0 ]]; then
-  PLAY_APK="${ROOT}/android/app/build/outputs/apk/play/debug/app-play-debug.apk"
-  TEST_APK="${ROOT}/android/app/build/outputs/apk/androidTest/play/debug/app-play-debug-androidTest.apk"
-  if [[ ! -f "${PLAY_APK}" || ! -f "${TEST_APK}" ]]; then
+  APP_APK="${ROOT}/android/app/build/outputs/apk/debug/app-debug.apk"
+  TEST_APK="${ROOT}/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+  if [[ ! -f "${APP_APK}" || ! -f "${TEST_APK}" ]]; then
     (
       cd "${ROOT}/android"
-      gradle :app:assemblePlayDebug :app:assemblePlayDebugAndroidTest --no-daemon
+      gradle :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon
     )
   fi
-  echo "Installing ${PLAY_APK} and ${TEST_APK}..."
-  adb -s "${SERIAL}" install -r --no-streaming "${PLAY_APK}"
+  echo "Installing ${APP_APK} and ${TEST_APK}..."
+  adb -s "${SERIAL}" install -r --no-streaming "${APP_APK}"
   adb -s "${SERIAL}" install -r --no-streaming "${TEST_APK}"
 fi
 

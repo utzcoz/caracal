@@ -115,16 +115,13 @@ jobs:
         run: gradle :app:checkReleaseLicenses --no-daemon
       - name: Run Android lint (debug and release vital)
         working-directory: android
-        run: gradle :app:lintPlayDebug :app:lintFossDebug :app:lintVitalPlayRelease :app:lintVitalFossRelease --no-daemon
+        run: gradle :app:lintDebug :app:lintVitalRelease --no-daemon
       - name: Run library module unit tests
         working-directory: android
         run: gradle :core-protocol:testDebugUnitTest :backend-tracebox:testDebugUnitTest :bridge-template:testDebugUnitTest :backend-shizuku:testDebugUnitTest :backend-avf:testDebugUnitTest :backend-root:testDebugUnitTest --no-daemon
-      - name: Run app unit tests (Play)
+      - name: Run app unit tests
         working-directory: android
-        run: gradle :app:testPlayDebugUnitTest --no-daemon
-      - name: Assemble Play debug APK
+        run: gradle :app:testDebugUnitTest --no-daemon
+      - name: Assemble debug APK
         working-directory: android
-        run: gradle :app:assemblePlayDebug --no-daemon
-      - name: Assemble FOSS debug APK
-        working-directory: android
-        run: gradle :app:assembleFossDebug --no-daemon
+        run: gradle :app:assembleDebug --no-daemon

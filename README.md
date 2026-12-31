@@ -161,8 +161,8 @@ flowchart TD
 | Target | Environment | Checks & Results |
 | :--- | :--- | :--- |
 | **Linux Host (`x86_64`)** | Pure-Rust workspace + prebuilt scripts | `cargo fmt`, `clippy -D warnings` (all targets & `#![no_std]` release), Rust unit tests, 15s 19-mode proto fuzzer, SysV IPC, compositor/audio, GPU 16-opcode, V4L2, Ed25519 catalog verification |
-| **Android Static & Unit** | Gradle, Android Gradle Plugin, Jetpack Compose, Material 3, Android NDK | Spotless (`ktfmt` 110-col), zero-baseline Detekt, `checkNoFullyQualifiedNames`, all 7 module unit test suites + Robolectric UI & logic tests, debug & release vital lint (`lintPlayDebug`, `lintFossDebug`, `lintVitalPlayRelease`, `lintVitalFossRelease`), `play` & `foss` APKs |
-| **Real Hardware & Desktop Emulator** | **Pixel 8** (`arm64-v8a`, Android 17, `Mali-G715 MC7`, SELinux `Enforcing`) & `x86_64` Android Desktop emulator | **6/6** final-APK showcase stages, **101/101 `x86_64` catalog apps** verified launching & rendering cleanly (`scripts/test-catalog-render.sh`, zero crashes, zero SELinux denials), zero-copy `AHardwareBuffer` showcase, LiteRT upscaler, pressure & performance suites, `foss` smoke test |
+| **Android Static & Unit** | Gradle, Android Gradle Plugin, Jetpack Compose, Material 3, Android NDK | Spotless (`ktfmt` 110-col), zero-baseline Detekt, `checkNoFullyQualifiedNames`, all 7 module unit test suites + Robolectric UI & logic tests, debug & release vital lint (`lintDebug`, `lintVitalRelease`), debug & release APKs |
+| **Real Hardware & Desktop Emulator** | **Pixel 8** (`arm64-v8a`, Android 17, `Mali-G715 MC7`, SELinux `Enforcing`) & `x86_64` Android Desktop emulator | **6/6** final-APK showcase stages, **101/101 `x86_64` catalog apps** verified launching & rendering cleanly (`scripts/test-catalog-render.sh`, zero crashes, zero SELinux denials), zero-copy `AHardwareBuffer` showcase, LiteRT upscaler, pressure & performance suites |
 
 ---
 
@@ -186,10 +186,9 @@ gradle spotlessCheck detekt \
   :core-protocol:testDebugUnitTest :backend-tracebox:testDebugUnitTest \
   :bridge-template:testDebugUnitTest :backend-shizuku:testDebugUnitTest \
   :backend-avf:testDebugUnitTest :backend-root:testDebugUnitTest \
-  :app:testPlayDebugUnitTest \
-  :app:lintPlayDebug :app:lintFossDebug \
-  :app:lintVitalPlayRelease :app:lintVitalFossRelease \
-  :app:assemblePlayDebug :app:assembleFossDebug :app:assemblePlayDebugAndroidTest --no-daemon
+  :app:testDebugUnitTest \
+  :app:lintDebug :app:lintVitalRelease \
+  :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon
 ```
 
 <details>
@@ -200,9 +199,9 @@ gradle spotlessCheck detekt \
 ./scripts/build-guest-arm64.sh
 
 # All-in-one showcase using the normal final APK (app-only VirtualDisplay PNG)
-./scripts/run-showcase.sh --flavor play --reuse-rootfs <adb-serial>
+./scripts/run-showcase.sh --reuse-rootfs <adb-serial>
 
-# Full device verification: showcase + instrumentation/E2E suite + foss smoke test
+# Full device verification: showcase + instrumentation/E2E suite
 ./scripts/test-device.sh --reuse-rootfs <adb-serial>
 
 # Catalog app launch and render verification (app-only SurfaceView capture)

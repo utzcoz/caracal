@@ -12,7 +12,6 @@ internal data class CapabilityPermissionsState(
     val notificationsGranted: Boolean = false,
     val microphoneGranted: Boolean = false,
     val cameraGranted: Boolean = false,
-    val isFossFlavor: Boolean = false,
     val allFilesAccessGranted: Boolean = false,
 )
 
@@ -22,22 +21,16 @@ internal object RuntimePermissionHelper {
     const val PERM_CAMERA = Manifest.permission.CAMERA
 
     fun queryPermissions(context: Context): CapabilityPermissionsState {
-        val isFoss = BuildConfig.IS_FOSS
         val allFiles =
-            if (isFoss) {
-                try {
-                    Environment.isExternalStorageManager()
-                } catch (_: SecurityException) {
-                    false
-                }
-            } else {
+            try {
+                Environment.isExternalStorageManager()
+            } catch (_: SecurityException) {
                 false
             }
         return CapabilityPermissionsState(
             notificationsGranted = isGranted(context, PERM_NOTIFICATIONS),
             microphoneGranted = isGranted(context, PERM_RECORD_AUDIO),
             cameraGranted = isGranted(context, PERM_CAMERA),
-            isFossFlavor = isFoss,
             allFilesAccessGranted = allFiles,
         )
     }

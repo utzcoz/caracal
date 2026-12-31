@@ -76,22 +76,6 @@ android {
         }
     }
 
-    flavorDimensions += "dist"
-    productFlavors {
-        create("play") {
-            dimension = "dist"
-            applicationIdSuffix = ".play"
-            buildConfigField("boolean", "ALLOW_BRIDGE_APKS", "false")
-            buildConfigField("boolean", "IS_FOSS", "false")
-        }
-        create("foss") {
-            dimension = "dist"
-            applicationIdSuffix = ".foss"
-            buildConfigField("boolean", "ALLOW_BRIDGE_APKS", "true")
-            buildConfigField("boolean", "IS_FOSS", "true")
-        }
-    }
-
     buildFeatures {
         buildConfig = true
         compose = true
@@ -126,7 +110,7 @@ dependencies {
     implementation(project(":backend-avf"))
     implementation(project(":backend-root"))
     implementation(project(":gpu-host"))
-    add("fossImplementation", project(":bridge-template"))
+    implementation(project(":bridge-template"))
     implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.activity:activity-compose:1.13.1")
     implementation("androidx.compose.ui:ui")
@@ -233,7 +217,7 @@ tasks
 
 tasks.register("checkReleaseLicenses") {
     group = "verification"
-    description = "Verifies playRelease and fossRelease runtime dependencies use permissive licenses."
+    description = "Verifies release runtime dependencies use permissive licenses."
     doLast {
         val copyleftRegex = Regex("""(?i)\b(?:A?GPL|LGPL|MPL|CDDL|EPL|CPL|SSPL|BUSL)\b""")
         val permissiveRegex =
@@ -293,13 +277,11 @@ tasks.register("checkReleaseLicenses") {
         }
 
         val coords = linkedSetOf<Triple<String, String, String>>()
-        for (cfgName in listOf("playReleaseRuntimeClasspath", "fossReleaseRuntimeClasspath")) {
-            val cfg = configurations.getByName(cfgName)
-            cfg.incoming.resolutionResult.allComponents.forEach { comp ->
-                val id = comp.id
-                if (id is ModuleComponentIdentifier) {
-                    coords.add(Triple(id.group, id.module, id.version))
-                }
+        val releaseCfg = configurations.getByName("releaseRuntimeClasspath")
+        releaseCfg.incoming.resolutionResult.allComponents.forEach { comp ->
+            val id = comp.id
+            if (id is ModuleComponentIdentifier) {
+                coords.add(Triple(id.group, id.module, id.version))
             }
         }
 

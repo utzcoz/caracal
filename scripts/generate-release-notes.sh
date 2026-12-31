@@ -143,9 +143,7 @@ render() {
   echo ""
   echo "| File | Description |"
   echo "| :--- | :--- |"
-  echo "| \`caracal-${VERSION_CLEAN}-foss-release.apk\` | Signed universal FOSS release APK (arm64-v8a + x86_64, includes Bridge APK support) |"
-  echo "| \`caracal-${VERSION_CLEAN}-play-release.apk\` | Signed universal Play-flavor release APK (arm64-v8a + x86_64) |"
-  echo "| \`caracal-${VERSION_CLEAN}-play-release.aab\` | Signed Play-flavor Android App Bundle (arm64-v8a + x86_64) |"
+  echo "| \`caracal-${VERSION_CLEAN}-release.apk\` | Signed universal release APK (arm64-v8a + x86_64, includes Bridge APK support) |"
   echo "| \`SHA256SUMS.txt\` | SHA-256 checksums for all release artifacts |"
 
   if [[ -n "${PREV_STABLE}" && -n "${REPO}" ]]; then
