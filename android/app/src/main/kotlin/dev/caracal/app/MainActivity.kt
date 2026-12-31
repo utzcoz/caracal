@@ -131,6 +131,7 @@ class MainActivity : ComponentActivity() {
     private var displayLaunchPreference by mutableStateOf(DisplayLaunchPreference.AUTO)
     private var savedWindowBoundsCount by mutableIntStateOf(0)
     private var rootfsSlotState by mutableStateOf(RootfsSlotState())
+    private var batteryUnrestricted by mutableStateOf(true)
     private var pendingRestoreApps by mutableStateOf<List<CatalogManager.CatalogApp>>(emptyList())
     private var pendingSnackbar by mutableStateOf<Pair<Long, String>?>(null)
     private var snackbarSeq = 0L
@@ -263,6 +264,7 @@ class MainActivity : ComponentActivity() {
         experimentalTurnipEnabled = BackendSelector.isTurnipEnabled(applicationContext)
         displayLaunchPreference = DisplayPreferenceStore.getGlobalPreference(applicationContext)
         savedWindowBoundsCount = WindowBoundsStore.count(applicationContext)
+        batteryUnrestricted = SubsystemRepairHelper.isIgnoringBatteryOptimizations(applicationContext)
         appVersionName = readAppVersionName(this)
         migrationStep = getString(R.string.migrating_verifying)
         dnsSummary = getString(R.string.status_unknown)
@@ -300,6 +302,7 @@ class MainActivity : ComponentActivity() {
         permissionsState = RuntimePermissionHelper.queryPermissions(applicationContext)
         displayLaunchPreference = DisplayPreferenceStore.getGlobalPreference(applicationContext)
         savedWindowBoundsCount = WindowBoundsStore.count(applicationContext)
+        batteryUnrestricted = SubsystemRepairHelper.isIgnoringBatteryOptimizations(applicationContext)
         if (screenMode == ScreenMode.SHELL) refreshState()
     }
 
@@ -418,6 +421,7 @@ class MainActivity : ComponentActivity() {
                                         displayLaunchPreference = displayLaunchPreference,
                                         savedWindowBoundsCount = savedWindowBoundsCount,
                                         rootfsSlotState = rootfsSlotState,
+                                        batteryUnrestricted = batteryUnrestricted,
                                     ),
                                 onCheckUpdates = ::checkSystemUpdates,
                                 onUpgradePackages = ::upgradeSystemPackages,

@@ -24,6 +24,7 @@ internal data class DiagnosticsSnapshot(
     val backendCapabilities: List<BackendCapabilities>,
     val installedAppIds: List<String>,
     val logLines: List<String>,
+    val recentExitReport: String = "",
 )
 
 internal object DiagnosticsBundleExporter {
@@ -90,6 +91,9 @@ internal object DiagnosticsBundleExporter {
                 val manifestText = redactSensitiveText(manifestFile.readText(Charsets.UTF_8))
                 written += writeTextEntry(gz, "diagnostics/runtime-manifest.json", manifestText)
             }
+            if (snapshot.recentExitReport.isNotBlank()) {
+                written += writeTextEntry(gz, "diagnostics/process-exits.txt", snapshot.recentExitReport)
+            }
             PosixTarIo.writeEof(gz)
         }
         return written
@@ -132,6 +136,10 @@ internal object DiagnosticsBundleExporter {
                         backendCapabilities = BackendSelector(ctx).probeAll(),
                         installedAppIds = installedIds,
                         logLines = logLinesSnapshot,
+                        recentExitReport =
+                            ProcessExitDiagnostics.formatReport(
+                                ProcessExitDiagnostics.queryRecentAbnormalExits(ctx),
+                            ),
                     )
                 ctx.contentResolver.openOutputStream(uri)?.use { out -> exportBundle(snap, rootfs, out) }
                     ?: throw IOException("Unable to open diagnostics destination")

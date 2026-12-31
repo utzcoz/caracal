@@ -295,6 +295,7 @@ internal data class SettingsUiState(
     val displayLaunchPreference: DisplayLaunchPreference = DisplayLaunchPreference.AUTO,
     val savedWindowBoundsCount: Int = 0,
     val rootfsSlotState: RootfsSlotState = RootfsSlotState(),
+    val batteryUnrestricted: Boolean = true,
 )
 
 internal data class PermissionsCardCallbacks(
@@ -318,4 +319,6 @@ internal data class SubsystemActionCallbacks(
     val onResetWindowBounds: () -> Unit = {},
     val onRollbackOsSlot: () -> Unit = {},
     val onDeleteInactiveOsSlot: (String) -> Unit = {},
+    val onRepairSubsystem: () -> Unit = {},
+    val onOpenBatterySettings: () -> Unit = {},
 )

@@ -155,6 +155,12 @@
     <string name="settings_env_slot_rollback">回滚至 %1$s</string>
     <string name="settings_env_slot_delete">移除 %1$s</string>
     <string name="settings_env_reset">重置环境</string>
+    <string name="settings_env_repair">修复子系统</string>
+    <string name="settings_env_repairing">正在修复 Linux 子系统&#8230;</string>
+    <string name="settings_env_repaired">Linux 子系统已修复。</string>
+    <string name="settings_env_repair_failed">修复失败：%1$s</string>
+    <string name="settings_battery_title">无限制电池使用</string>
+    <string name="settings_battery_subtitle">关闭电池优化以减少 Linux 应用在后台被系统终止。</string>
     <string name="settings_appearance_header">外观</string>
     <string name="settings_lang_title">语言</string>
     <string name="settings_lang_subtitle">选择应用显示语言或跟随系统设置。</string>
@@ -265,6 +271,7 @@
     <string name="store_op_dpkg_recovery_failed">dpkg 恢复失败（退出码=%1$d）</string>
     <string name="store_op_sys_upgraded">系统软件包已更新</string>
     <string name="store_op_apt_upgrade_failed">apt-get upgrade 失败（退出码=%1$d）</string>
+    <string name="store_op_low_storage">可用存储空间不足（可用 %1$d MB，至少需要 %2$d MB）。</string>
     <string name="store_op_install_failed">安装失败：%1$s</string>
     <string name="store_op_install_interrupted">安装已中断</string>
     <string name="store_op_removed">已卸载 %1$s</string>

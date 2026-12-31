@@ -531,7 +531,32 @@ internal fun buildMainSubsystemCallbacks(host: MainSubsystemCallbackHost): Subsy
         },
         onRollbackOsSlot = { handleRollbackOsSlot(host) },
         onDeleteInactiveOsSlot = { slotId -> handleDeleteInactiveOsSlot(host, slotId) },
+        onRepairSubsystem = { handleRepairSubsystem(host) },
+        onOpenBatterySettings = {
+            runCatching {
+                host.activity.startActivity(SubsystemRepairHelper.createBatteryOptimizationSettingsIntent())
+            }
+        },
     )
+}
+
+private fun handleRepairSubsystem(host: MainSubsystemCallbackHost) {
+    if (host.isBusy()) return
+    val ctx = host.activity.applicationContext
+    val op =
+        ActiveAppOperation(
+            null,
+            host.activity.getString(R.string.settings_env_repairing),
+            host.activity.getString(R.string.op_working),
+        )
+    host.onOperationChanged(op)
+    host.executor.execute {
+        val result = SubsystemRepairHelper.repairSubsystem(ctx, TraceboxBackend(ctx)) {}
+        host.activity.runOnUiThread {
+            host.onOperationChanged(null)
+            host.onMessage(result.message)
+        }
+    }
 }
 
 private fun verifyCompositorAbi(backend: TraceboxBackend, rootfsDir: File): String? =

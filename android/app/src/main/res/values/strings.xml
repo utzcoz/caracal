@@ -157,6 +157,12 @@
     <string name="settings_env_slot_rollback">Roll back to %1$s</string>
     <string name="settings_env_slot_delete">Remove %1$s</string>
     <string name="settings_env_reset">Reset Environment</string>
+    <string name="settings_env_repair">Repair Subsystem</string>
+    <string name="settings_env_repairing">Repairing Linux subsystem&#8230;</string>
+    <string name="settings_env_repaired">Linux subsystem repaired.</string>
+    <string name="settings_env_repair_failed">Repair failed: %1$s</string>
+    <string name="settings_battery_title">Unrestricted battery usage</string>
+    <string name="settings_battery_subtitle">Disable battery optimization to reduce background kills of Linux apps.</string>
     <string name="settings_appearance_header">APPEARANCE</string>
     <string name="settings_lang_title">Language</string>
     <string name="settings_lang_subtitle">Choose app display language or follow system settings.</string>
@@ -272,6 +278,7 @@
     <string name="store_op_dpkg_recovery_failed">dpkg recovery failed (exit=%1$d)</string>
     <string name="store_op_sys_upgraded">System packages upgraded</string>
     <string name="store_op_apt_upgrade_failed">apt-get upgrade failed (exit=%1$d)</string>
+    <string name="store_op_low_storage">Not enough free storage (%1$d MB available, %2$d MB required).</string>
     <string name="store_op_install_failed">Install failed: %1$s</string>
     <string name="store_op_install_interrupted">Install interrupted</string>
     <string name="store_op_removed">Removed %1$s</string>

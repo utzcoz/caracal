@@ -26,6 +26,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.BatteryAlert
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -233,6 +235,8 @@ internal fun SettingsScreen(
                                     onRequestReset = { showResetDialog = true },
                                     onRollbackSlot = subsystemCallbacks.onRollbackOsSlot,
                                     onDeleteInactiveSlot = subsystemCallbacks.onDeleteInactiveOsSlot,
+                                    onRepairSubsystem = subsystemCallbacks.onRepairSubsystem,
+                                    onOpenBatterySettings = subsystemCallbacks.onOpenBatterySettings,
                                 )
                             }
                             SettingsSection.INPUT_SECURITY -> {
@@ -320,6 +324,8 @@ internal fun SettingsScreen(
                             onRequestReset = { showResetDialog = true },
                             onRollbackSlot = subsystemCallbacks.onRollbackOsSlot,
                             onDeleteInactiveSlot = subsystemCallbacks.onDeleteInactiveOsSlot,
+                            onRepairSubsystem = subsystemCallbacks.onRepairSubsystem,
+                            onOpenBatterySettings = subsystemCallbacks.onOpenBatterySettings,
                         )
                     }
                     item(key = "appearance") {
@@ -584,6 +590,8 @@ private fun LinuxEnvironmentCard(
     onRequestReset: () -> Unit,
     onRollbackSlot: () -> Unit = {},
     onDeleteInactiveSlot: (String) -> Unit = {},
+    onRepairSubsystem: () -> Unit = {},
+    onOpenBatterySettings: () -> Unit = {},
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -682,23 +690,50 @@ private fun LinuxEnvironmentCard(
                 onClick = onOpenMirrors,
             )
 
-            OutlinedButton(
-                onClick = onRequestReset,
-                enabled = !state.isBusy,
-                shape = CircleShape,
-                colors =
-                    ButtonDefaults.outlinedButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error,
-                    ),
+            if (!state.batteryUnrestricted) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                ActionLinkRow(
+                    title = stringResource(R.string.settings_battery_title),
+                    subtitle = stringResource(R.string.settings_battery_subtitle),
+                    icon = Icons.Rounded.BatteryAlert,
+                    onClick = onOpenBatterySettings,
+                )
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(top = 4.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Restore,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(text = stringResource(R.string.settings_env_reset))
+                FilledTonalButton(
+                    onClick = onRepairSubsystem,
+                    enabled = !state.isBusy,
+                    shape = CircleShape,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Build,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(text = stringResource(R.string.settings_env_repair))
+                }
+                OutlinedButton(
+                    onClick = onRequestReset,
+                    enabled = !state.isBusy,
+                    shape = CircleShape,
+                    colors =
+                        ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error,
+                        ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Restore,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(text = stringResource(R.string.settings_env_reset))
+                }
             }
         }
     }

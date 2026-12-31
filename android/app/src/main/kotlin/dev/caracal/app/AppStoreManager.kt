@@ -70,6 +70,15 @@ class AppStoreManager(
             StorePackages.upgradeSystemPackages(env, onOutput)
         }
 
+    fun repairPackages(onOutput: (String) -> Unit = {}): StoreOpResult =
+        if (!isRootfsReady()) {
+            StoreRuntime.notReadyResult(env)
+        } else {
+            SubsystemRepairHelper.runRepairPackages(env.appContext) { cmd ->
+                StoreRuntime.runRootfsShell(env, ShellLaunchSpec(cmd), onOutput)
+            }
+        }
+
     fun detectInstalledPackages(hostArch: HostArchitecture = HostArchitecture.detect()): Set<String> =
         detectInstalledPackages(rootfsDir, hostArch)
 
@@ -1037,28 +1046,31 @@ private object StorePackages {
         }
     }
 
-    fun upgradeSystemPackages(env: StoreEnvironment, onOutput: (String) -> Unit): StoreOpResult {
-        recoverInterruptedDpkg(env, onOutput)?.let {
-            return it
-        }
-        onOutput("Upgrading system packages...")
-        val cmd = "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get upgrade -y"
-        val exitCode = StoreRuntime.runRootfsShell(env, ShellLaunchSpec(cmd), onOutput)
-        val msg =
-            if (exitCode == 0) {
-                env.appContext.getString(R.string.store_op_sys_upgraded)
-            } else {
-                env.appContext.getString(R.string.store_op_apt_upgrade_failed, exitCode)
+    fun upgradeSystemPackages(env: StoreEnvironment, onOutput: (String) -> Unit): StoreOpResult =
+        StoragePreflight.lowStorageResult(env.appContext, env.rootfsDir)
+            ?: recoverInterruptedDpkg(env, onOutput)
+            ?: run {
+                onOutput("Upgrading system packages...")
+                val cmd = "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get upgrade -y"
+                val exitCode = StoreRuntime.runRootfsShell(env, ShellLaunchSpec(cmd), onOutput)
+                val msg =
+                    if (exitCode == 0) {
+                        env.appContext.getString(R.string.store_op_sys_upgraded)
+                    } else {
+                        env.appContext.getString(R.string.store_op_apt_upgrade_failed, exitCode)
+                    }
+                StoreOpResult(success = exitCode == 0, exitCode = exitCode, message = msg)
             }
-        return StoreOpResult(success = exitCode == 0, exitCode = exitCode, message = msg)
-    }
 
     fun runInstall(
         env: StoreEnvironment,
         spec: CatalogManager.ResolvedAppSpec,
         onOutput: (String) -> Unit,
-    ): StoreOpResult =
-        try {
+    ): StoreOpResult {
+        StoragePreflight.lowStorageResult(env.appContext, env.rootfsDir)?.let {
+            return it
+        }
+        return try {
             if (spec.debUrl != null) {
                 installFromDebUrl(env, spec, onOutput)
             } else {
@@ -1079,6 +1091,7 @@ private object StorePackages {
                 message = env.appContext.getString(R.string.store_op_install_interrupted),
             )
         }
+    }
 
     fun runUninstall(
         env: StoreEnvironment,
