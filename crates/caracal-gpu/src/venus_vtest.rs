@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 const START_TIMEOUT: Duration = Duration::from_millis(500);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const ENV_SERVER_BIN: &str = "CARACAL_VENUS_SERVER_BIN";
+const ENV_RENDER_SERVER_BIN: &str = "CARACAL_VENUS_RENDER_SERVER_BIN";
 
 fn is_executable_file(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
@@ -55,6 +56,29 @@ pub fn find_virgl_server_binary() -> Option<PathBuf> {
     None
 }
 
+pub fn find_virgl_render_server_binary(server_bin: &Path) -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var(ENV_RENDER_SERVER_BIN) {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            let candidate = PathBuf::from(trimmed);
+            return is_executable_file(&candidate).then_some(candidate);
+        }
+    }
+    let search_dirs = [
+        server_bin.parent().map(Path::to_path_buf),
+        current_library_dir(),
+    ];
+    for dir in search_dirs.into_iter().flatten() {
+        for name in ["libcaracal_virgl_render_server.so", "virgl_render_server"] {
+            let candidate = dir.join(name);
+            if is_executable_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
 pub struct VenusVtestBridge {
     child: Option<Child>,
     sock_path: PathBuf,
@@ -66,15 +90,18 @@ impl VenusVtestBridge {
         let sock_path = caps_dir.join("venus.sock");
         unlink_quiet(&sock_path);
 
-        let child = Command::new(&bin)
+        let mut cmd = Command::new(&bin);
+        cmd.arg("--no-virgl")
             .arg("--venus")
             .arg("--socket-path")
             .arg(&sock_path)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
+            .stderr(Stdio::null());
+        if let Some(render_bin) = find_virgl_render_server_binary(&bin) {
+            cmd.env("RENDER_SERVER_EXEC_PATH", &render_bin);
+        }
+        let child = cmd.spawn().ok()?;
 
         let mut bridge = Self {
             child: Some(child),
@@ -175,9 +202,19 @@ mod tests {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = unique_dir("mock");
         std::fs::create_dir_all(&dir).unwrap();
+        let render_bin = dir.join("libcaracal_virgl_render_server.so");
+        std::fs::write(&render_bin, "#!/usr/bin/env bash\nexit 0\n").unwrap();
+        let mut rperms = std::fs::metadata(&render_bin).unwrap().permissions();
+        rperms.set_mode(0o755);
+        std::fs::set_permissions(&render_bin, rperms).unwrap();
+
+        let args_log = dir.join("args.log");
         let script = dir.join("mock_virgl_server.sh");
-        let body = r#"#!/usr/bin/env bash
+        let body = format!(
+            r#"#!/usr/bin/env bash
 set -euo pipefail
+printf '%s\n' "$*" > "{log}"
+printf 'RENDER_SERVER_EXEC_PATH=%s\n' "${{RENDER_SERVER_EXEC_PATH:-}}" >> "{log}"
 sock=""
 while [[ $# -gt 0 ]]; do
   if [[ "$1" == "--socket-path" ]]; then
@@ -198,27 +235,44 @@ signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 while True:
     time.sleep(0.1)
 PY
-"#;
+"#,
+            log = args_log.display()
+        );
         std::fs::write(&script, body).unwrap();
         let mut perms = std::fs::metadata(&script).unwrap().permissions();
         perms.set_mode(0o755);
         std::fs::set_permissions(&script, perms).unwrap();
 
         let prev = std::env::var_os(ENV_SERVER_BIN);
+        let prev_render = std::env::var_os(ENV_RENDER_SERVER_BIN);
         unsafe {
             std::env::set_var(ENV_SERVER_BIN, &script);
+            std::env::remove_var(ENV_RENDER_SERVER_BIN);
         }
         let mut bridge = VenusVtestBridge::try_start(&dir).expect("mock bridge should start");
         let sock = bridge.socket_path().to_path_buf();
         assert!(sock.exists());
         let mode = std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "venus.sock must be chmodded to 0600");
+        let recorded = std::fs::read_to_string(&args_log).unwrap();
+        assert!(
+            recorded.contains("--no-virgl --venus --socket-path"),
+            "unexpected mock args: {recorded}"
+        );
+        assert!(
+            recorded.contains(&format!("RENDER_SERVER_EXEC_PATH={}", render_bin.display())),
+            "missing RENDER_SERVER_EXEC_PATH in: {recorded}"
+        );
         bridge.stop();
         assert!(!sock.exists(), "venus.sock must be unlinked on stop");
 
         match prev {
             Some(v) => unsafe { std::env::set_var(ENV_SERVER_BIN, v) },
             None => unsafe { std::env::remove_var(ENV_SERVER_BIN) },
+        }
+        match prev_render {
+            Some(v) => unsafe { std::env::set_var(ENV_RENDER_SERVER_BIN, v) },
+            None => unsafe { std::env::remove_var(ENV_RENDER_SERVER_BIN) },
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
