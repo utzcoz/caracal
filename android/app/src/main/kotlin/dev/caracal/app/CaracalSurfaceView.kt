@@ -60,10 +60,14 @@ internal class CaracalSurfaceView(
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             requestFocus()
+        } else if (event.actionMasked == MotionEvent.ACTION_UP) {
+            performClick()
         }
         if (inputListener?.onSurfaceTouchEvent(event) == true) return true
         return super.onTouchEvent(event)
     }
+
+    override fun performClick(): Boolean = super.performClick()
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
         if (inputListener?.onSurfaceGenericMotionEvent(event) == true) return true

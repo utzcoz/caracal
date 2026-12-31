@@ -17,8 +17,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 internal class SlotManager(
-    private val context: Context,
+    context: Context,
 ) {
+    private val appContext = context.applicationContext
+
     internal class SlotEntry(
         val slotId: Int,
         val connection: ServiceConnection,
@@ -37,7 +39,7 @@ internal class SlotManager(
         return when {
             slotId !in 0 until SLOT_COUNT -> false
             existing != null && existing.pid > 0 -> true
-            else -> SlotBinderClient.performBind(context, slotId, entries, crashCounts[slotId])
+            else -> SlotBinderClient.performBind(appContext, slotId, entries, crashCounts[slotId])
         }
     }
 
@@ -97,7 +99,7 @@ internal class SlotManager(
 
     fun unbindSlot(slotId: Int) {
         val entry = entries.remove(slotId) ?: return
-        SlotBinderClient.detachEntry(context, entry)
+        SlotBinderClient.detachEntry(appContext, entry)
     }
 
     fun unbindAll() {

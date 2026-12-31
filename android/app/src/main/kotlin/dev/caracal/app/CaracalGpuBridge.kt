@@ -15,9 +15,10 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 internal class CaracalGpuBridge(
-    private val context: Context,
+    context: Context,
     private val log: (String) -> Unit,
 ) {
+    private val appContext = context.applicationContext
     private val binderRef = AtomicReference<IBinder?>(null)
     private val deathCounter = AtomicInteger(0)
 
@@ -63,8 +64,8 @@ internal class CaracalGpuBridge(
     fun bind(): Boolean {
         connectedLatch = CountDownLatch(1)
         deathLatch = CountDownLatch(1)
-        val intent = Intent().apply { component = ComponentName(context, GPU_SERVICE_CLASS) }
-        val ok = context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+        val intent = Intent().apply { component = ComponentName(appContext, GPU_SERVICE_CLASS) }
+        val ok = appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)
         bound = ok
         if (!ok) {
             log("GpuBridge: bindService returned false for $GPU_SERVICE_CLASS")
@@ -86,7 +87,7 @@ internal class CaracalGpuBridge(
         if (bound) {
             bound = false
             try {
-                context.unbindService(connection)
+                appContext.unbindService(connection)
             } catch (e: IllegalArgumentException) {
                 log("GpuBridge: unbindService ignored: ${e.message}")
             }

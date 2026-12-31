@@ -130,7 +130,7 @@ internal object DropStagingHelper {
                 dest.outputStream().use { out -> copyWithLimit(src, out) }
             } ?: false
         if (ok) {
-            dest.setReadable(true, false)
+            dest.setReadable(true, true)
         } else {
             dest.delete()
         }

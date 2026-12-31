@@ -413,7 +413,6 @@
     <string name="settings_mesa_not_installed">Not installed (using software rendering unless system ICD exists).</string>
     <string name="settings_mesa_installed_summary">Version %1$s · %2$s · %3$s</string>
     <string name="settings_mesa_custom_version">custom</string>
-    <string name="settings_mesa_install">Install Mesa Pack</string>
     <string name="settings_mesa_download">Download Mesa Pack</string>
     <string name="settings_mesa_import_local">Import Local Pack</string>
     <string name="settings_mesa_downloading">Downloading Mesa GPU pack&#8230;</string>
@@ -459,4 +458,5 @@
     <string name="window_tile_right_half">Snap Right</string>
     <string name="window_tile_maximize">Maximize</string>
     <string name="window_tile_center">Center</string>
+    <string name="store_card_meta_format">%1$s  •  %2$s</string>
 </resources>

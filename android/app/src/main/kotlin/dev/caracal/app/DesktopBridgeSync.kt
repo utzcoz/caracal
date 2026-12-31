@@ -135,7 +135,7 @@ internal class DesktopBridgeSync(
                 runCatching {
                     cacheFile.parentFile?.mkdirs()
                     cacheFile.writeBytes(data)
-                    cacheFile.setReadable(true, false)
+                    cacheFile.setReadable(true, true)
                     val uri =
                         DocumentsContract.buildDocumentUri(
                             "${context.packageName}.documents",

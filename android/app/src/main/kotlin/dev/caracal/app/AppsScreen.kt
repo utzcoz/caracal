@@ -320,8 +320,8 @@ private fun EmptyDesktopCard(onOpenStore: () -> Unit) {
 @Composable
 internal fun SectionHeader(
     title: String,
-    count: Int? = null,
     modifier: Modifier = Modifier,
+    count: Int? = null,
 ) {
     Row(
         modifier = modifier.fillMaxWidth().padding(top = 4.dp),

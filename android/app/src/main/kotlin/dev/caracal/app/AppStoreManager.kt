@@ -381,10 +381,10 @@ private fun writeGuestThemeFile(context: Context, xdgDir: File) {
         val target = File(xdgDir, "caracal-theme")
         val tmp = File(xdgDir, "caracal-theme.tmp")
         tmp.writeText(value, Charsets.UTF_8)
-        tmp.setReadable(true, false)
+        tmp.setReadable(true, true)
         if (!tmp.renameTo(target)) {
             target.writeText(value, Charsets.UTF_8)
-            target.setReadable(true, false)
+            target.setReadable(true, true)
             tmp.delete()
         }
     }

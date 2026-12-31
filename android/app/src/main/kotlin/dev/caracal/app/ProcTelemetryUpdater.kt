@@ -21,7 +21,7 @@ internal class ProcTelemetryUpdater(
             Thread(r, "CaracalProcTelemetry").apply { isDaemon = true }
         }
         scheduler = exec
-        exec.scheduleAtFixedRate(
+        exec.scheduleWithFixedDelay(
             { writeSnapshot() },
             UPDATE_INTERVAL_SEC,
             UPDATE_INTERVAL_SEC,

@@ -406,7 +406,6 @@
     <string name="settings_mesa_not_installed">未安装（除非系统已有 ICD，否则使用软件渲染）。</string>
     <string name="settings_mesa_installed_summary">版本 %1$s · %2$s · %3$s</string>
     <string name="settings_mesa_custom_version">自定义</string>
-    <string name="settings_mesa_install">安装 Mesa 驱动包</string>
     <string name="settings_mesa_download">下载 Mesa 驱动包</string>
     <string name="settings_mesa_import_local">导入本地包</string>
     <string name="settings_mesa_downloading">正在下载 Mesa GPU 驱动包&#8230;</string>
@@ -452,4 +451,5 @@
     <string name="window_tile_right_half">右侧分屏</string>
     <string name="window_tile_maximize">最大化</string>
     <string name="window_tile_center">居中</string>
+    <string name="store_card_meta_format">%1$s  •  %2$s</string>
 </resources>

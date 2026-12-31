@@ -214,7 +214,7 @@ internal object AppStoreViews {
         val meta =
             TextView(context).apply {
                 val cats = app.categories.joinToString(" · ") { localizedCategoryLabel(context, it) }
-                text = "$cats  •  $sourceLine"
+                text = context.getString(R.string.store_card_meta_format, cats, sourceLine)
                 textSize = SUBTITLE_SP
                 setTextColor(Color.parseColor(p.textMuted))
             }
