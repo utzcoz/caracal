@@ -332,6 +332,9 @@
     <string name="license_desc_musl_libc">Lightweight C standard library statically linked into standalone Linux guest helpers.</string>
     <string name="license_desc_debian_base">Downloaded root filesystem providing the standard GNU/Linux userland and APT package ecosystem.</string>
     <string name="license_desc_mesa_3d">Open-source Vulkan and OpenGL driver stack for Linux desktop rendering.</string>
+    <string name="license_desc_virglrenderer">Virtual 3D Vulkan command transport and render server for Mesa Venus.</string>
+    <string name="license_desc_libdrm">Core Direct Rendering Manager headers and static support library.</string>
+    <string name="license_desc_libepoxy">EGL and OpenGL function pointer dispatch library linked statically.</string>
     <string name="license_desc_wayland_xwayland">Display protocol definitions and X11 compatibility server.</string>
     <string name="license_desc_pulseaudio">Linux audio routing client protocol and configuration templates.</string>
 

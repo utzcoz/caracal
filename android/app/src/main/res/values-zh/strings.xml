@@ -321,6 +321,9 @@
     <string name="license_desc_musl_libc">静态链接至独立 Linux 客体辅助程序的轻量级 C 标准库。</string>
     <string name="license_desc_debian_base">首次配置时下载的根文件系统，提供标准 GNU/Linux 用户空间与 APT 软件生态。</string>
     <string name="license_desc_mesa_3d">面向 Linux 桌面渲染的开源 Vulkan 与 OpenGL 驱动栈。</string>
+    <string name="license_desc_virglrenderer">面向 Mesa Venus 的虚拟 3D Vulkan 命令传输与渲染服务。</string>
+    <string name="license_desc_libdrm">核心 Direct Rendering Manager 头文件与静态支持库。</string>
+    <string name="license_desc_libepoxy">静态链接的 EGL 与 OpenGL 函数指针分发库。</string>
     <string name="license_desc_wayland_xwayland">显示协议定义与 X11 兼容服务器。</string>
     <string name="license_desc_pulseaudio">Linux 音频路由客户端协议与配置模板。</string>
 

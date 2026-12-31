@@ -152,6 +152,9 @@ internal val LICENSE_SUMMARY_RES: Map<String, Int> =
         "musl-libc" to R.string.license_desc_musl_libc,
         "debian-base" to R.string.license_desc_debian_base,
         "mesa-3d" to R.string.license_desc_mesa_3d,
+        "virglrenderer" to R.string.license_desc_virglrenderer,
+        "libdrm" to R.string.license_desc_libdrm,
+        "libepoxy" to R.string.license_desc_libepoxy,
         "wayland-xwayland" to R.string.license_desc_wayland_xwayland,
         "pulseaudio" to R.string.license_desc_pulseaudio,
     )

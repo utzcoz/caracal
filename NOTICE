@@ -38,7 +38,25 @@ This project bundles or depends on the following third-party components:
    Copyright: Rich Felker and musl contributors
    Source: https://musl.libc.org
 
-5. Debian 13 (trixie/slim) Base Root Filesystem (downloaded separately at first run)
+5. Bundled Native Graphics Stack (MIT)
+   - Mesa 3D Graphics Library (25.0.0 — Zink, Freedreno/Turnip, Virtio/Venus ICDs)
+     License: MIT
+     Copyright: Mesa 3D Contributors
+     Source: https://www.mesa3d.org
+   - virglrenderer (1.1.1 — Venus vtest server & render server)
+     License: MIT
+     Copyright: Red Hat, Inc., Collabora Ltd., Google LLC, and virglrenderer contributors
+     Source: https://gitlab.freedesktop.org/virgl/virglrenderer
+   - libdrm (2.4.124 — Direct Rendering Manager core headers & library)
+     License: MIT
+     Copyright: Direct Rendering Manager contributors
+     Source: https://dri.freedesktop.org/libdrm/
+   - libepoxy (1.5.10 — OpenGL/EGL function pointer handling)
+     License: MIT
+     Copyright: Intel Corporation and libepoxy contributors
+     Source: https://github.com/anholt/libepoxy
+
+6. Debian 13 (trixie/slim) Base Root Filesystem (downloaded separately at first run)
    Debian is NOT redistributed inside Caracal APKs. Packages downloaded into the
    guest rootfs remain governed by their own licenses under
    /usr/share/doc/<package>/copyright (see https://packages.debian.org/trixie/).

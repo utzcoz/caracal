@@ -222,6 +222,11 @@ if missing_notice:
     print(f"FAIL: external crate(s) missing from NOTICE: {missing_notice}", file=sys.stderr)
     sys.exit(1)
 
+missing_gfx = [g for g in ("Mesa", "virglrenderer", "libdrm", "libepoxy") if g not in notice_text]
+if missing_gfx:
+    print(f"FAIL: bundled graphics component(s) missing from NOTICE: {missing_gfx}", file=sys.stderr)
+    sys.exit(1)
+
 count = len(meta["packages"])
 print(f"  -> OK ({count} crate(s) verified against permissive allowlist and NOTICE)")
 '
