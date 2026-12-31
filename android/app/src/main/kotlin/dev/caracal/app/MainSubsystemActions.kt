@@ -245,6 +245,10 @@ internal object MainSubsystemActions {
             val allCaps = BackendSelector(ctx).probeAll()
             val mesaStatus = MesaPackManager.inspect(rootfs)
             try {
+                RemoteCatalogUpdater.refreshFromPolicyIfConfigured(
+                    ctx,
+                    CaracalPreferences.getMirrorSelection(ctx),
+                )
                 val catalog = CatalogManager.loadVerifiedCatalog(ctx)
                 val snap =
                     MainRefreshSnapshot(
@@ -361,7 +365,16 @@ internal object MainStoreOps {
         onDone: (SystemUpdateInfo) -> Unit,
     ) {
         executor.execute {
-            val info = storeManager.checkSystemUpdates { line -> activity.runOnUiThread { onLog(line) } }
+            val baseInfo = storeManager.checkSystemUpdates { line -> activity.runOnUiThread { onLog(line) } }
+            val appUpdate = AppUpdateChecker.checkPolicyUpdate(activity.applicationContext)
+            val info =
+                if (appUpdate != null) {
+                    val label =
+                        activity.getString(R.string.settings_updates_app_available, appUpdate.versionName)
+                    baseInfo.copy(summary = "${baseInfo.summary} · $label")
+                } else {
+                    baseInfo
+                }
             activity.runOnUiThread { onDone(info) }
         }
     }

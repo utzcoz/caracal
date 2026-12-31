@@ -3,10 +3,14 @@ package dev.caracal.app
 import android.content.Context
 import android.os.Bundle
 import androidx.test.core.app.ApplicationProvider
+import dev.caracal.backend.tracebox.DebianMirrorPreset
+import dev.caracal.backend.tracebox.DebianMirrorSelection
 import dev.caracal.protocol.CaracalProto
 import java.io.File
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -82,5 +86,35 @@ class EnterprisePolicyManagerTest {
                 .readText()
         assertTrue(xml.contains("policy_disable_terminal_sudo"))
         assertTrue(xml.contains("policy_disable_external_deb"))
+    }
+
+    @Test
+    fun applyMirrorPolicyOverridesCustomMirrorOnlyWhenConfigured() {
+        val base = DebianMirrorSelection(preset = DebianMirrorPreset.TUNA)
+        assertEquals(base, EnterprisePolicyManager.applyMirrorPolicy(base, EnterprisePolicy()))
+        val managed =
+            EnterprisePolicyManager.applyMirrorPolicy(
+                base,
+                EnterprisePolicy(customAptMirror = "https://apt.corp.example/debian"),
+            )
+        assertEquals(DebianMirrorPreset.CUSTOM, managed.preset)
+        assertEquals("https://apt.corp.example/debian", managed.customAptUri)
+    }
+
+    @Test
+    fun resolveCompositorXkbLayoutMapsSupportedCountries() {
+        assertEquals("de", resolveCompositorXkbLayout(Locale.GERMANY))
+        assertEquals("fr", resolveCompositorXkbLayout(Locale.FRANCE))
+        assertNull(resolveCompositorXkbLayout(Locale.US))
+        assertNull(resolveCompositorXkbLayout(Locale.SIMPLIFIED_CHINESE))
+    }
+
+    @Test
+    fun policyCatalogAndUpdateHooksReturnNullWhenUnconfigured() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        assertNull(
+            RemoteCatalogUpdater.refreshFromPolicyIfConfigured(ctx, DebianMirrorSelection.DEFAULT),
+        )
+        assertNull(AppUpdateChecker.checkPolicyUpdate(ctx))
     }
 }

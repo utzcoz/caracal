@@ -188,12 +188,14 @@ internal object CaracalPreferences {
 
     fun getMirrorSelection(context: Context): DebianMirrorSelection {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return DebianMirrorSelection(
-            preset = DebianMirrorPreset.fromId(prefs.getString(KEY_MIRROR_PRESET, null)),
-            customAptUri = prefs.getString(KEY_MIRROR_CUSTOM_APT, "").orEmpty(),
-            customSecurityUri = prefs.getString(KEY_MIRROR_CUSTOM_SECURITY, "").orEmpty(),
-            customRootfsMirror = prefs.getString(KEY_MIRROR_CUSTOM_ROOTFS, "").orEmpty(),
-        )
+        val base =
+            DebianMirrorSelection(
+                preset = DebianMirrorPreset.fromId(prefs.getString(KEY_MIRROR_PRESET, null)),
+                customAptUri = prefs.getString(KEY_MIRROR_CUSTOM_APT, "").orEmpty(),
+                customSecurityUri = prefs.getString(KEY_MIRROR_CUSTOM_SECURITY, "").orEmpty(),
+                customRootfsMirror = prefs.getString(KEY_MIRROR_CUSTOM_ROOTFS, "").orEmpty(),
+            )
+        return EnterprisePolicyManager.applyMirrorPolicy(base, EnterprisePolicyManager.readPolicy(context))
     }
 
     fun setMirrorSelection(context: Context, selection: DebianMirrorSelection) {

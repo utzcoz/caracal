@@ -3,6 +3,35 @@ package dev.caracal.app
 import android.content.Context
 import java.util.Locale
 
+private val COUNTRY_TO_XKB_LAYOUT =
+    mapOf(
+        "DE" to "de",
+        "FR" to "fr",
+        "GB" to "gb",
+        "ES" to "es",
+        "IT" to "it",
+        "JP" to "jp",
+        "KR" to "kr",
+        "BR" to "br",
+        "RU" to "ru",
+        "PL" to "pl",
+        "SE" to "se",
+        "NO" to "no",
+        "DK" to "dk",
+        "FI" to "fi",
+        "PT" to "pt",
+        "CH" to "ch",
+        "NL" to "nl",
+        "CZ" to "cz",
+        "TR" to "tr",
+    )
+
+internal fun resolveCompositorXkbLayout(context: Context): String? =
+    resolveCompositorXkbLayout(AppLanguageManager.resolveEffectiveLocale(context))
+
+internal fun resolveCompositorXkbLayout(locale: Locale): String? =
+    COUNTRY_TO_XKB_LAYOUT[locale.country.uppercase(Locale.ROOT)]
+
 internal fun resolveGuestLocaleEnv(context: Context): Map<String, String> =
     resolveGuestLocaleEnv(AppLanguageManager.resolveEffectiveLocale(context))
 

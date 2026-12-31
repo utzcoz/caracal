@@ -135,6 +135,7 @@
     <string name="settings_updates_check">檢查更新</string>
     <string name="settings_updates_checking">檢查中&#8230;</string>
     <string name="settings_updates_install">安裝更新</string>
+    <string name="settings_updates_app_available">Caracal %1$s 可用</string>
     <string name="updates_up_to_date">已是最新狀態</string>
     <string name="settings_env_header">LINUX 環境</string>
     <string name="settings_env_os">作業系統</string>

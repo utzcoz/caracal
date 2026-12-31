@@ -137,6 +137,7 @@
     <string name="settings_updates_check">Check for Updates</string>
     <string name="settings_updates_checking">Checking&#8230;</string>
     <string name="settings_updates_install">Install Updates</string>
+    <string name="settings_updates_app_available">Caracal %1$s available</string>
     <string name="updates_up_to_date">Up to date</string>
     <string name="settings_env_header">LINUX ENVIRONMENT</string>
     <string name="settings_env_os">Operating System</string>

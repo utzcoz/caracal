@@ -496,6 +496,7 @@ private object StoreRuntime {
             put("WAYLAND_DISPLAY", "wayland-0")
             put("PULSE_SERVER", GUEST_PULSE_SERVER)
             put("CARACAL_PRESENT_SWAPCHAIN", "1")
+            resolveCompositorXkbLayout(env.appContext)?.let { put("CARACAL_XKB_LAYOUT", it) }
             putAll(mesaEnv)
             if (xwaylandPresent) {
                 put("CARACAL_XWAYLAND", "1")

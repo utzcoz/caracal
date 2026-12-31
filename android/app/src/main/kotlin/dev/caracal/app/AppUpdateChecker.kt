@@ -107,6 +107,26 @@ internal object AppUpdateChecker {
         verifyAndFilterUpdate(manifestBytes, sigValue, keyring, currentVersionCode, nowEpochMs)
     }
 
+    fun checkPolicyUpdate(context: Context): AppUpdateManifest? {
+        val url = EnterprisePolicyManager.readPolicy(context).customUpdateUrl
+        return if (url.isEmpty()) {
+            null
+        } else {
+            runCatching {
+                val pubkey =
+                    CatalogManager.readAssetBytes(context, CatalogManager.ASSET_PUBKEY)
+                        .toString(Charsets.UTF_8)
+                val keyring = Ed25519Keyring.fromSingleKey(pubkey)
+                val currentVersionCode = runCatching {
+                    context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode.toInt()
+                }
+                    .getOrDefault(1)
+                checkForUpdate(url, keyring, currentVersionCode).getOrNull()
+            }
+                .getOrNull()
+        }
+    }
+
     fun downloadVerifiedApk(
         context: Context,
         artifact: AppUpdateArtifact,

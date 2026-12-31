@@ -65,6 +65,30 @@ internal object RemoteCatalogUpdater {
         catalog
     }
 
+    fun refreshFromPolicyIfConfigured(
+        context: Context,
+        mirrorSelection: DebianMirrorSelection,
+    ): CatalogManager.VerifiedCatalog? {
+        val url = EnterprisePolicyManager.readPolicy(context).customCatalogUrl
+        return if (url.isEmpty()) {
+            null
+        } else {
+            runCatching {
+                val pubkey =
+                    CatalogManager.readAssetBytes(context, CatalogManager.ASSET_PUBKEY)
+                        .toString(Charsets.UTF_8)
+                val bundled =
+                    CatalogManager.parseCatalog(
+                        CatalogManager.readAssetBytes(context, CatalogManager.ASSET_CATALOG_JSON),
+                    )
+                val keyring = Ed25519Keyring.fromSingleKey(pubkey)
+                fetchAndCacheVerifiedCatalog(context, url, keyring, bundled.version, mirrorSelection)
+                    .getOrNull()
+            }
+                .getOrNull()
+        }
+    }
+
     internal fun verifyAndParse(
         rawJson: ByteArray,
         sigValue: String,

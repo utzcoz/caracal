@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.RestrictionsManager
 import android.os.Bundle
 import dev.caracal.backend.tracebox.DebianMirrorConfig
+import dev.caracal.backend.tracebox.DebianMirrorPreset
+import dev.caracal.backend.tracebox.DebianMirrorSelection
 import java.net.URI
 import java.util.Locale
 
@@ -49,6 +51,16 @@ internal object EnterprisePolicyManager {
                 customUpdateUrl = update,
                 customAptMirror = mirror,
             )
+        }
+
+    fun applyMirrorPolicy(
+        base: DebianMirrorSelection,
+        policy: EnterprisePolicy,
+    ): DebianMirrorSelection =
+        if (policy.customAptMirror.isNotEmpty()) {
+            base.copy(preset = DebianMirrorPreset.CUSTOM, customAptUri = policy.customAptMirror)
+        } else {
+            base
         }
 
     private fun sanitizeHttpsUrl(raw: String?): String {
