@@ -5,6 +5,8 @@ import android.database.Cursor
 import android.database.MatrixCursor
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
+import android.os.StatFs
+import android.os.storage.StorageManager
 import android.provider.DocumentsContract.Document
 import android.provider.DocumentsContract.Root
 import android.provider.DocumentsProvider
@@ -21,6 +23,7 @@ class CaracalDocumentsProvider : DocumentsProvider() {
         val ctx = context ?: throw FileNotFoundException("Provider context unavailable")
         val cursor = MatrixCursor(projection ?: DEFAULT_ROOT_PROJECTION)
         addRootRow(
+            ctx,
             cursor,
             ROOT_HOME,
             ctx.getString(R.string.files_root_title),
@@ -179,8 +182,15 @@ class CaracalDocumentsProvider : DocumentsProvider() {
             return RootfsSlotManager.resolveUserHomeDir(context.filesDir).apply { if (!exists()) mkdirs() }
         }
 
-        private fun addRootRow(cursor: MatrixCursor, rootId: String, title: String, dir: File) {
+        private fun addRootRow(
+            context: Context,
+            cursor: MatrixCursor,
+            rootId: String,
+            title: String,
+            dir: File,
+        ) {
             val flags = Root.FLAG_LOCAL_ONLY or Root.FLAG_SUPPORTS_CREATE or Root.FLAG_SUPPORTS_IS_CHILD
+            val availableBytes = queryAvailableBytes(context, dir)
             cursor
                 .newRow()
                 .add(Root.COLUMN_ROOT_ID, rootId)
@@ -188,7 +198,16 @@ class CaracalDocumentsProvider : DocumentsProvider() {
                 .add(Root.COLUMN_TITLE, title)
                 .add(Root.COLUMN_DOCUMENT_ID, rootId)
                 .add(Root.COLUMN_ICON, android.R.drawable.sym_def_app_icon)
-                .add(Root.COLUMN_AVAILABLE_BYTES, dir.usableSpace)
+                .add(Root.COLUMN_AVAILABLE_BYTES, availableBytes)
+        }
+
+        private fun queryAvailableBytes(context: Context, dir: File): Long {
+            val allocatable = runCatching {
+                val sm = context.getSystemService(StorageManager::class.java)
+                sm?.getAllocatableBytes(sm.getUuidForPath(dir))
+            }
+                .getOrNull()
+            return allocatable ?: runCatching { StatFs(dir.path).availableBytes }.getOrDefault(0L)
         }
 
         internal fun verifyCanonicalBound(rootDir: File, candidate: File, docId: String): File {

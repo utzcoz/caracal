@@ -1,7 +1,6 @@
 package dev.caracal.app
 
 import android.content.Context
-import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
@@ -11,6 +10,7 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.graphics.toColorInt
 
 internal data class StoreViewPalette(
     val bg: String,
@@ -98,7 +98,7 @@ internal object AppStoreViews {
 
     fun roundedBg(colorHex: String, radiusPx: Float): GradientDrawable =
         GradientDrawable().apply {
-            setColor(Color.parseColor(colorHex))
+            setColor(colorHex.toColorInt())
             cornerRadius = radiusPx
         }
 
@@ -114,7 +114,7 @@ internal object AppStoreViews {
                 text = context.getString(R.string.activity_app_store)
                 textSize = TITLE_SP
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(Color.parseColor(p.textPrimary))
+                setTextColor(p.textPrimary.toColorInt())
             }
         val archPill =
             chip(
@@ -125,7 +125,7 @@ internal object AppStoreViews {
             )
         summaryView.apply {
             textSize = SUBTITLE_SP
-            setTextColor(Color.parseColor(p.textSecondary))
+            setTextColor(p.textSecondary.toColorInt())
         }
         val metaCol =
             LinearLayout(context).apply {
@@ -148,8 +148,8 @@ internal object AppStoreViews {
         return EditText(context).apply {
             hint = context.getString(R.string.store_legacy_search_hint)
             setSingleLine(true)
-            setTextColor(Color.parseColor(p.textPrimary))
-            setHintTextColor(Color.parseColor(p.textMuted))
+            setTextColor(p.textPrimary.toColorInt())
+            setHintTextColor(p.textMuted.toColorInt())
             background = roundedBg(p.card, RADIUS_INPUT)
             setPadding(PAD_INPUT_H, PAD_INPUT_V, PAD_INPUT_H, PAD_INPUT_V)
         }
@@ -170,7 +170,7 @@ internal object AppStoreViews {
                     text = localizedCategoryLabel(context, cat)
                     isAllCaps = false
                     textSize = SUBTITLE_SP
-                    setTextColor(Color.parseColor(if (active) p.onAccent else p.textSecondary))
+                    setTextColor((if (active) p.onAccent else p.textSecondary).toColorInt())
                     background = roundedBg(if (active) p.accent else p.surface, RADIUS_CHIP)
                     setPadding(PAD_CHIP_H + PAD_CAT_EXTRA, PAD_CHIP_V, PAD_CHIP_H + PAD_CAT_EXTRA, PAD_CHIP_V)
                     setOnClickListener { onSelect(cat) }
@@ -209,14 +209,14 @@ internal object AppStoreViews {
             TextView(context).apply {
                 text = localizedAppSummary(context, app)
                 textSize = BODY_SP
-                setTextColor(Color.parseColor(p.textSecondary))
+                setTextColor(p.textSecondary.toColorInt())
             }
         val meta =
             TextView(context).apply {
                 val cats = app.categories.joinToString(" · ") { localizedCategoryLabel(context, it) }
                 text = context.getString(R.string.store_card_meta_format, cats, sourceLine)
                 textSize = SUBTITLE_SP
-                setTextColor(Color.parseColor(p.textMuted))
+                setTextColor(p.textMuted.toColorInt())
             }
         val cardLp =
             LinearLayout.LayoutParams(
@@ -244,7 +244,7 @@ internal object AppStoreViews {
         return TextView(context).apply {
             textSize = LOG_SP
             typeface = Typeface.MONOSPACE
-            setTextColor(Color.parseColor(p.textSecondary))
+            setTextColor(p.textSecondary.toColorInt())
             background = roundedBg(p.card, RADIUS_INPUT)
             setPadding(PAD_LOG_H, PAD_LOG_V, PAD_LOG_H, PAD_LOG_V)
             minHeight = LOG_HEIGHT_PX
@@ -267,7 +267,7 @@ internal object AppStoreViews {
                     text = appName
                     textSize = CARD_TITLE_SP
                     setTypeface(null, Typeface.BOLD)
-                    setTextColor(Color.parseColor(p.textPrimary))
+                    setTextColor(p.textPrimary.toColorInt())
                 },
                 LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
             )
@@ -385,7 +385,7 @@ private fun storeActionBtn(
         isAllCaps = false
         isEnabled = enabled
         textSize = STORE_SUBTITLE_SP
-        setTextColor(Color.parseColor(fgHex))
+        setTextColor(fgHex.toColorInt())
         alpha = if (enabled) 1f else STORE_DISABLED_ALPHA
         background = AppStoreViews.roundedBg(bgHex, STORE_RADIUS_BTN)
         setPadding(STORE_PAD_BTN_H, STORE_PAD_BTN_V, STORE_PAD_BTN_H, STORE_PAD_BTN_V)
@@ -396,7 +396,7 @@ private fun chip(context: Context, label: String, bgHex: String, fgHex: String):
     TextView(context).apply {
         text = label
         textSize = STORE_BADGE_SP
-        setTextColor(Color.parseColor(fgHex))
+        setTextColor(fgHex.toColorInt())
         background = AppStoreViews.roundedBg(bgHex, STORE_RADIUS_CHIP)
         setPadding(STORE_PAD_CHIP_H, STORE_PAD_CHIP_V, STORE_PAD_CHIP_H, STORE_PAD_CHIP_V)
     }

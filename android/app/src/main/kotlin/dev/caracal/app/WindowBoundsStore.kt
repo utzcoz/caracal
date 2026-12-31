@@ -3,6 +3,7 @@ package dev.caracal.app
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Rect
+import androidx.core.content.edit
 
 internal data class SavedWindowSize(
     val width: Int,
@@ -48,12 +49,13 @@ internal object WindowBoundsStore {
         val order = readOrder(store)
         order.remove(key)
         order.add(key)
-        val editor = store.edit().putString(key, "${width}x$height")
-        while (order.size > MAX_ENTRIES) {
-            val evicted = order.removeAt(0)
-            editor.remove(evicted)
+        store.edit {
+            putString(key, "${width}x$height")
+            while (order.size > MAX_ENTRIES) {
+                remove(order.removeAt(0))
+            }
+            putString(ORDER_KEY, order.joinToString(","))
         }
-        editor.putString(ORDER_KEY, order.joinToString(",")).apply()
     }
 
     fun buildLaunchBounds(context: Context, title: String): Rect? {
@@ -71,7 +73,7 @@ internal object WindowBoundsStore {
     fun clearAll(context: Context): Int {
         val store = prefs(context)
         val previous = readOrder(store).size
-        store.edit().clear().apply()
+        store.edit { clear() }
         return previous
     }
 

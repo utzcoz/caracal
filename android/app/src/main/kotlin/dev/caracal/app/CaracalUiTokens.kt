@@ -1,7 +1,6 @@
 package dev.caracal.app
 
 import android.content.Context
-import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.View
@@ -9,6 +8,7 @@ import android.view.WindowInsets
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.graphics.toColorInt
 import java.util.Locale
 
 internal fun formatBytesMb(bytes: Long): String {
@@ -58,7 +58,7 @@ internal object CaracalUiTokens {
 
     fun roundedBg(colorHex: String, radiusPx: Float): GradientDrawable =
         GradientDrawable().apply {
-            setColor(Color.parseColor(colorHex))
+            setColor(colorHex.toColorInt())
             cornerRadius = radiusPx
         }
 
@@ -67,7 +67,7 @@ internal object CaracalUiTokens {
             text = label
             textSize = BADGE_SP
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor(fgHex))
+            setTextColor(fgHex.toColorInt())
             background = roundedBg(bgHex, RADIUS_CHIP)
             setPadding(PAD_CHIP_H, PAD_CHIP_V, PAD_CHIP_H, PAD_CHIP_V)
         }
@@ -105,21 +105,21 @@ internal object CaracalUiTokens {
             text = label.uppercase(Locale.US)
             textSize = SECTION_SP
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor(COLOR_TEXT_SECONDARY))
+            setTextColor(COLOR_TEXT_SECONDARY.toColorInt())
         }
 
     fun bodyText(context: Context, content: String, colorHex: String = COLOR_TEXT_SECONDARY): TextView =
         TextView(context).apply {
             text = content
             textSize = BODY_SP
-            setTextColor(Color.parseColor(colorHex))
+            setTextColor(colorHex.toColorInt())
         }
 
     fun mutedText(context: Context, content: String): TextView =
         TextView(context).apply {
             text = content
             textSize = MUTED_SP
-            setTextColor(Color.parseColor(COLOR_TEXT_MUTED))
+            setTextColor(COLOR_TEXT_MUTED.toColorInt())
         }
 
     fun applySystemBarInsets(root: View) {
@@ -152,7 +152,7 @@ internal object CaracalUiTokens {
             isEnabled = enabled
             textSize = BTN_SP
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor(COLOR_TEXT_PRIMARY))
+            setTextColor(COLOR_TEXT_PRIMARY.toColorInt())
             alpha = if (enabled) 1f else DISABLED_ALPHA
             background = roundedBg(bgHex, RADIUS_BTN)
             setPadding(PAD_BTN_H, PAD_BTN_V, PAD_BTN_H, PAD_BTN_V)

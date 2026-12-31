@@ -5,7 +5,6 @@ import android.app.ActivityManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.Icon
@@ -28,6 +27,8 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.toColorInt
 import dev.caracal.protocol.CaracalHostNative
 import dev.caracal.protocol.CaracalProto
 import java.io.File
@@ -333,9 +334,9 @@ internal object PhoneWindowChrome {
         val darkTheme = isDarkThemeActive(activity)
         val palette = paletteFor(darkTheme)
         val density = activity.resources.displayMetrics.density
-        chrome.root.setBackgroundColor(Color.parseColor(palette.bg))
-        chrome.topBar.setBackgroundColor(Color.parseColor(palette.bar))
-        chrome.titleView.setTextColor(Color.parseColor(palette.text))
+        chrome.root.setBackgroundColor(palette.bg.toColorInt())
+        chrome.topBar.setBackgroundColor(palette.bar.toColorInt())
+        chrome.titleView.setTextColor(palette.text.toColorInt())
         chrome.actionButtons.forEach { button ->
             val active = button === chrome.rightClickButton && chrome.isRightClickArmed()
             styleActionButton(button, density, palette, active)
@@ -356,7 +357,7 @@ internal object PhoneWindowChrome {
         val titleView =
             TextView(activity).apply {
                 text = title
-                setTextColor(Color.parseColor(palette.text))
+                setTextColor(palette.text.toColorInt())
                 textSize = TITLE_SP
                 typeface = Typeface.DEFAULT_BOLD
                 maxLines = 1
@@ -410,7 +411,7 @@ internal object PhoneWindowChrome {
             tag = PHONE_BAR_TAG
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor(palette.bar))
+            setBackgroundColor(palette.bar.toColorInt())
             setPaddingRelative(padH, padV, padH, padV)
             minimumHeight = dpToPx(BAR_HEIGHT_DP, density)
             layoutParams =
@@ -448,10 +449,10 @@ internal object PhoneWindowChrome {
         val bg =
             GradientDrawable().apply {
                 cornerRadius = BUTTON_RADIUS_DP * density
-                setColor(Color.parseColor(if (active) palette.accent else palette.button))
+                setColor((if (active) palette.accent else palette.button).toColorInt())
             }
         button.background = bg
-        button.setTextColor(Color.parseColor(if (active) palette.onAccent else palette.text))
+        button.setTextColor((if (active) palette.onAccent else palette.text).toColorInt())
     }
 
     private fun buttonLp(density: Float): LinearLayout.LayoutParams =
@@ -494,7 +495,7 @@ private fun buildWindowRootContainer(
         }
     return LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
-        setBackgroundColor(Color.parseColor(palette.bg))
+        setBackgroundColor(palette.bg.toColorInt())
         setOnApplyWindowInsetsListener { view, insets ->
             val safe =
                 insets.getInsets(
@@ -631,7 +632,7 @@ private fun decodeWindowIconBitmap(
     val fromRgba =
         if (rgba != null && dimsValid && rgba.size >= byteCount) {
             runCatching {
-                val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                val bmp = createBitmap(width, height)
                 bmp.copyPixelsFromBuffer(ByteBuffer.wrap(rgba, 0, byteCount))
                 bmp
             }

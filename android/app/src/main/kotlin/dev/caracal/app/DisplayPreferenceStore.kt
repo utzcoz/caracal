@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.hardware.display.DisplayManager
 import android.view.Display
+import androidx.core.content.edit
 
 internal enum class DisplayLaunchPreference(val prefValue: String) {
     AUTO("auto"),
@@ -25,7 +26,7 @@ internal object DisplayPreferenceStore {
         DisplayLaunchPreference.fromPref(prefs(context).getString(KEY_GLOBAL_PREF, null))
 
     fun setGlobalPreference(context: Context, preference: DisplayLaunchPreference) {
-        prefs(context).edit().putString(KEY_GLOBAL_PREF, preference.prefValue).apply()
+        prefs(context).edit { putString(KEY_GLOBAL_PREF, preference.prefValue) }
     }
 
     fun getAppDisplayOverride(context: Context, appTitleOrId: String): Int? {
@@ -42,18 +43,18 @@ internal object DisplayPreferenceStore {
     fun setAppDisplayOverride(context: Context, appTitleOrId: String, displayId: Int?) {
         val key = WindowBoundsStore.normalizeKey(appTitleOrId)
         if (key.isEmpty()) return
-        val editor = prefs(context).edit()
         val prefKey = "$APP_PREFIX$key"
-        if (displayId == null) {
-            editor.remove(prefKey)
-        } else {
-            editor.putInt(prefKey, displayId)
+        prefs(context).edit {
+            if (displayId == null) {
+                remove(prefKey)
+            } else {
+                putInt(prefKey, displayId)
+            }
         }
-        editor.apply()
     }
 
     fun clearAll(context: Context) {
-        prefs(context).edit().clear().apply()
+        prefs(context).edit { clear() }
     }
 
     fun queryConnectedDisplayIds(context: Context): List<Int> {

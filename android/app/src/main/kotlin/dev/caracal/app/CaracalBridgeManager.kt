@@ -19,6 +19,7 @@ import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
 import android.print.PrintManager
 import android.util.Log
+import androidx.core.net.toUri
 import dev.caracal.protocol.CaracalBridgesNative
 import dev.caracal.protocol.CaracalProto
 import java.io.File
@@ -191,7 +192,7 @@ class CaracalBridgeManager(
         internal fun parseAllowedWebUri(rawUrl: String): Uri? {
             val lower = rawUrl.lowercase()
             val hasAllowedPrefix = lower.startsWith("http://") || lower.startsWith("https://")
-            val parsed = if (hasAllowedPrefix) Uri.parse(rawUrl) else null
+            val parsed = if (hasAllowedPrefix) rawUrl.toUri() else null
             val scheme = parsed?.scheme?.lowercase()
             return if (scheme == "http" || scheme == "https") parsed else null
         }

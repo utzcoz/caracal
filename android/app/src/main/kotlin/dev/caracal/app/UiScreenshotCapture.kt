@@ -5,7 +5,6 @@ import android.app.Presentation
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
-import android.graphics.drawable.ColorDrawable
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.Image
@@ -24,6 +23,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.drawable.toDrawable
+import androidx.core.graphics.get
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
@@ -205,7 +207,7 @@ internal object UiScreenshotCapture {
     ): Presentation =
         Presentation(owner, display).apply {
             requestWindowFeature(Window.FEATURE_NO_TITLE)
-            window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            window?.setBackgroundDrawable(Color.TRANSPARENT.toDrawable())
             window?.setLayout(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
@@ -278,7 +280,7 @@ internal object UiScreenshotCapture {
         var nonBlack = 0
         for (y in 0 until bitmap.height step SAMPLE_STEP) {
             for (x in 0 until bitmap.width step SAMPLE_STEP) {
-                val p = bitmap.getPixel(x, y)
+                val p = bitmap[x, y]
                 if (Color.red(p) > 0 || Color.green(p) > 0 || Color.blue(p) > 0) {
                     nonBlack++
                     if (nonBlack >= MIN_NON_BLACK_SAMPLES) return true
@@ -291,12 +293,7 @@ internal object UiScreenshotCapture {
     private fun imageToBitmap(image: Image): Bitmap {
         val plane = image.planes[0]
         val rowPadding = plane.rowStride - plane.pixelStride * image.width
-        val padded =
-            Bitmap.createBitmap(
-                image.width + rowPadding / plane.pixelStride,
-                image.height,
-                Bitmap.Config.ARGB_8888,
-            )
+        val padded = createBitmap(image.width + rowPadding / plane.pixelStride, image.height)
         padded.copyPixelsFromBuffer(plane.buffer)
         val cropped = Bitmap.createBitmap(padded, 0, 0, image.width, image.height)
         if (cropped !== padded) padded.recycle()

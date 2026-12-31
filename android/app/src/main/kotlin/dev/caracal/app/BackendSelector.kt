@@ -1,6 +1,7 @@
 package dev.caracal.app
 
 import android.content.Context
+import androidx.core.content.edit
 import dev.caracal.backend.api.BackendCapabilities
 import dev.caracal.backend.api.BackendTier
 import dev.caracal.backend.api.RuntimeBackend
@@ -81,11 +82,9 @@ class BackendSelector(context: Context) {
                 .getBoolean(KEY_EXPERIMENTAL_TURNIP, false)
 
         fun setTurnipEnabled(context: Context, enabled: Boolean) {
-            context
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putBoolean(KEY_EXPERIMENTAL_TURNIP, enabled)
-                .apply()
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+                putBoolean(KEY_EXPERIMENTAL_TURNIP, enabled)
+            }
         }
     }
 }

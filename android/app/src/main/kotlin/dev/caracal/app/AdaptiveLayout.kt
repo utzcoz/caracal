@@ -37,6 +37,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -160,22 +161,18 @@ internal object CaracalPreferences {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_DYNAMIC_COLOR, false)
 
     fun setDynamicColorEnabled(context: Context, enabled: Boolean) {
-        context
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_DYNAMIC_COLOR, enabled)
-            .apply()
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+            putBoolean(KEY_DYNAMIC_COLOR, enabled)
+        }
     }
 
     fun isUpscaleEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_UPSCALE_ENABLED, false)
 
     fun setUpscaleEnabled(context: Context, enabled: Boolean) {
-        context
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_UPSCALE_ENABLED, enabled)
-            .apply()
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+            putBoolean(KEY_UPSCALE_ENABLED, enabled)
+        }
     }
 
     fun getThemeMode(context: Context): AppThemeMode =
@@ -184,11 +181,9 @@ internal object CaracalPreferences {
         )
 
     fun setThemeMode(context: Context, mode: AppThemeMode) {
-        context
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_THEME_MODE, mode.prefValue)
-            .apply()
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+            putString(KEY_THEME_MODE, mode.prefValue)
+        }
     }
 
     fun getMirrorSelection(context: Context): DebianMirrorSelection {
@@ -202,14 +197,12 @@ internal object CaracalPreferences {
     }
 
     fun setMirrorSelection(context: Context, selection: DebianMirrorSelection) {
-        context
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_MIRROR_PRESET, selection.preset.id)
-            .putString(KEY_MIRROR_CUSTOM_APT, selection.customAptUri.trim())
-            .putString(KEY_MIRROR_CUSTOM_SECURITY, selection.customSecurityUri.trim())
-            .putString(KEY_MIRROR_CUSTOM_ROOTFS, selection.customRootfsMirror.trim())
-            .apply()
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+            putString(KEY_MIRROR_PRESET, selection.preset.id)
+            putString(KEY_MIRROR_CUSTOM_APT, selection.customAptUri.trim())
+            putString(KEY_MIRROR_CUSTOM_SECURITY, selection.customSecurityUri.trim())
+            putString(KEY_MIRROR_CUSTOM_ROOTFS, selection.customRootfsMirror.trim())
+        }
     }
 }
 

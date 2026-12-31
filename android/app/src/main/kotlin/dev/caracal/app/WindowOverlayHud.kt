@@ -11,6 +11,7 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.graphics.toColorInt
 
 internal data class WindowSwitchEntry(
     val token: Long,
@@ -200,21 +201,21 @@ internal class WindowOverlayHud(
             fun forTheme(darkTheme: Boolean): HudColors =
                 if (darkTheme) {
                     HudColors(
-                        cardBg = Color.parseColor("#E6141A24"),
-                        stroke = Color.parseColor("#44F3F6FA"),
-                        text = Color.parseColor("#F3F6FA"),
-                        mutedText = Color.parseColor("#B8C4D9"),
-                        accent = Color.parseColor("#E87435"),
-                        onAccent = Color.parseColor("#1F0E05"),
+                        cardBg = "#E6141A24".toColorInt(),
+                        stroke = "#44F3F6FA".toColorInt(),
+                        text = "#F3F6FA".toColorInt(),
+                        mutedText = "#B8C4D9".toColorInt(),
+                        accent = "#E87435".toColorInt(),
+                        onAccent = "#1F0E05".toColorInt(),
                     )
                 } else {
                     HudColors(
-                        cardBg = Color.parseColor("#ECF8F9FC"),
-                        stroke = Color.parseColor("#33141A24"),
-                        text = Color.parseColor("#141A24"),
-                        mutedText = Color.parseColor("#4A5568"),
-                        accent = Color.parseColor("#C85A1E"),
-                        onAccent = Color.parseColor("#FFFFFF"),
+                        cardBg = "#ECF8F9FC".toColorInt(),
+                        stroke = "#33141A24".toColorInt(),
+                        text = "#141A24".toColorInt(),
+                        mutedText = "#4A5568".toColorInt(),
+                        accent = "#C85A1E".toColorInt(),
+                        onAccent = "#FFFFFF".toColorInt(),
                     )
                 }
         }

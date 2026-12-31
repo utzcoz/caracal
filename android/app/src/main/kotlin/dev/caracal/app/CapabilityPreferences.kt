@@ -1,6 +1,7 @@
 package dev.caracal.app
 
 import android.content.Context
+import androidx.core.content.edit
 import dev.caracal.backend.api.BackendTier
 
 internal object CapabilityPreferences {
@@ -14,19 +15,19 @@ internal object CapabilityPreferences {
     fun isCameraBridgeEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_CAMERA_BRIDGE, false)
 
     fun setCameraBridgeEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_CAMERA_BRIDGE, enabled).apply()
+        prefs(context).edit { putBoolean(KEY_CAMERA_BRIDGE, enabled) }
     }
 
     fun isUsbBridgeEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_USB_BRIDGE, false)
 
     fun setUsbBridgeEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_USB_BRIDGE, enabled).apply()
+        prefs(context).edit { putBoolean(KEY_USB_BRIDGE, enabled) }
     }
 
     fun isGuestNetworkEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_GUEST_NETWORK, true)
 
     fun setGuestNetworkEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_GUEST_NETWORK, enabled).apply()
+        prefs(context).edit { putBoolean(KEY_GUEST_NETWORK, enabled) }
     }
 
     fun getPreferredBackendTier(context: Context): BackendTier {
@@ -35,7 +36,7 @@ internal object CapabilityPreferences {
     }
 
     fun setPreferredBackendTier(context: Context, tier: BackendTier) {
-        prefs(context).edit().putString(KEY_PREFERRED_BACKEND, tier.name).apply()
+        prefs(context).edit { putString(KEY_PREFERRED_BACKEND, tier.name) }
     }
 
     fun getSharedFolders(context: Context): List<SharedFolderMount> {
@@ -44,7 +45,7 @@ internal object CapabilityPreferences {
     }
 
     fun saveSharedFolders(context: Context, mounts: List<SharedFolderMount>) {
-        prefs(context).edit().putString(KEY_SHARED_FOLDERS, formatSharedFolders(mounts)).apply()
+        prefs(context).edit { putString(KEY_SHARED_FOLDERS, formatSharedFolders(mounts)) }
     }
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -95,14 +96,14 @@ internal object TerminalSudoPreferences {
     fun isEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_TERMINAL_SUDO, true)
 
     fun setEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_TERMINAL_SUDO, enabled).apply()
+        prefs(context).edit { putBoolean(KEY_TERMINAL_SUDO, enabled) }
     }
 
     fun isConfirmNonApt(context: Context): Boolean =
         prefs(context).getBoolean(KEY_TERMINAL_SUDO_CONFIRM, true)
 
     fun setConfirmNonApt(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_TERMINAL_SUDO_CONFIRM, enabled).apply()
+        prefs(context).edit { putBoolean(KEY_TERMINAL_SUDO_CONFIRM, enabled) }
     }
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

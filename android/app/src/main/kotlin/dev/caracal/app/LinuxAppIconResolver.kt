@@ -3,10 +3,11 @@ package dev.caracal.app
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.drawable.Icon
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.toColorInt
 import java.io.File
 import java.util.Locale
 
@@ -65,10 +66,9 @@ internal object LinuxAppIconResolver {
     }
 
     private fun renderAdaptiveCanvas(source: Bitmap): Bitmap {
-        val canvasBitmap =
-            Bitmap.createBitmap(ADAPTIVE_CANVAS_PX, ADAPTIVE_CANVAS_PX, Bitmap.Config.ARGB_8888)
+        val canvasBitmap = createBitmap(ADAPTIVE_CANVAS_PX, ADAPTIVE_CANVAS_PX)
         val canvas = Canvas(canvasBitmap)
-        canvas.drawColor(Color.parseColor(CANVAS_BG_HEX))
+        canvas.drawColor(CANVAS_BG_HEX.toColorInt())
         val scale =
             minOf(
                 ADAPTIVE_SAFE_PX.toFloat() / source.width.coerceAtLeast(1).toFloat(),

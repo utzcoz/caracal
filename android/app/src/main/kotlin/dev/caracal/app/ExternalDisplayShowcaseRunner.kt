@@ -13,6 +13,8 @@ import android.view.Display
 import android.view.Window
 import android.view.WindowInsets
 import android.widget.ImageView
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.get
 import androidx.core.view.WindowCompat
 import dev.caracal.backend.tracebox.RootfsProvisioner
 import dev.caracal.backend.tracebox.TraceboxBackend
@@ -167,7 +169,7 @@ internal class ExternalDisplayShowcaseRunner(
         Thread.sleep(ANIMATION_WAIT_MS)
         val frameB = ExternalDisplayHelpers.awaitNextBitmap(reader, FRAME_WAIT_MS)
 
-        val topLeft = frameA.getPixel(0, 0)
+        val topLeft = frameA[0, 0]
         check(ExternalDisplayHelpers.isBgColor(topLeft)) {
             "window (0,0) mismatch: rgb(${Color.red(topLeft)},${Color.green(topLeft)},${Color.blue(topLeft)})"
         }
@@ -430,7 +432,7 @@ private object ExternalDisplayHelpers {
         var count = 0
         for (y in BAR_MARGIN_Y until (bitmap.height - BAR_MARGIN_Y) step SAMPLE_STEP_BAR) {
             for (x in 0 until bitmap.width step SAMPLE_STEP_BAR) {
-                val p = bitmap.getPixel(x, y)
+                val p = bitmap[x, y]
                 if (
                     Color.blue(p) > BAR_BLUE_MIN &&
                         (Color.red(p) < BAR_RED_MAX || Color.green(p) > BAR_GREEN_MIN)
@@ -446,7 +448,7 @@ private object ExternalDisplayHelpers {
         var diff = 0
         for (y in BAR_MARGIN_Y until (a.height - BAR_MARGIN_Y) step SAMPLE_STEP_BAR) {
             for (x in 0 until a.width step SAMPLE_STEP_BAR) {
-                if (a.getPixel(x, y) != b.getPixel(x, y)) diff++
+                if (a[x, y] != b[x, y]) diff++
             }
         }
         return diff
@@ -465,7 +467,7 @@ private object ExternalDisplayHelpers {
         var count = 0
         for (y in 0 until bitmap.height step SAMPLE_STEP_BG) {
             for (x in 0 until bitmap.width step SAMPLE_STEP_BG) {
-                if (isBgColor(bitmap.getPixel(x, y))) count++
+                if (isBgColor(bitmap[x, y])) count++
             }
         }
         return count
@@ -474,12 +476,7 @@ private object ExternalDisplayHelpers {
     private fun imageToBitmap(image: Image): Bitmap {
         val plane = image.planes[0]
         val rowPadding = plane.rowStride - plane.pixelStride * image.width
-        val padded =
-            Bitmap.createBitmap(
-                image.width + rowPadding / plane.pixelStride,
-                image.height,
-                Bitmap.Config.ARGB_8888,
-            )
+        val padded = createBitmap(image.width + rowPadding / plane.pixelStride, image.height)
         padded.copyPixelsFromBuffer(plane.buffer)
         return Bitmap.createBitmap(padded, 0, 0, image.width, image.height)
     }

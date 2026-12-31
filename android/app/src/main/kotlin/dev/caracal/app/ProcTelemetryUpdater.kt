@@ -1,6 +1,8 @@
 package dev.caracal.app
 
 import android.os.SystemClock
+import android.system.Os
+import android.system.OsConstants
 import java.io.File
 import java.io.IOException
 import java.util.Locale
@@ -53,10 +55,11 @@ internal class ProcTelemetryUpdater(
         val tmp = File(target.parentFile, "${target.name}.tmp")
         try {
             tmp.writeText(content, Charsets.UTF_8)
-            tmp.setReadable(true, false)
+            // Synthetic /proc files live inside the 0700 app dir and appear root-owned to guests.
+            runCatching { Os.chmod(tmp.absolutePath, PROC_FILE_MODE) }
             if (!tmp.renameTo(target)) {
                 target.writeText(content, Charsets.UTF_8)
-                target.setReadable(true, false)
+                runCatching { Os.chmod(target.absolutePath, PROC_FILE_MODE) }
                 tmp.delete()
             }
         } catch (_: IOException) {
@@ -65,6 +68,8 @@ internal class ProcTelemetryUpdater(
     }
 
     companion object {
+        private val PROC_FILE_MODE =
+            OsConstants.S_IRUSR or OsConstants.S_IWUSR or OsConstants.S_IRGRP or OsConstants.S_IROTH
         private const val UPDATE_INTERVAL_SEC = 2L
         private const val MS_PER_SEC = 1000.0
         private const val TICKS_PER_SEC = 100.0

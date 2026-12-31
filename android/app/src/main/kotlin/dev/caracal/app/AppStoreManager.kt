@@ -870,7 +870,10 @@ private object StoreProcessBuilder {
             val file = File(procDir, name)
             if (!file.isFile || file.length() == 0L) {
                 file.writeText(content())
-                file.setReadable(true, false)
+                // Synthetic /proc files live inside the 0700 app dir and appear root-owned to guests.
+                val mode =
+                    OsConstants.S_IRUSR or OsConstants.S_IWUSR or OsConstants.S_IRGRP or OsConstants.S_IROTH
+                runCatching { Os.chmod(file.absolutePath, mode) }
             }
             file.absolutePath to "$guestPath:ro"
         }

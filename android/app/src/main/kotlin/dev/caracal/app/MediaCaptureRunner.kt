@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.media.Image
 import android.media.ImageReader
+import androidx.core.graphics.createBitmap
 import dev.caracal.backend.tracebox.TraceboxBackend
 import dev.caracal.protocol.CaracalHostNative
 import java.io.File
@@ -353,12 +354,7 @@ private object MediaCaptureHelpers {
     private fun imageToBitmap(image: Image): Bitmap {
         val plane = image.planes[0]
         val rowPadding = plane.rowStride - plane.pixelStride * image.width
-        val padded =
-            Bitmap.createBitmap(
-                image.width + rowPadding / plane.pixelStride,
-                image.height,
-                Bitmap.Config.ARGB_8888,
-            )
+        val padded = createBitmap(image.width + rowPadding / plane.pixelStride, image.height)
         padded.copyPixelsFromBuffer(plane.buffer)
         return Bitmap.createBitmap(padded, 0, 0, image.width, image.height)
     }

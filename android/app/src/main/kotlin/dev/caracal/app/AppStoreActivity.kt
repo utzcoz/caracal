@@ -2,7 +2,6 @@ package dev.caracal.app
 
 import android.app.Activity
 import android.content.Context
-import android.graphics.Color
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
@@ -11,6 +10,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.graphics.toColorInt
 import dev.caracal.backend.tracebox.TraceboxBackend
 import java.io.File
 import java.io.IOException
@@ -94,7 +94,7 @@ class AppStoreActivity : Activity() {
 
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor(AppStoreViews.paletteFor(this@AppStoreActivity).bg))
+            setBackgroundColor(AppStoreViews.paletteFor(this@AppStoreActivity).bg.toColorInt())
             setPadding(PAD_H, PAD_TOP, PAD_H, PAD_BOTTOM)
             addView(AppStoreViews.buildHeader(this@AppStoreActivity, hostArch, summaryView))
             addView(searchInput, searchLp)
@@ -171,7 +171,7 @@ class AppStoreActivity : Activity() {
                 TextView(this).apply {
                     text = getString(R.string.store_legacy_empty, hostArch.catalogArch)
                     setTextColor(
-                        Color.parseColor(AppStoreViews.paletteFor(this@AppStoreActivity).textMuted),
+                        AppStoreViews.paletteFor(this@AppStoreActivity).textMuted.toColorInt(),
                     )
                     setPadding(EMPTY_PAD_H, EMPTY_PAD_V, EMPTY_PAD_H, EMPTY_PAD_V)
                 },
