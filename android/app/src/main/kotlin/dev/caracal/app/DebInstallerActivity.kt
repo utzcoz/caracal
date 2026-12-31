@@ -6,11 +6,14 @@ import android.app.AlertDialog
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import android.widget.Toast
 import dev.caracal.backend.tracebox.TraceboxBackend
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -20,7 +23,11 @@ class DebInstallerActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val uri = intent?.data
-        if (uri == null) {
+        val blocked = uri != null && isBlockedByOrgPolicy(EnterprisePolicyManager.readPolicy(this))
+        if (uri == null || blocked) {
+            if (blocked) {
+                Toast.makeText(this, R.string.store_op_external_deb_blocked, Toast.LENGTH_LONG).show()
+            }
             finish()
             return
         }
@@ -50,12 +57,27 @@ class DebInstallerActivity : Activity() {
     }
 
     private fun startInstall(uri: Uri, displayName: String) {
+        val rootfs = File(filesDir, "rootfs")
+        val lowStorage = StoragePreflight.lowStorageResult(this, rootfs)
+        val blockMessage =
+            when {
+                isBlockedByOrgPolicy(EnterprisePolicyManager.readPolicy(this)) ->
+                    getString(R.string.store_op_external_deb_blocked)
+                !File(rootfs, "usr/bin/dpkg").isFile -> getString(R.string.store_op_not_ready)
+                lowStorage != null -> lowStorage.message
+                else -> null
+            }
+        if (blockMessage != null) {
+            Toast.makeText(this, blockMessage, Toast.LENGTH_LONG).show()
+            finish()
+            return
+        }
         executor.execute {
+            var staged: File? = null
             val message =
                 try {
-                    val staged = stageDebFile(uri, displayName)
+                    staged = stageDebFile(uri, displayName)
                     val exitCode = runDpkg(staged)
-                    staged.delete()
                     if (exitCode == 0) {
                         getString(R.string.deb_installed, displayName)
                     } else {
@@ -70,6 +92,8 @@ class DebInstallerActivity : Activity() {
                 } catch (e: InterruptedException) {
                     Thread.currentThread().interrupt()
                     getString(R.string.deb_interrupted)
+                } finally {
+                    staged?.delete()
                 }
             runOnUiThread {
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show()
@@ -82,9 +106,10 @@ class DebInstallerActivity : Activity() {
         val safeName = displayName.replace(SAFE_NAME_REGEX, "_").ifBlank { DEFAULT_DEB_NAME }
         val finalName = if (safeName.endsWith(".deb")) safeName else "$safeName.deb"
         val stageDir = File(filesDir, "tmp/caracal-install").apply { mkdirs() }
+        runCatching { Os.chmod(stageDir.absolutePath, OWNER_DIR_MODE) }
         val target = File(stageDir, finalName)
         val stream = contentResolver.openInputStream(uri) ?: throw IOException("Cannot open $uri")
-        stream.use { input -> target.outputStream().use { output -> input.copyTo(output) } }
+        stream.use { input -> copyStreamBounded(input, target) }
         return target
     }
 
@@ -93,23 +118,22 @@ class DebInstallerActivity : Activity() {
         val rootfs = File(filesDir, "rootfs")
         val stageDir = stagedDeb.parentFile ?: throw IOException("Missing staging directory")
         val args =
-            listOf(
-                backend.traceboxFile.absolutePath,
-                "-r",
-                rootfs.absolutePath,
-                "-l",
-                backend.loaderFile.absolutePath,
-                "-0",
-                "--anon-exec",
-                "-b",
-                "${stageDir.absolutePath}:$GUEST_INSTALL_DIR",
-                "--",
-                "/usr/bin/dpkg",
-                "-i",
-                "$GUEST_INSTALL_DIR/${stagedDeb.name}",
+            buildDebInstallArgs(
+                traceboxPath = backend.traceboxFile.absolutePath,
+                rootfsPath = rootfs.absolutePath,
+                loaderPath = backend.loaderFile.absolutePath,
+                stageDirPath = stageDir.absolutePath,
+                debFileName = stagedDeb.name,
             )
         val pb = ProcessBuilder(args).redirectErrorStream(true)
-        pb.environment().putAll(mapOf("PATH" to MainActivity.GUEST_PATH, "HOME" to "/root"))
+        pb.environment()
+            .putAll(
+                mapOf(
+                    "PATH" to MainActivity.GUEST_PATH,
+                    "HOME" to "/root",
+                    "DEBIAN_FRONTEND" to "noninteractive",
+                ),
+            )
         val proc = pb.start()
         val output = proc.inputStream.bufferedReader().readText()
         val exited = proc.waitFor(INSTALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -135,8 +159,66 @@ class DebInstallerActivity : Activity() {
     companion object {
         private const val TAG = "CaracalDebInstall"
         private const val DEFAULT_DEB_NAME = "package.deb"
-        private const val GUEST_INSTALL_DIR = "/tmp/caracal-install"
+        internal const val GUEST_INSTALL_DIR = "/tmp/caracal-install"
         private const val INSTALL_TIMEOUT_SECONDS = 120L
+        private const val COPY_BUF_BYTES = 16 * 1024
+        private val OWNER_DIR_MODE = OsConstants.S_IRWXU
+        private val OWNER_FILE_MODE = OsConstants.S_IRUSR or OsConstants.S_IWUSR
         private val SAFE_NAME_REGEX = Regex("[^A-Za-z0-9._-]")
+
+        internal fun isBlockedByOrgPolicy(policy: EnterprisePolicy): Boolean = policy.disableExternalDeb
+
+        internal fun buildDebInstallArgs(
+            traceboxPath: String,
+            rootfsPath: String,
+            loaderPath: String,
+            stageDirPath: String,
+            debFileName: String,
+        ): List<String> =
+            listOf(
+                traceboxPath,
+                "-r",
+                rootfsPath,
+                "-l",
+                loaderPath,
+                "-0",
+                "--anon-exec",
+                "--landlock-profile",
+                "admin",
+                "-b",
+                "$stageDirPath:$GUEST_INSTALL_DIR",
+                "--",
+                "/bin/sh",
+                "-c",
+                "/usr/bin/dpkg -i \"$1\" || /usr/bin/apt-get -y -f install",
+                "_",
+                "$GUEST_INSTALL_DIR/$debFileName",
+            )
+
+        internal fun copyStreamBounded(
+            input: InputStream,
+            target: File,
+            maxBytes: Long = DebUrlResolver.MAX_DEB_BYTES,
+        ) {
+            val buf = ByteArray(COPY_BUF_BYTES)
+            var total = 0L
+            try {
+                target.outputStream().use { output ->
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > maxBytes) {
+                            throw IOException("DEB exceeds maximum allowed size ($maxBytes bytes)")
+                        }
+                        output.write(buf, 0, n)
+                    }
+                }
+                runCatching { Os.chmod(target.absolutePath, OWNER_FILE_MODE) }
+            } catch (e: IOException) {
+                target.delete()
+                throw e
+            }
+        }
     }
 }
