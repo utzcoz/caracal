@@ -13,9 +13,22 @@ set -euo pipefail
 #   MESA_SIGN_KEY            Optional path to an Ed25519 private key PEM to emit .sig.
 #   MESA_SIGN_KID            Optional keyring key ID (emits kid:<id>:<base64> signature format).
 #   MESA_MANIFEST_EXPIRES_AT Optional ISO-8601 UTC expiry emitted as "expiresAt" in manifest.
+#   STAGE_APK                Set to 1 (or pass --stage-apk) to stage pack into build/mesa/<arch>/.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ARCH="${1:-arm64}"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+STAGE_APK="${STAGE_APK:-0}"
+ARCH="arm64"
+for arg in "$@"; do
+    case "${arg}" in
+        --stage-apk) STAGE_APK=1 ;;
+        amd64|arm64) ARCH="${arg}" ;;
+        *)
+            echo "error: unsupported argument '${arg}' (expected amd64, arm64, or --stage-apk)" >&2
+            exit 1
+            ;;
+    esac
+done
 MESA_VERSION="${MESA_VERSION:-25.0.0}"
 MESA_SHA256="${MESA_SHA256:-96a53501fd59679654273258c6c6a1055a20e352ee1429f0b123516c7190e5b0}"
 OUT_DIR="${OUT_DIR:-${SCRIPT_DIR}/out/mesa-${ARCH}}"
@@ -171,5 +184,12 @@ if [[ -n "${MESA_SIGN_KEY:-}" ]]; then
         printf '%s\n' "${SIG_B64}" > "${OUT_DIR}/mesa-manifest.json.sig"
     fi
     echo "Signed: ${OUT_DIR}/mesa-manifest.json.sig"
+fi
+if [[ "${STAGE_APK}" == "1" ]]; then
+    APK_STAGE_DIR="${REPO_ROOT}/build/mesa/${ARCH}"
+    mkdir -p "${APK_STAGE_DIR}"
+    cp -f "${ARCHIVE_GZ}" "${APK_STAGE_DIR}/mesa-pack.tar.gz"
+    cp -f "${OUT_DIR}/mesa-manifest.json" "${APK_STAGE_DIR}/mesa-manifest.json"
+    echo "Staged for APK bundling: ${APK_STAGE_DIR}/mesa-pack.tar.gz"
 fi
 echo "Done: ${ARCHIVE_XZ} and ${ARCHIVE_GZ}"

@@ -294,6 +294,17 @@ build_android() {
     cp "${ROOT}/target/${triple}/release/libcaracal_host.so" "${out}/libcaracal_host.so"
     cp "${ROOT}/target/${triple}/release/libcaracal_gpu.so" "${out}/libcaracal_gpu.so"
 
+    local virgl_target="android-x86_64"
+    if [[ "${abi}" == "arm64-v8a" ]]; then
+      virgl_target="android-arm64"
+    fi
+    local virgl_bin="${ROOT}/prebuilts/out/virglrenderer-${virgl_target}/libcaracal_virgl_server.so"
+    if [[ -f "${virgl_bin}" ]]; then
+      cp -f "${virgl_bin}" "${out}/libcaracal_virgl_server.so"
+      chmod 0755 "${out}/libcaracal_virgl_server.so"
+      echo "[android:${abi}] staged optional libcaracal_virgl_server.so"
+    fi
+
     check_no_dt_needed "${out}/libcaracal_loader.so" "${bin}"
 
     echo "[android:${abi}] OK:"

@@ -3,10 +3,11 @@
 This directory contains pinned, reproducible build scripts and checksum
 templates for the three guest/host artifacts shipped with Caracal:
 
-1. **Mesa (Zink + Freedreno/Virtio Vulkan ICDs)** — `build-mesa.sh` (pinned Mesa `25.0.0` SHA-256 `96a53501fd59679654273258c6c6a1055a20e352ee1429f0b123516c7190e5b0`, optional `MESA_SIGN_KEY`/`MESA_SIGN_KID`/`MESA_MANIFEST_EXPIRES_AT`, CI workflow `.github/workflows/build-mesa-packs.yml`)
-2. **Optional Venus `vtest` Server (`libcaracal_virgl_server.so`)** — `build-virglrenderer.sh` (MIT-only `-Dvenus=true`, host &amp; Android NDK 16 KB-aligned builds for `caracal-gpu`'s `venus_vtest.rs`)
-3. **Compositor & Guest Helpers (`caracal-compositor`, `caracal-audio-fwd`, `caracal-xdg-portal`, `caracal-sudo`)** — `build-compositor.sh`
-4. **Caracal Guest Overlay & Signed Rootfs Manifest (`amd64` + `arm64`)** — `build-rootfs.sh`, `rootfs-manifest.json`, `rootfs-manifest.sig`, `rootfs-pubkey.ed25519`, `verify-rootfs-manifest.sh`
+1. **Mesa (Zink + Freedreno/Virtio Vulkan ICDs)** — `build-mesa.sh` (pinned Mesa `25.0.0` SHA-256 `96a53501fd59679654273258c6c6a1055a20e352ee1429f0b123516c7190e5b0`, optional `--stage-apk` / `STAGE_APK=1`, optional `MESA_SIGN_KEY`/`MESA_SIGN_KID`/`MESA_MANIFEST_EXPIRES_AT`, CI workflows `.github/workflows/build-mesa-packs.yml` and `.github/workflows/release.yml`)
+2. **Optional Venus `vtest` Server (`libcaracal_virgl_server.so`)** — `build-virglrenderer.sh` (pinned `virglrenderer` `1.1.1` SHA-256 `1fc34ffbf2a4f5cf161228f13242e28283bd818901d7daf0027e6ae5fcaeaf9b`, MIT-only `-Dvenus=true`, optional `STAGE_ANDROID=1`, host &amp; Android NDK 16 KB-aligned builds for `caracal-gpu`'s `venus_vtest.rs`; Android cross-builds require `PKG_CONFIG_LIBDIR` pointing at MIT `libepoxy` + `libdrm` headers/libs)
+3. **APK GPU Pack Staging Helper** — `stage-apk-gpu-packs.sh` (stages built Mesa packs into `build/mesa/<arch>/mesa-pack.tar.gz`, bundled uncompressed by Gradle as `assets/mesa/<arch>/mesa-pack.tgz`, and stages optional `libcaracal_virgl_server.so` into `android/app/src/main/jniLibs/<abi>/`)
+4. **Compositor & Guest Helpers (`caracal-compositor`, `caracal-audio-fwd`, `caracal-xdg-portal`, `caracal-sudo`)** — `build-compositor.sh`
+5. **Caracal Guest Overlay & Signed Rootfs Manifest (`amd64` + `arm64`)** — `build-rootfs.sh`, `rootfs-manifest.json`, `rootfs-manifest.sig`, `rootfs-pubkey.ed25519`, `verify-rootfs-manifest.sh`
 
 ## Integrity & Reproducibility Policy
 
@@ -51,11 +52,14 @@ templates for the three guest/host artifacts shipped with Caracal:
 # Verify signed rootfs manifest
 ./prebuilts/verify-rootfs-manifest.sh
 
-# Build Mesa 25.0.0 Zink/Venus ICD pack (uses pinned SHA-256 by default)
-./prebuilts/build-mesa.sh arm64
+# Build Mesa 25.0.0 Zink/Venus ICD pack and stage for APK bundling
+./prebuilts/build-mesa.sh arm64 --stage-apk
 
-# Build optional MIT-only virglrenderer Venus vtest server
-VIRGL_VERSION=<tag> VIRGL_SHA256=<sha256> ./prebuilts/build-virglrenderer.sh android-arm64
+# Build in debian:trixie-slim Docker and stage all APK GPU packs
+./prebuilts/stage-apk-gpu-packs.sh --build-mesa all
+
+# Build optional MIT-only virglrenderer Venus vtest server (pinned 1.1.1)
+PKG_CONFIG_LIBDIR=<android-sysroot-pkgconfig> STAGE_ANDROID=1 ./prebuilts/build-virglrenderer.sh android-arm64
 
 # Assemble overlay-only archive (default; zero Debian GPL/LGPL binaries)
 ./prebuilts/build-rootfs.sh amd64

@@ -54,9 +54,59 @@ jobs:
         run: ./catalog/verify-catalog.sh
       - name: Verify signed rootfs manifest
         run: ./prebuilts/verify-rootfs-manifest.sh
+      - name: Download Mesa amd64 pack
+        uses: actions/download-artifact@v4
+        with:
+          name: mesa-pack-amd64
+          path: prebuilts/out/mesa-amd64
+      - name: Download Mesa arm64 pack
+        uses: actions/download-artifact@v4
+        with:
+          name: mesa-pack-arm64
+          path: prebuilts/out/mesa-arm64
+      - name: Stage Mesa GPU packs for APK bundling
+        run: ./prebuilts/stage-apk-gpu-packs.sh
+
+  build-mesa:
+    name: Build Mesa 25.0.0 (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    container:
+      image: debian:trixie-slim
+    steps:
+      - name: Install Mesa build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            bison build-essential ca-certificates curl flex git libdrm-dev libelf-dev \
+            libexpat1-dev libwayland-dev libwayland-egl-backend-dev libx11-dev \
+            libx11-xcb-dev libxcb-dri2-0-dev libxcb-dri3-dev libxcb-glx0-dev \
+            libxcb-present-dev libxcb-randr0-dev libxcb-shm0-dev libxcb-sync-dev \
+            libxcb-xfixes0-dev libxext-dev libxfixes-dev libxshmfence-dev libxxf86vm-dev \
+            libzstd-dev meson ninja-build openssl pkg-config python3 python3-mako \
+            python3-packaging python3-yaml wayland-protocols xz-utils zlib1g-dev \
+            binutils tar
+      - uses: actions/checkout@v4
+      - name: Build MIT-only Mesa pack
+        run: ./prebuilts/build-mesa.sh "${{ matrix.arch }}"
+      - name: Upload Mesa pack artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mesa-pack-${{ matrix.arch }}
+          if-no-files-found: error
+          path: |
+            prebuilts/out/mesa-${{ matrix.arch }}/caracal-mesa-*.tar.gz
+            prebuilts/out/mesa-${{ matrix.arch }}/mesa-manifest.json
 
   release:
-    needs: verify
+    needs: [verify, build-mesa]
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -119,6 +169,18 @@ jobs:
         run: ./catalog/verify-catalog.sh
       - name: Verify signed rootfs manifest
         run: ./prebuilts/verify-rootfs-manifest.sh
+      - name: Download Mesa amd64 pack
+        uses: actions/download-artifact@v4
+        with:
+          name: mesa-pack-amd64
+          path: prebuilts/out/mesa-amd64
+      - name: Download Mesa arm64 pack
+        uses: actions/download-artifact@v4
+        with:
+          name: mesa-pack-arm64
+          path: prebuilts/out/mesa-arm64
+      - name: Stage Mesa GPU packs for APK bundling
+        run: ./prebuilts/stage-apk-gpu-packs.sh
       - name: Run Android formatting, static analysis, and unit tests
         working-directory: android
         run: |
@@ -179,13 +241,17 @@ jobs:
             "lib/arm64-v8a/libcaracal_tracebox.so" \
             "lib/x86_64/libcaracal_tracebox.so" \
             "assets/guest-bins/arm64/usr/local/bin/caracal-compositor" \
-            "assets/guest-bins/amd64/usr/local/bin/caracal-compositor"
+            "assets/guest-bins/amd64/usr/local/bin/caracal-compositor" \
+            "assets/mesa/arm64/mesa-pack.tgz" \
+            "assets/mesa/amd64/mesa-pack.tgz"
           verify_apk "${ARM64_APK}" \
             "lib/arm64-v8a/libcaracal_tracebox.so" \
-            "assets/guest-bins/arm64/usr/local/bin/caracal-compositor"
+            "assets/guest-bins/arm64/usr/local/bin/caracal-compositor" \
+            "assets/mesa/arm64/mesa-pack.tgz"
           verify_apk "${X64_APK}" \
             "lib/x86_64/libcaracal_tracebox.so" \
-            "assets/guest-bins/amd64/usr/local/bin/caracal-compositor"
+            "assets/guest-bins/amd64/usr/local/bin/caracal-compositor" \
+            "assets/mesa/amd64/mesa-pack.tgz"
           (cd release-dist && sha256sum caracal-* > SHA256SUMS.txt)
           cat release-dist/SHA256SUMS.txt
       - name: Stage R8 mapping and native debug symbols

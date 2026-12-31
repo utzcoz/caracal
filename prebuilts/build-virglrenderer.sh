@@ -6,18 +6,23 @@ set -euo pipefail
 #
 # Usage:
 #   ./prebuilts/build-virglrenderer.sh [host|android-arm64|android-x86_64]
-# Required env (unless VIRGL_SRC_DIR is set):
-#   VIRGL_VERSION   Upstream virglrenderer release tag/version (e.g. 1.1.0)
-#   VIRGL_SHA256    Pinned SHA-256 of the upstream tarball
 # Optional env:
+#   VIRGL_VERSION   Upstream virglrenderer release tag/version (default: 1.1.1).
+#   VIRGL_SHA256    Pinned SHA-256 of the upstream tarball.
 #   VIRGL_SRC_DIR   Use an existing unpacked virglrenderer source tree instead of downloading.
 #   ANDROID_NDK_HOME Path to Android NDK (required for android-arm64 / android-x86_64).
 #   ANDROID_API     NDK API level (default: 34).
+#   PKG_CONFIG_LIBDIR Cross sysroot pkg-config path providing MIT libepoxy + libdrm for Android.
+#   STAGE_ANDROID   Set to 1 to copy libcaracal_virgl_server.so into android/app/src/main/jniLibs/.
 #   OUT_DIR         Output artifact directory (default: prebuilts/out/virglrenderer-<target>).
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 TARGET="${1:-host}"
 ANDROID_API="${ANDROID_API:-34}"
+VIRGL_VERSION="${VIRGL_VERSION:-1.1.1}"
+VIRGL_SHA256="${VIRGL_SHA256:-1fc34ffbf2a4f5cf161228f13242e28283bd818901d7daf0027e6ae5fcaeaf9b}"
+STAGE_ANDROID="${STAGE_ANDROID:-0}"
 OUT_DIR="${OUT_DIR:-${SCRIPT_DIR}/out/virglrenderer-${TARGET}}"
 WORK_DIR="${WORK_DIR:-${SCRIPT_DIR}/work/virglrenderer-${TARGET}}"
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1735689600}"
@@ -154,4 +159,16 @@ if command -v readelf >/dev/null 2>&1 || command -v llvm-readelf >/dev/null 2>&1
 fi
 
 sha256_file "${OUT_BIN}" | tee "${OUT_DIR}/SHA256SUMS"
+if [[ "${STAGE_ANDROID}" == "1" && "${TARGET}" == android-* ]]; then
+    if [[ "${TARGET}" == "android-arm64" ]]; then
+        JNI_ABI="arm64-v8a"
+    else
+        JNI_ABI="x86_64"
+    fi
+    JNI_DIR="${REPO_ROOT}/android/app/src/main/jniLibs/${JNI_ABI}"
+    mkdir -p "${JNI_DIR}"
+    cp -f "${OUT_BIN}" "${JNI_DIR}/libcaracal_virgl_server.so"
+    chmod 0755 "${JNI_DIR}/libcaracal_virgl_server.so"
+    echo "Staged for APK jniLibs: ${JNI_DIR}/libcaracal_virgl_server.so"
+fi
 echo "Done: ${OUT_BIN}"

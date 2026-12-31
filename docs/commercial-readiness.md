@@ -55,13 +55,15 @@ vendor agreements, hardware labs, or executive product decisions before commerci
   graphics, compute, blit, and clear execution (`vk_exec.rs`, `;execbuffer=vk_3d+ahb_sync`) and an
   optional Venus `vtest` supervisor (`venus_vtest.rs`, `venus.sock`). `prebuilts/build-mesa.sh`
   pins Mesa `25.0.0` (`96a53501fd59679654273258c6c6a1055a20e352ee1429f0b123516c7190e5b0`),
-  `prebuilts/build-virglrenderer.sh` provides the MIT-only `libcaracal_virgl_server.so` build, and
-  `.github/workflows/build-mesa-packs.yml` automates CI builds with optional `MESA_SIGN_KEY_PEM`,
-  `sign_kid`, and `expires_at` signing.
-- **Remaining external step:** Run `build-mesa-packs.yml` with the production signing key,
-  populate `prebuilts/rootfs-manifest.json`'s `mesa-zink-venus.artifacts` entries, host the signed
-  Mesa/virglrenderer packs on an owned multi-region CDN/release, and validate Venus/Zink end-to-end
-  on target OEM SoCs (Snapdragon/Adreno, MediaTek/Mali, Exynos/Xclipse, Tensor/Mali).
+  `release.yml` builds and bundles MIT-only Mesa packs into release APKs as uncompressed
+  `assets/mesa/<arch>/mesa-pack.tgz` (auto-installed offline by `BundledMesaPackInstaller`, keeping
+  custom user packs intact), and `prebuilts/build-virglrenderer.sh` pins `virglrenderer` `1.1.1`
+  (`1fc34ffbf2a4f5cf161228f13242e28283bd818901d7daf0027e6ae5fcaeaf9b`) with `STAGE_ANDROID=1`.
+- **Remaining external step:** Provide an Android cross-sysroot (`PKG_CONFIG_LIBDIR`) with MIT
+  `libepoxy` + `libdrm` to build and bundle `libcaracal_virgl_server.so` in `jniLibs/<abi>/`,
+  optionally host signed standalone Mesa packs on an owned multi-region CDN/release, and validate
+  Venus/Zink end-to-end on target OEM SoCs (Snapdragon/Adreno, MediaTek/Mali, Exynos/Xclipse,
+  Tensor/Mali).
 
 ### 3.2 Owned Multi-Region CDN & Key Management (KMS/HSM)
 
