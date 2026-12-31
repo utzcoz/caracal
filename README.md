@@ -15,14 +15,14 @@
   <img alt="Android 14+" src="https://img.shields.io/badge/Android-14%2B%20(API%2034%2B)-3DDC84.svg?style=flat" />
   <img alt="Architectures" src="https://img.shields.io/badge/arch-arm64--v8a%20%7C%20x86__64-orange.svg?style=flat" />
   <img alt="Pure Rust + Kotlin" src="https://img.shields.io/badge/core-100%25%20Pure%20Rust%20%2B%20Kotlin-E87435.svg?style=flat" />
-  <a href="#102-curated-linux-apps"><img alt="Signed Catalog: 102 Verified Apps" src="https://img.shields.io/badge/catalog-102%20Verified%20Apps-6C5CE7.svg?style=flat" /></a>
+  <a href="#105-curated-linux-apps"><img alt="Signed Catalog: 105 Verified Apps" src="https://img.shields.io/badge/catalog-105%20Verified%20Apps-6C5CE7.svg?style=flat" /></a>
 </p>
 
 <p align="center">
   <a href="#live-demo">Live Demo</a> ·
   <a href="#highlights">Highlights</a> ·
   <a href="#screenshots">Screenshots</a> ·
-  <a href="#102-curated-linux-apps">App Catalog</a> ·
+  <a href="#105-curated-linux-apps">App Catalog</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#documentation">Documentation</a>
@@ -39,7 +39,7 @@ Caracal is a clean-room, open-source Linux desktop runtime for Android phones, t
 </p>
 
 <p align="center">
-  <sub>App-only preview on Android 17 Desktop (<code>x86_64</code>): Material 3 adaptive UI, 102 signed Debian 13 apps, native Linux launcher icons, simultaneous multi-window desktop apps (<strong>LibreOffice</strong>, <strong>KCalc</strong>, and a text editor), live dynamic window resizing, and freeform/fullscreen switching.</sub>
+  <sub>App-only preview on Android 17 Desktop (<code>x86_64</code>): Material 3 adaptive UI, 105 signed Debian 13 apps, native Linux launcher icons, simultaneous multi-window desktop apps (<strong>LibreOffice</strong>, <strong>KCalc</strong>, and a text editor), live dynamic window resizing, and freeform/fullscreen switching.</sub>
 </p>
 
 ---
@@ -48,9 +48,9 @@ Caracal is a clean-room, open-source Linux desktop runtime for Android phones, t
 
 | | |
 | :--- | :--- |
-| **True Multi-Window Linux Desktop**<br />Launch multiple Wayland/XWayland apps side by side in isolated `:slot_0..15` processes with dynamic resize, freeform/fullscreen switching, `xdg_popup`, server-side decorations, `wp_viewporter`, fractional scaling, cursor shapes, primary selection, pointer constraints, `xdg_activation_v1`, shared session D-Bus with `caracal-xdg-portal`, hardware keyboard/mouse &amp; full CJK IME preedit/delete-surrounding input, and native Linux launcher icons. | **Zero Root, Pure `untrusted_app`**<br />Runs unprivileged on stock Android via a 100% pure-Rust `ptrace` + `seccomp-BPF` + Landlock ABI v4/v5 (`--ro-bind`/`:ro`, `--no-net`) + `x86_64`/`aarch64` `SIGSYS` rewriting + `--anon-exec` supervisor (`caracal-tracebox` with per-PID `cwd` caching and zero-alloc `fstat`), `CARACAL_VIRT_UID`/`GID` shim fast paths, and a zero-`DT_NEEDED` `#![no_std]` static-PIE ELF loader (`caracal-loader`). |
-| **Isolated GPU &amp; Zero-Copy Presentation**<br />Dedicated `:gpu` process (`caracal-gpu`) runs Vulkan `gfxstream`/Venus and true zero-copy `AHardwareBuffer` presentation (`ASurfaceControl`/`EGLImageKHR`, `zwp_linux_dmabuf_v1`, 16-opcode `CRGS`, partial damage rects, native sync fences, persistent mmap scatter-gather) with crash recovery and optional LiteRT (`QuickSRNetSmall`) upscaling. | **102 Signed Debian 13 &amp; KDE Plasma 6 Apps**<br />Ed25519-verified, ABI-aware Qt/KDE/native Wayland App Store (`101` apps on `arm64`, `101` on `x86_64`) with real `dpkg` status, `.deb` intent support, configurable Debian APT &amp; rootfs mirrors in Settings (Official, Tsinghua TUNA, USTC, Aliyun, BFSU, Tencent Cloud, NJU, or custom), and independent **Software Updates** without APK upgrades. |
-| **Material 3 Adaptive &amp; Expressive UI**<br />Built with Jetpack Compose, Material 3 Expressive, and Material 3 Adaptive with system/light/dark themes, multi-language support (`English`, `简体中文`, `繁體中文` HK/TW), `NavigationBar`/`NavigationRail`/`PermanentDrawerSheet`, two-pane flows, Settings for Permissions &amp; Capabilities, Shared Android Folders, Mirrors, Runtime Backend selection, and Open-Source Licenses. | **Defense-in-Depth Security &amp; Host Bridges**<br />Standard `caracal` user (`uid 1000`), per-app single-socket capability binds (`gpu.sock`, `portal.sock`, opt-in `camera.sock`/`usb.sock`), `:ro` binds &amp; `--no-net`, Camera2 V4L2 capture, Android `PrintManager` PDF printing, USB transfers, SAF file-chooser portals (`caracal-open-file`/`caracal-save-file`), scoped **Caracal Files** + shared SAF folders, AAudio, clipboard &amp; primary selection sync, live `/proc` telemetry, and Android KeyStore AES-256-GCM secrets. |
+| **True Multi-Window Linux Desktop**<br />Launch multiple Wayland/XWayland apps side by side in isolated `:slot_0..15` processes with dynamic resize, freeform/fullscreen switching, `xdg_popup`, server-side decorations, `wp_viewporter`, fractional scaling, cursor shapes, primary selection, pointer constraints, `xdg_activation_v1`, shared session D-Bus with `caracal-xdg-portal`, hardware keyboard/mouse &amp; full CJK IME preedit/delete-surrounding input, and native Linux launcher icons. | **Zero Root, Pure `untrusted_app`**<br />Runs unprivileged on stock Android via a 100% pure-Rust `ptrace` + `seccomp-BPF` + Landlock ABI v4/v5 (`--ro-bind`/`:ro`, `--no-net`) + `x86_64`/`aarch64` `SIGSYS` rewriting + `--anon-exec` supervisor (`caracal-tracebox` with per-PID `cwd` caching and zero-alloc `fstat`), zero `LD_PRELOAD` injection (in-tracer SysV IPC, `SCM_CREDENTIALS`, and virtual `/dev/video0` V4L2 camera bridge), and a zero-`DT_NEEDED` `#![no_std]` static-PIE ELF loader (`caracal-loader`). |
+| **Isolated GPU &amp; Zero-Copy Presentation**<br />Dedicated `:gpu` process (`caracal-gpu`) runs Vulkan `gfxstream`/Venus and true zero-copy `AHardwareBuffer` presentation (`ASurfaceControl`/`EGLImageKHR`, `zwp_linux_dmabuf_v1`, 16-opcode `CRGS`, partial damage rects, native sync fences, persistent mmap scatter-gather) with crash recovery and optional LiteRT 2.5.0 (`CompiledModel` + `QuickSRNetSmall`) upscaling. | **105 Signed Debian 13 &amp; KDE Plasma 6 Apps**<br />Ed25519-verified, ABI-aware Qt/KDE/native Wayland App Store (`104` apps on `arm64`, `104` on `x86_64`) with real `dpkg` status, `.deb` intent support, configurable Debian APT &amp; rootfs mirrors in Settings (Official, Tsinghua TUNA, USTC, Aliyun, BFSU, Tencent Cloud, NJU, or custom), Ed25519-signed rootfs manifest with side-by-side OS slots (externalized `/home/caracal` &amp; rollback), and independent **Software Updates** without APK upgrades. |
+| **Material 3 Adaptive &amp; Expressive UI**<br />Built with Jetpack Compose, Material 3 Expressive, and Material 3 Adaptive (`targetSdk 37`, Kotlin `2.4.21`, single universal APK `dev.caracal.app`) with system/light/dark themes, `<plurals>`-aware 5-locale UI (`en`, `zh`, `zh-CN`, `zh-HK`, `zh-TW`), `NavigationBar`/`NavigationRail`/`PermanentDrawerSheet`, two-pane flows, Settings for Permissions &amp; Capabilities, Shared Android Folders, Mirrors, Runtime Backend selection, and Open-Source Licenses. | **Defense-in-Depth Security &amp; Host Bridges**<br />Standard `caracal` user (`uid 1000`), per-app single-socket capability binds (`gpu.sock`, `portal.sock`, opt-in `camera.sock`/`usb.sock`, `elevate.sock` PTY `sudo` broker with `caracal-sudo`), `:ro` binds &amp; `--no-net`, Camera2 V4L2 capture, Android `PrintManager` PDF printing, USB transfers, SAF file-chooser portals (`caracal-open-file`/`caracal-save-file`), scoped **Caracal Files** (`StorageManager` quota reporting) + shared SAF folders, AAudio, clipboard &amp; primary selection sync, live `/proc` telemetry, and Android KeyStore AES-256-GCM secrets. |
 
 ---
 
@@ -61,7 +61,7 @@ Caracal is a clean-room, open-source Linux desktop runtime for Android phones, t
 | <img src="docs/assets/media/linux-terminal.webp" alt="Foot Terminal screenshot" width="420" /> | <img src="docs/assets/media/linux-gui-app.webp" alt="LibreOffice Wayland screenshot" width="420" /> |
 | Native Wayland + `wl_subcompositor` | Qt6/Wayland desktop suite on Pixel 8 `arm64` |
 
-| Apps Workspace — Adaptive Desktop | App Store — 102 Signed Apps |
+| Apps Workspace — Adaptive Desktop | App Store — 105 Signed Apps |
 | :---: | :---: |
 | <img src="docs/assets/media/caracal-apps-desktop.webp" alt="Caracal Apps adaptive desktop screenshot" width="420" /> | <img src="docs/assets/media/caracal-app-store.webp" alt="Caracal App Store adaptive screenshot" width="420" /> |
 | Installed apps with Launch, Pin &amp; native launcher icons | ABI-aware catalog with KDE Plasma 6 &amp; Ed25519 verification |
@@ -77,14 +77,14 @@ Caracal is a clean-room, open-source Linux desktop runtime for Android phones, t
 
 ---
 
-## 102 Curated Linux Apps
+## 105 Curated Linux Apps
 
-Caracal ships an Ed25519-signed v2 catalog ([catalog/catalog.json](catalog/catalog.json)) featuring **100 cross-architecture apps** (`arm64` and `x86_64`), plus `Box64` (`arm64`) and `Wine` (`x86_64`). The App Store automatically detects the host ABI, verifies signatures, resolves per-architecture `.deb` packages, and hides incompatible entries.
+Caracal ships an Ed25519-signed v2 catalog ([catalog/catalog.json](catalog/catalog.json)) featuring **103 cross-architecture apps** (`arm64` and `x86_64`), plus `Box64` (`arm64`) and `Wine` (`x86_64`). The App Store automatically detects the host ABI, verifies signatures, resolves per-architecture `.deb` packages, and hides incompatible entries.
 
 | Category | Featured Apps |
 | :--- | :--- |
 | **KDE Plasma 6 & Desktop** | KDE Plasma 6 Desktop, Konsole, Dolphin, Kate, Okular, KCalc, Gwenview, Ark, Filelight |
-| **Office & Productivity** | LibreOffice, Thunderbird, Calligra Words, calibre, KeePassXC, Skrooge, ghostwriter, LyX, qpdfview |
+| **Office, Communication & Productivity** | LibreOffice, Thunderbird, Lark, WeChat, QQ, Calligra Words, calibre, KeePassXC, Skrooge, ghostwriter, LyX, qpdfview |
 | **Development & IDEs** | Visual Studio Code, Neovim, Vim, Qt Creator, KDevelop, FeatherPad, KDiff3, GNU Debugger, Wireshark, Git |
 | **Graphics, CAD & 3D** | Krita, digiKam, Scribus, KolourPaint, Karbon, Blender, FreeCAD, LibreCAD, OpenSCAD |
 | **Audio, Video & Web** | Kdenlive, OBS Studio, VLC Media Player, mpv, Ardour, Shotcut, MKVToolNix GUI, Firefox ESR, Chromium, Falkon |
@@ -114,7 +114,7 @@ flowchart TD
     end
 
     subgraph Guest["Debian 13 Guest (trixie/slim)"]
-        Apps["KDE Plasma 6 & 102 Apps (caracal uid 1000)"]
+        Apps["KDE Plasma 6 & 105 Apps (caracal uid 1000)"]
     end
 
     UI --> Slots
@@ -160,9 +160,9 @@ flowchart TD
 
 | Target | Environment | Checks & Results |
 | :--- | :--- | :--- |
-| **Linux Host (`x86_64`)** | Pure-Rust workspace + prebuilt scripts | `cargo fmt`, `clippy -D warnings` (all targets & `#![no_std]` release), Rust unit tests, 15s 19-mode proto fuzzer, SysV IPC, compositor/audio, GPU 16-opcode, V4L2, Ed25519 catalog verification |
-| **Android Static & Unit** | Gradle, Android Gradle Plugin, Jetpack Compose, Material 3, Android NDK | Spotless (`ktfmt` 110-col), zero-baseline Detekt, `checkNoFullyQualifiedNames`, all 7 module unit test suites + Robolectric UI & logic tests, debug & release vital lint (`lintDebug`, `lintVitalRelease`), debug & release APKs |
-| **Real Hardware & Desktop Emulator** | **Pixel 8** (`arm64-v8a`, Android 17, `Mali-G715 MC7`, SELinux `Enforcing`) & `x86_64` Android Desktop emulator | **6/6** final-APK showcase stages, **101/101 `x86_64` catalog apps** verified launching & rendering cleanly (`scripts/test-catalog-render.sh`, zero crashes, zero SELinux denials), zero-copy `AHardwareBuffer` showcase, LiteRT upscaler, pressure & performance suites |
+| **Linux Host (`x86_64`)** | Pure-Rust workspace + prebuilt scripts | `cargo fmt`, `clippy -D warnings` (all targets & `#![no_std]` release), Rust unit tests (incl. `caracal-avf-agent`), 15s 24-mode proto fuzzer, zero-`LD_PRELOAD` tracebox SysV IPC &amp; `SCM_CREDENTIALS`, compositor/audio, GPU 16-opcode, V4L2, `check-licenses.sh` (permissive crates &amp; ELF deps), Ed25519 catalog &amp; signed rootfs manifest verification |
+| **Android Static & Unit** | Gradle, Android Gradle Plugin, Jetpack Compose, Material 3, Android NDK (`targetSdk 37`) | Spotless (`ktfmt` 110-col), zero-baseline Detekt, `checkNoFullyQualifiedNames`, `:app:checkReleaseLicenses` (permissive license gate), all 7 module unit test suites + Robolectric UI &amp; logic tests, zero Kotlin compiler warnings, zero Android Lint warnings (`lintDebug`, `lintVitalRelease`), debug &amp; release APKs |
+| **Real Hardware & Desktop Emulator** | **Pixel 8** (`arm64-v8a`, Android 17, `Mali-G715 MC7`, SELinux `Enforcing`) &amp; `x86_64` Android Desktop emulator | **6/6** final-APK showcase stages, **104/104 `x86_64` catalog apps** verified launching &amp; rendering cleanly (sharded `scripts/test-catalog-render.sh`, zero crashes, zero SELinux denials), zero-copy `AHardwareBuffer` showcase, LiteRT upscaler, pressure &amp; performance suites |
 
 ---
 
@@ -170,7 +170,7 @@ flowchart TD
 
 ### 1. Build Native Rust Libraries & Run Local Tests
 
-Works on both **Linux** and **macOS** (Apple Silicon & Intel). On macOS, Android native builds run directly after adding the Rust Android targets (`rustup target add aarch64-linux-android x86_64-linux-android`) with the Android NDK installed; Linux host builds and `ptrace`/`LD_PRELOAD` tests automatically run via Docker when available.
+Works on both **Linux** and **macOS** (Apple Silicon & Intel). On macOS, Android native builds run directly after adding the Rust Android targets (`rustup target add aarch64-linux-android x86_64-linux-android`) with the Android NDK installed; Linux host builds and `ptrace` / host runtime tests automatically run via Docker when available.
 
 ```bash
 ./scripts/build-native.sh --android   # Builds x86_64 + arm64-v8a jniLibs (Linux & macOS)
@@ -235,4 +235,4 @@ gradle spotlessCheck detekt \
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](LICENSE) (`Apache-2.0`).
+Licensed under the [Apache License, Version 2.0](LICENSE) (`Apache-2.0`; `crates/caracal-shim` is dual-licensed `MIT OR Apache-2.0`). See [NOTICE](NOTICE) for third-party attributions.
