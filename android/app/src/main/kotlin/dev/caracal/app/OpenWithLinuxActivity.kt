@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.util.Log
 import android.widget.Toast
+import dev.caracal.backend.tracebox.RootfsSlotManager
 import dev.caracal.backend.tracebox.TraceboxBackend
 import java.io.File
 import java.util.concurrent.Executors
@@ -120,7 +121,7 @@ class OpenWithLinuxActivity : Activity() {
     ) {
         Toast.makeText(this, getString(R.string.open_with_launching, app.name), Toast.LENGTH_SHORT).show()
         executor.execute {
-            val destDir = File(rootfs, DropStagingHelper.GUEST_INCOMING_DIR.removePrefix("/"))
+            val destDir = File(RootfsSlotManager.resolveUserHomeDirForRootfs(rootfs), "Downloads/Incoming")
             val guestPath =
                 DropStagingHelper.stageUri(this, uri, destDir, DropStagingHelper.GUEST_INCOMING_DIR)
             if (guestPath == null) {

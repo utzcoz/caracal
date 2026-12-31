@@ -30,7 +30,7 @@ class ElevationPromptActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (!resolved && requestId >= 0) {
+        if (!isChangingConfigurations && !resolved && requestId >= 0) {
             complete(requestId, false)
         }
         super.onDestroy()

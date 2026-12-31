@@ -1,11 +1,14 @@
 package dev.caracal.app
 
+import android.content.ClipData
 import android.content.Context
+import android.net.Uri
 import android.view.View
 import androidx.test.core.app.ApplicationProvider
 import dev.caracal.protocol.CaracalProto
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.Paths
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -171,5 +174,48 @@ class WindowingAndDndOutTest {
         val elisaExtras = resolveExtraRuntimePackages(elisa.resolveFor(HostArchitecture.X86_64))
         assertTrue("qml6-module-org-kde-coreaddons" in sysmonExtras)
         assertTrue("vlc-plugin-base" in elisaExtras)
+    }
+
+    @Test
+    fun dragOutAndDropStagingUseExternalizedHomeForSlotSymlink() {
+        val baseDir = Files.createTempDirectory("caracal-ext-home-test-").toFile()
+        try {
+            val slotDir = File(baseDir, "rootfs-slots/debian-13").apply { mkdirs() }
+            val extHome = File(baseDir, "home/caracal").apply { mkdirs() }
+            val rootfsLink = File(baseDir, "rootfs")
+            Files.createSymbolicLink(rootfsLink.toPath(), Paths.get("rootfs-slots/debian-13"))
+            assertTrue(slotDir.isDirectory)
+
+            val docDir = File(extHome, "Documents").apply { mkdirs() }
+            File(docDir, "report.txt").writeText("external-home")
+            val uriPayload = "file:///home/caracal/Documents/report.txt\r\n".toByteArray(Charsets.UTF_8)
+            val uriResult =
+                DragOutClipBuilder.buildAndroidDragClipData(context, rootfsLink, "text/uri-list", uriPayload)
+            assertNotNull(uriResult)
+            assertEquals(1, uriResult!!.first.itemCount)
+
+            val pngResult =
+                DragOutClipBuilder.buildAndroidDragClipData(
+                    context,
+                    rootfsLink,
+                    "image/png",
+                    byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47),
+                )
+            assertNotNull(pngResult)
+            assertTrue(File(extHome, ".cache/caracal-drag-out.png").isFile)
+            assertTrue(!File(slotDir, "home/caracal/.cache/caracal-drag-out.png").exists())
+
+            val srcFile = File(baseDir, "incoming.txt").apply { writeText("dropped-body") }
+            val clip = ClipData.newRawUri("file", Uri.fromFile(srcFile))
+            val drop = DropStagingHelper.extractDropPayload(context, rootfsLink, clip)
+            assertNotNull(drop)
+            assertEquals("text/uri-list", drop!!.first)
+            val staged = File(extHome, "Downloads/Dropped/incoming.txt")
+            assertTrue(staged.isFile)
+            assertEquals("dropped-body", staged.readText())
+            assertTrue(!File(slotDir, "home/caracal/Downloads/Dropped/incoming.txt").exists())
+        } finally {
+            baseDir.deleteRecursively()
+        }
     }
 }

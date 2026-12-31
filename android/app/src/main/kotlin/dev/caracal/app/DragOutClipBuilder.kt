@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.Context
 import android.provider.DocumentsContract
 import android.view.View
+import dev.caracal.backend.tracebox.RootfsSlotManager
 import dev.caracal.protocol.CaracalProto
 import java.io.File
 import java.io.IOException
@@ -43,7 +44,7 @@ internal object DragOutClipBuilder {
         rootfsDir: File,
         data: ByteArray,
     ): Pair<ClipData, Int>? {
-        val homeDir = File(rootfsDir, "home/caracal")
+        val homeDir = RootfsSlotManager.resolveUserHomeDirForRootfs(rootfsDir)
         val authority = "${context.packageName}.documents"
         val uris =
             String(data, Charsets.UTF_8)
@@ -110,7 +111,8 @@ internal object DragOutClipBuilder {
     }
 
     private fun buildPngClip(context: Context, rootfsDir: File, data: ByteArray): Pair<ClipData, Int>? {
-        val cacheFile = File(rootfsDir, "home/caracal/.cache/$DRAG_PNG_NAME")
+        val cacheFile =
+            File(RootfsSlotManager.resolveUserHomeDirForRootfs(rootfsDir), ".cache/$DRAG_PNG_NAME")
         return try {
             cacheFile.parentFile?.mkdirs()
             cacheFile.writeBytes(data)

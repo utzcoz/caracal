@@ -5,6 +5,7 @@ import android.content.ClipDescription
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import dev.caracal.backend.tracebox.RootfsSlotManager
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -79,7 +80,7 @@ internal object DropStagingHelper {
         rootfsDir: File,
         clip: ClipData,
     ): Pair<String, ByteArray>? {
-        val dropDir = File(rootfsDir, GUEST_DROPPED_DIR.removePrefix("/"))
+        val dropDir = File(RootfsSlotManager.resolveUserHomeDirForRootfs(rootfsDir), "Downloads/Dropped")
         val stagedPaths = mutableListOf<String>()
         for (i in 0 until clip.itemCount) {
             val uri = clip.getItemAt(i).uri ?: continue
