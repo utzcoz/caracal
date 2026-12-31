@@ -280,8 +280,9 @@ internal object SubsystemResultFormatters {
         result.fold(
             onSuccess = { sum ->
                 true to
-                    activity.getString(
-                        R.string.settings_backup_exported_summary,
+                    activity.resources.getQuantityString(
+                        R.plurals.settings_backup_exported_summary,
+                        sum.fileCount,
                         sum.fileCount,
                         formatBytesMb(sum.totalBytes),
                     )
@@ -298,8 +299,9 @@ internal object SubsystemResultFormatters {
         result.fold(
             onSuccess = { sum ->
                 true to
-                    activity.getString(
-                        R.string.settings_backup_restored_summary,
+                    activity.resources.getQuantityString(
+                        R.plurals.settings_backup_restored_summary,
+                        sum.restoredFiles,
                         sum.restoredFiles,
                         sum.manifest.catalogAppIds.size,
                     )
@@ -519,7 +521,13 @@ internal fun buildMainSubsystemCallbacks(host: MainSubsystemCallbackHost): Subsy
         onResetWindowBounds = {
             val cleared = WindowBoundsStore.clearAll(ctx)
             host.onBoundsCleared()
-            host.onMessage(host.activity.getString(R.string.settings_bounds_cleared, cleared))
+            host.onMessage(
+                host.activity.resources.getQuantityString(
+                    R.plurals.settings_bounds_cleared,
+                    cleared,
+                    cleared,
+                ),
+            )
         },
         onRollbackOsSlot = { handleRollbackOsSlot(host) },
         onDeleteInactiveOsSlot = { slotId -> handleDeleteInactiveOsSlot(host, slotId) },

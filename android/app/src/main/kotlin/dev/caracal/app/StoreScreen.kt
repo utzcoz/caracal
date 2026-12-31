@@ -65,6 +65,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -352,8 +353,9 @@ private fun StoreHeader(
     val archLabel = formatArchBadge(hostArch)
     val subtitle =
         if (hiddenCount > 0) {
-            stringResource(
-                R.string.store_subtitle_hidden,
+            pluralStringResource(
+                R.plurals.store_subtitle_hidden,
+                hiddenCount,
                 localizedAppCount(compatibleCount),
                 archLabel,
                 hiddenCount,

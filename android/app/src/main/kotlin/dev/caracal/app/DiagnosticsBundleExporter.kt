@@ -137,7 +137,9 @@ internal object DiagnosticsBundleExporter {
                     ?: throw IOException("Unable to open diagnostics destination")
             }
             result
-                .onSuccess { count -> onLog(ctx.getString(R.string.diag_export_done, count)) }
+                .onSuccess { count ->
+                    onLog(ctx.resources.getQuantityString(R.plurals.diag_export_done, count, count))
+                }
                 .onFailure { err ->
                     onLog(ctx.getString(R.string.diag_export_failed, err.message.orEmpty()))
                 }

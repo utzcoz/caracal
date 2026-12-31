@@ -983,8 +983,12 @@ private object StorePackages {
                     val summary =
                         when (packages.size) {
                             0 -> env.appContext.getString(R.string.store_op_sys_up_to_date)
-                            1 -> env.appContext.getString(R.string.store_op_pkg_update_one)
-                            else -> env.appContext.getString(R.string.store_op_pkg_update_many, packages.size)
+                            else ->
+                                env.appContext.resources.getQuantityString(
+                                    R.plurals.store_op_pkg_update,
+                                    packages.size,
+                                    packages.size,
+                                )
                         }
                     onOutput(summary)
                     SystemUpdateInfo(packages.size, packages, summary)

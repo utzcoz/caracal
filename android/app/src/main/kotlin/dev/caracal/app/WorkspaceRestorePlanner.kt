@@ -57,8 +57,9 @@ internal object WorkspaceRestorePlanner {
             success = outcome.failed.isEmpty(),
             exitCode = if (outcome.failed.isEmpty()) 0 else -1,
             message =
-                activity.getString(
-                    R.string.settings_backup_reinstall_done,
+                activity.resources.getQuantityString(
+                    R.plurals.settings_backup_reinstall_done,
+                    outcome.installed.size,
                     outcome.installed.size,
                     outcome.failed.size,
                 ),

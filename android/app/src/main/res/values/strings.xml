@@ -82,7 +82,6 @@
     <!-- Store & Categories -->
     <string name="store_title">App Store</string>
     <string name="store_subtitle">%1$s available for %2$s</string>
-    <string name="store_subtitle_hidden">%1$s available for %2$s · %3$d unavailable</string>
     <string name="store_verified_catalog">Verified Catalog</string>
     <string name="store_search_placeholder">Search apps</string>
     <string name="store_search_clear_cd">Clear search</string>
@@ -98,8 +97,6 @@
     <string name="store_log_empty">Package installation and update activity will appear here.</string>
     <string name="source_direct_pkg">Direct Package</string>
     <string name="source_debian_repo">Debian Repository</string>
-    <string name="app_count_one">1 app</string>
-    <string name="app_count_other">%1$d apps</string>
     <string name="cat_all">All</string>
     <string name="cat_installed">Installed</string>
     <string name="cat_development">Development</string>
@@ -138,8 +135,6 @@
     <string name="settings_updates_checking">Checking&#8230;</string>
     <string name="settings_updates_install">Install Updates</string>
     <string name="updates_up_to_date">Up to date</string>
-    <string name="updates_one">1 update available</string>
-    <string name="updates_many">%1$d updates available</string>
     <string name="settings_env_header">LINUX ENVIRONMENT</string>
     <string name="settings_env_os">Operating System</string>
     <string name="settings_env_os_val">Debian %1$s</string>
@@ -196,7 +191,6 @@
 
     <!-- Licenses -->
     <string name="licenses_title">Open-Source Licenses</string>
-    <string name="licenses_count">%1$d components and notices</string>
     <string name="licenses_back_cd">Navigate back</string>
     <string name="licenses_search_placeholder">Search components or licenses</string>
     <string name="licenses_empty">No matching license entries found.</string>
@@ -262,7 +256,6 @@
     <!-- Legacy Store Activity -->
     <string name="store_legacy_host_arch">Host: %1$s</string>
     <string name="store_legacy_search_hint">Search compatible Linux apps&#8230;</string>
-    <string name="store_legacy_summary">%1$d compatible · %2$d other-arch hidden%3$s</string>
     <string name="store_legacy_bootstrap_needed">&#160;· bootstrap needed</string>
     <string name="store_legacy_empty">No matching %1$s apps found.</string>
 
@@ -273,8 +266,6 @@
     <string name="store_op_apt_update_failed">apt-get update failed (exit=%1$d)</string>
     <string name="store_op_update_check_failed">Update check failed (exit=%1$d)</string>
     <string name="store_op_sys_up_to_date">System is up to date</string>
-    <string name="store_op_pkg_update_one">1 package update available</string>
-    <string name="store_op_pkg_update_many">%1$d package updates available</string>
     <string name="store_op_dpkg_recovery_failed">dpkg recovery failed (exit=%1$d)</string>
     <string name="store_op_sys_upgraded">System packages upgraded</string>
     <string name="store_op_apt_upgrade_failed">apt-get upgrade failed (exit=%1$d)</string>
@@ -429,17 +420,12 @@
     <string name="settings_backup_restore">Restore Backup</string>
     <string name="settings_backup_exporting">Exporting workspace backup&#8230;</string>
     <string name="settings_backup_restoring">Restoring workspace backup&#8230;</string>
-    <string name="settings_backup_exported_summary">Backed up %1$d files (%2$s).</string>
-    <string name="settings_backup_restored_summary">Restored %1$d files (%2$d app selections recorded).</string>
     <string name="settings_backup_failed">Backup error: %1$s</string>
     <string name="settings_backup_reinstall_title">Reinstall backed-up apps?</string>
-    <string name="settings_backup_reinstall_body">Found %1$d app(s) from the backup that are not installed yet: %2$s.</string>
     <string name="settings_backup_reinstall_confirm">Reinstall</string>
     <string name="settings_backup_reinstall_later">Later</string>
     <string name="settings_backup_reinstalling">Reinstalling apps from backup&#8230;</string>
-    <string name="settings_backup_reinstall_done">Reinstalled %1$d app(s) (%2$d failed).</string>
     <string name="diag_export_cd">Export diagnostics bundle</string>
-    <string name="diag_export_done">Exported diagnostics bundle (%1$d files).</string>
     <string name="diag_export_failed">Diagnostics export failed: %1$s</string>
     <string name="settings_shizuku_phantom_relief">Apply Phantom Limit Relief (Shizuku)</string>
     <string name="settings_display_header">DISPLAY &amp; WINDOWS</string>
@@ -449,14 +435,64 @@
     <string name="settings_display_builtin">Built-in</string>
     <string name="settings_display_external">External</string>
     <string name="settings_bounds_title">Saved window bounds</string>
-    <string name="settings_bounds_summary">%1$d window size(s) remembered for multi-window mode.</string>
     <string name="settings_bounds_empty">No saved window bounds yet.</string>
     <string name="settings_bounds_reset">Reset window bounds</string>
-    <string name="settings_bounds_cleared">Cleared %1$d saved window bound(s).</string>
     <string name="window_switcher_title">Switch Window</string>
     <string name="window_tile_left_half">Snap Left</string>
     <string name="window_tile_right_half">Snap Right</string>
     <string name="window_tile_maximize">Maximize</string>
     <string name="window_tile_center">Center</string>
     <string name="store_card_meta_format">%1$s  •  %2$s</string>
+    <plurals name="store_subtitle_hidden">
+        <item quantity="one">%1$s available for %2$s · %3$d unavailable</item>
+        <item quantity="other">%1$s available for %2$s · %3$d unavailable</item>
+    </plurals>
+    <plurals name="app_count">
+        <item quantity="one">%1$d app</item>
+        <item quantity="other">%1$d apps</item>
+    </plurals>
+    <plurals name="updates_available">
+        <item quantity="one">%1$d update available</item>
+        <item quantity="other">%1$d updates available</item>
+    </plurals>
+    <plurals name="licenses_count">
+        <item quantity="one">%1$d component and notice</item>
+        <item quantity="other">%1$d components and notices</item>
+    </plurals>
+    <plurals name="store_legacy_summary">
+        <item quantity="one">%1$d compatible · %2$d other-arch hidden%3$s</item>
+        <item quantity="other">%1$d compatible · %2$d other-arch hidden%3$s</item>
+    </plurals>
+    <plurals name="store_op_pkg_update">
+        <item quantity="one">%1$d package update available</item>
+        <item quantity="other">%1$d package updates available</item>
+    </plurals>
+    <plurals name="settings_backup_exported_summary">
+        <item quantity="one">Backed up %1$d file (%2$s).</item>
+        <item quantity="other">Backed up %1$d files (%2$s).</item>
+    </plurals>
+    <plurals name="settings_backup_restored_summary">
+        <item quantity="one">Restored %1$d file (%2$d app selections recorded).</item>
+        <item quantity="other">Restored %1$d files (%2$d app selections recorded).</item>
+    </plurals>
+    <plurals name="settings_backup_reinstall_body">
+        <item quantity="one">Found %1$d app from the backup that is not installed yet: %2$s.</item>
+        <item quantity="other">Found %1$d apps from the backup that are not installed yet: %2$s.</item>
+    </plurals>
+    <plurals name="settings_backup_reinstall_done">
+        <item quantity="one">Reinstalled %1$d app (%2$d failed).</item>
+        <item quantity="other">Reinstalled %1$d apps (%2$d failed).</item>
+    </plurals>
+    <plurals name="diag_export_done">
+        <item quantity="one">Exported diagnostics bundle (%1$d file).</item>
+        <item quantity="other">Exported diagnostics bundle (%1$d files).</item>
+    </plurals>
+    <plurals name="settings_bounds_summary">
+        <item quantity="one">%1$d window size remembered for multi-window mode.</item>
+        <item quantity="other">%1$d window sizes remembered for multi-window mode.</item>
+    </plurals>
+    <plurals name="settings_bounds_cleared">
+        <item quantity="one">Cleared %1$d saved window bound.</item>
+        <item quantity="other">Cleared %1$d saved window bounds.</item>
+    </plurals>
 </resources>

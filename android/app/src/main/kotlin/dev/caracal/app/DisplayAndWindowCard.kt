@@ -15,6 +15,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -97,7 +98,7 @@ private fun DisplayPreferenceSelector(
 private fun WindowBoundsResetSection(savedBoundsCount: Int, onResetWindowBounds: () -> Unit) {
     val summary =
         if (savedBoundsCount > 0) {
-            stringResource(R.string.settings_bounds_summary, savedBoundsCount)
+            pluralStringResource(R.plurals.settings_bounds_summary, savedBoundsCount, savedBoundsCount)
         } else {
             stringResource(R.string.settings_bounds_empty)
         }

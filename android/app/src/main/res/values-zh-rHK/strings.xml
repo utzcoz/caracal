@@ -80,7 +80,6 @@
     <!-- Store & Categories -->
     <string name="store_title">應用程式商店</string>
     <string name="store_subtitle">適用於 %2$s · 共 %1$s</string>
-    <string name="store_subtitle_hidden">適用於 %2$s · 共 %1$s · %3$d 個不兼容</string>
     <string name="store_verified_catalog">已簽章驗證目錄</string>
     <string name="store_search_placeholder">搜尋應用程式</string>
     <string name="store_search_clear_cd">清除搜尋</string>
@@ -96,8 +95,6 @@
     <string name="store_log_empty">軟件包安裝與更新記錄將會顯示在這裡。</string>
     <string name="source_direct_pkg">直接安裝軟件包</string>
     <string name="source_debian_repo">Debian 軟件庫</string>
-    <string name="app_count_one">1 個應用程式</string>
-    <string name="app_count_other">%1$d 個應用程式</string>
     <string name="cat_all">全部</string>
     <string name="cat_installed">已安裝</string>
     <string name="cat_development">開發</string>
@@ -136,8 +133,6 @@
     <string name="settings_updates_checking">檢查中&#8230;</string>
     <string name="settings_updates_install">安裝更新</string>
     <string name="updates_up_to_date">已是最新</string>
-    <string name="updates_one">有 1 項更新可用</string>
-    <string name="updates_many">有 %1$d 項更新可用</string>
     <string name="settings_env_header">LINUX 環境</string>
     <string name="settings_env_os">作業系統</string>
     <string name="settings_env_os_val">Debian %1$s</string>
@@ -190,7 +185,6 @@
 
     <!-- Licenses -->
     <string name="licenses_title">開源授權條款</string>
-    <string name="licenses_count">%1$d 個元件與聲明</string>
     <string name="licenses_back_cd">返回</string>
     <string name="licenses_search_placeholder">搜尋元件或授權條款</string>
     <string name="licenses_empty">找不到相符的授權條款項目。</string>
@@ -255,7 +249,6 @@
     <!-- Legacy Store Activity -->
     <string name="store_legacy_host_arch">主機：%1$s</string>
     <string name="store_legacy_search_hint">搜尋相容的 Linux 應用程式&#8230;</string>
-    <string name="store_legacy_summary">%1$d 個相容 · 已隱藏 %2$d 個其他架構%3$s</string>
     <string name="store_legacy_bootstrap_needed">&#160;· 需要初始化</string>
     <string name="store_legacy_empty">找不到相符的 %1$s 應用程式。</string>
 
@@ -266,8 +259,6 @@
     <string name="store_op_apt_update_failed">apt-get update 失敗（結束碼=%1$d）</string>
     <string name="store_op_update_check_failed">檢查更新失敗（結束碼=%1$d）</string>
     <string name="store_op_sys_up_to_date">系統已是最新</string>
-    <string name="store_op_pkg_update_one">有 1 個軟件包可供更新</string>
-    <string name="store_op_pkg_update_many">有 %1$d 個軟件包可供更新</string>
     <string name="store_op_dpkg_recovery_failed">dpkg 復原失敗（結束碼=%1$d）</string>
     <string name="store_op_sys_upgraded">系統軟件包已更新</string>
     <string name="store_op_apt_upgrade_failed">apt-get upgrade 失敗（結束碼=%1$d）</string>
@@ -422,17 +413,12 @@
     <string name="settings_backup_restore">還原備份</string>
     <string name="settings_backup_exporting">正在匯出工作區備份&#8230;</string>
     <string name="settings_backup_restoring">正在還原工作區備份&#8230;</string>
-    <string name="settings_backup_exported_summary">已備份 %1$d 個檔案（%2$s）。</string>
-    <string name="settings_backup_restored_summary">已還原 %1$d 個檔案（記錄 %2$d 個應用程式）。</string>
     <string name="settings_backup_failed">備份錯誤：%1$s</string>
     <string name="settings_backup_reinstall_title">重新安裝備份中的應用程式？</string>
-    <string name="settings_backup_reinstall_body">備份中有 %1$d 個應用程式尚未安裝：%2$s。</string>
     <string name="settings_backup_reinstall_confirm">重新安裝</string>
     <string name="settings_backup_reinstall_later">稍後</string>
     <string name="settings_backup_reinstalling">正在從備份重新安裝應用程式&#8230;</string>
-    <string name="settings_backup_reinstall_done">已重新安裝 %1$d 個應用程式（%2$d 個失敗）。</string>
     <string name="diag_export_cd">匯出診斷包</string>
-    <string name="diag_export_done">已匯出診斷包（%1$d 個檔案）。</string>
     <string name="diag_export_failed">診斷包匯出失敗：%1$s</string>
     <string name="settings_shizuku_phantom_relief">套用背景處理程序限制解除（Shizuku）</string>
     <string name="settings_display_header">顯示與視窗</string>
@@ -442,14 +428,51 @@
     <string name="settings_display_builtin">內建螢幕</string>
     <string name="settings_display_external">外接螢幕</string>
     <string name="settings_bounds_title">已儲存的視窗尺寸</string>
-    <string name="settings_bounds_summary">已記住多視窗模式下的 %1$d 個視窗尺寸。</string>
     <string name="settings_bounds_empty">暫無已儲存的視窗尺寸。</string>
     <string name="settings_bounds_reset">重設視窗尺寸</string>
-    <string name="settings_bounds_cleared">已清除 %1$d 個已儲存的視窗尺寸。</string>
     <string name="window_switcher_title">切換視窗</string>
     <string name="window_tile_left_half">左側分割</string>
     <string name="window_tile_right_half">右側分割</string>
     <string name="window_tile_maximize">最大化</string>
     <string name="window_tile_center">置中</string>
     <string name="store_card_meta_format">%1$s  •  %2$s</string>
+    <plurals name="store_subtitle_hidden">
+        <item quantity="other">適用於 %2$s · 共 %1$s · %3$d 個不兼容</item>
+    </plurals>
+    <plurals name="app_count">
+        <item quantity="other">%1$d 個應用程式</item>
+    </plurals>
+    <plurals name="updates_available">
+        <item quantity="other">有 %1$d 項更新可用</item>
+    </plurals>
+    <plurals name="licenses_count">
+        <item quantity="other">%1$d 個元件與聲明</item>
+    </plurals>
+    <plurals name="store_legacy_summary">
+        <item quantity="other">%1$d 個相容 · 已隱藏 %2$d 個其他架構%3$s</item>
+    </plurals>
+    <plurals name="store_op_pkg_update">
+        <item quantity="other">有 %1$d 個軟件包可供更新</item>
+    </plurals>
+    <plurals name="settings_backup_exported_summary">
+        <item quantity="other">已備份 %1$d 個檔案（%2$s）。</item>
+    </plurals>
+    <plurals name="settings_backup_restored_summary">
+        <item quantity="other">已還原 %1$d 個檔案（記錄 %2$d 個應用程式）。</item>
+    </plurals>
+    <plurals name="settings_backup_reinstall_body">
+        <item quantity="other">備份中有 %1$d 個應用程式尚未安裝：%2$s。</item>
+    </plurals>
+    <plurals name="settings_backup_reinstall_done">
+        <item quantity="other">已重新安裝 %1$d 個應用程式（%2$d 個失敗）。</item>
+    </plurals>
+    <plurals name="diag_export_done">
+        <item quantity="other">已匯出診斷包（%1$d 個檔案）。</item>
+    </plurals>
+    <plurals name="settings_bounds_summary">
+        <item quantity="other">已記住多視窗模式下的 %1$d 個視窗尺寸。</item>
+    </plurals>
+    <plurals name="settings_bounds_cleared">
+        <item quantity="other">已清除 %1$d 個已儲存的視窗尺寸。</item>
+    </plurals>
 </resources>

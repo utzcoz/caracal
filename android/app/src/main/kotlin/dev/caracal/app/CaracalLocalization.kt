@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Build
 import android.os.LocaleList
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import java.util.Locale
 
@@ -105,16 +106,13 @@ internal fun localizedCategoryLabel(raw: String): String {
 }
 
 @Composable
-internal fun localizedAppCount(count: Int): String =
-    if (count == 1) stringResource(R.string.app_count_one)
-    else stringResource(R.string.app_count_other, count)
+internal fun localizedAppCount(count: Int): String = pluralStringResource(R.plurals.app_count, count, count)
 
 @Composable
 internal fun localizedUpdateCount(count: Int): String =
     when (count) {
         0 -> stringResource(R.string.updates_up_to_date)
-        1 -> stringResource(R.string.updates_one)
-        else -> stringResource(R.string.updates_many, count)
+        else -> pluralStringResource(R.plurals.updates_available, count, count)
     }
 
 @Composable

@@ -30,6 +30,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -389,7 +390,17 @@ internal fun RestoreAppsPromptDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(28.dp),
         title = { Text(text = stringResource(R.string.settings_backup_reinstall_title)) },
-        text = { Text(text = stringResource(R.string.settings_backup_reinstall_body, apps.size, names)) },
+        text = {
+            Text(
+                text =
+                    pluralStringResource(
+                        R.plurals.settings_backup_reinstall_body,
+                        apps.size,
+                        apps.size,
+                        names,
+                    ),
+            )
+        },
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text(text = stringResource(R.string.settings_backup_reinstall_later))

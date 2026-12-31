@@ -155,7 +155,13 @@ class AppStoreActivity : Activity() {
         val rootfsState =
             if (storeManager.isRootfsReady()) "" else getString(R.string.store_legacy_bootstrap_needed)
         summaryView.text =
-            getString(R.string.store_legacy_summary, allCompatible.size, hiddenCount, rootfsState)
+            resources.getQuantityString(
+                R.plurals.store_legacy_summary,
+                allCompatible.size,
+                allCompatible.size,
+                hiddenCount,
+                rootfsState,
+            )
         listContainer.removeAllViews()
 
         val filtered =
