@@ -167,7 +167,7 @@ flowchart TB
 
 | Path | Selection | Sync & Readback |
 | --- | --- | --- |
-| Primary GPU (`:gpu`) | Default on Adreno, Mali, Xclipse, Intel, AMD | Prebuilt Mesa (`prebuilts/build-mesa.sh`) communicates with `CaracalGpuService` over `run/caps/gpu.sock` (`CRGS` 16 opcodes) with persistent mmap scatter-gather transfers, `GPU_OP_EXPORT_AHB`/`GPU_OP_IMPORT_AHB`, `zwp_linux_dmabuf_v1`, `ASurfaceControl` + cached `EGLImageKHR`, partial damage rects, native `sync_file` fences, flattened contiguous SHM pixel conversion, and optional **LiteRT `2.5.0`** (`CompiledModel` + `TensorBuffer`, `QuickSRNetSmall`) frame upscaling. Note: `GPU_OP_EXECBUFFER` reports `;execbuffer=ahb_sync` in `caps_string` and currently performs CPU backing-pixel sync to `AHardwareBuffer`; full Venus/virglrenderer command execution is tracked in [commercial-readiness.md](commercial-readiness.md). |
+| Primary GPU (`:gpu`) | Default on Adreno, Mali, Xclipse, Intel, AMD | Prebuilt Mesa (`prebuilts/build-mesa.sh`, pinned `25.0.0`) communicates with `CaracalGpuService` over `run/caps/gpu.sock` (`CRGS` 16 opcodes + `CR3D` execbuffer command stream) with a pure-Rust dynamic Vulkan 1.0/1.1 executor (`vk_exec.rs`: clear, `vkCmdClearAttachments` partial clear, linear/nearest blit, SPIR-V shader modules, graphics render passes, 2-SSBO compute dispatches; reports `;execbuffer=vk_3d+ahb_sync` when ready or `ahb_sync` fallback), persistent mmap scatter-gather transfers, `GPU_OP_EXPORT_AHB`/`GPU_OP_IMPORT_AHB`, `zwp_linux_dmabuf_v1`, `ASurfaceControl` + cached `EGLImageKHR`, partial damage rects, native `sync_file` fences, flattened contiguous SHM pixel conversion, and optional **LiteRT `2.5.0`** (`CompiledModel` + `TensorBuffer`, `QuickSRNetSmall`) frame upscaling. When an optional MIT-only `libcaracal_virgl_server.so` (`prebuilts/build-virglrenderer.sh`) is present, `venus_vtest.rs` supervises `run/caps/venus.sock` (`0600`, `;venus_vtest=ready`, `GPU_EXEC_CAP_VENUS_VTEST`) and Android launch env exports `GALLIUM_DRIVER=zink`, `VN_DEBUG=vtest`, and `VTEST_SOCKET_NAME`. |
 | Experimental Turnip/KGSL | Opt-in toggle (default-off) on Adreno where `/dev/kgsl-3d0` is accessible | Lowers RPC overhead on compatible Snapdragon tablets without weakening SELinux. |
 | GLES 3.0 & software fallback | Vulkan init failure, missing `virtio_icd.json`, `:gpu` crash recovery, or forced software mode | Uses pure-Rust GLES 3.0 presenter (partial upload + shader CAS) or software rendering (`llvmpipe`/`pixman`); passes `--disable-gpu --disable-gpu-compositing` to Chromium/Electron/QtWebEngine when `virtio_icd.json` is absent and `-shm` to Xwayland. |
 
@@ -238,12 +238,12 @@ See [docs/security.md](security.md) for the complete threat model, trust boundar
 caracal/
 ├── Cargo.toml                  # Pure-Rust workspace (Apache-2.0, edition 2021)
 ├── crates/
-│   ├── caracal-proto/          # Shared wire protocol, layout asserts, RW-lock, SO_PEERCRED, SCM_RIGHTS, 24-mode fuzzer
+│   ├── caracal-proto/          # Shared wire protocol, CR3D validator, layout asserts, RW-lock, SO_PEERCRED, SCM_RIGHTS, 25-mode fuzzer
 │   ├── caracal-loader/         # #![no_std] static-PIE ELF loader (zero DT_NEEDED, x86_64 + aarch64)
 │   ├── caracal-tracebox/       # ptrace + seccomp-BPF + Landlock + SIGSYS + --anon-exec + CRLB + V4L2 + SysV IPC + SCM_CREDENTIALS
 │   ├── caracal-shim/           # Optional host-side #![no_std] MIT OR Apache-2.0 cdylib (zero libgcc_s.so.1)
 │   ├── caracal-host/           # Android JNI cdylib (broker, GLES/SurfaceControl, AAudio, camera/USB/portal/elevate bridges)
-│   ├── caracal-gpu/            # Isolated :gpu 16-opcode CRGS Vulkan/zero-copy AHardwareBuffer server + guest probe
+│   ├── caracal-gpu/            # Isolated :gpu CRGS/CR3D pure-Rust Vulkan 3D executor, Venus vtest supervisor, zero-copy AHB server + guest probe
 │   ├── caracal-compositor/     # Pure-Rust Wayland compositor + extensions, XWayland, quirks, IME, clipboard, caracal-xdg-portal, caracal-audio-fwd, caracal-sudo
 │   └── caracal-avf-agent/      # Static musl AVF vsock guest agent for Tier 2 backend-avf
 ├── android/                    # Gradle + Kotlin (src/main/kotlin), Spotless + zero-baseline Detekt

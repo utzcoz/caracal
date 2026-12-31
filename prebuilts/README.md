@@ -3,9 +3,10 @@
 This directory contains pinned, reproducible build scripts and checksum
 templates for the three guest/host artifacts shipped with Caracal:
 
-1. **Mesa (Zink + Freedreno/Virtio Vulkan ICDs)** — `build-mesa.sh` (supports optional `MESA_SIGN_KEY` for `mesa-manifest.json.sig`)
-2. **Compositor & Guest Helpers (`caracal-compositor`, `caracal-audio-fwd`, `caracal-xdg-portal`, `caracal-sudo`)** — `build-compositor.sh`
-3. **Caracal Guest Overlay & Signed Rootfs Manifest (`amd64` + `arm64`)** — `build-rootfs.sh`, `rootfs-manifest.json`, `rootfs-manifest.sig`, `rootfs-pubkey.ed25519`, `verify-rootfs-manifest.sh`
+1. **Mesa (Zink + Freedreno/Virtio Vulkan ICDs)** — `build-mesa.sh` (pinned Mesa `25.0.0` SHA-256 `96a53501fd59679654273258c6c6a1055a20e352ee1429f0b123516c7190e5b0`, optional `MESA_SIGN_KEY`/`MESA_SIGN_KID`/`MESA_MANIFEST_EXPIRES_AT`, CI workflow `.github/workflows/build-mesa-packs.yml`)
+2. **Optional Venus `vtest` Server (`libcaracal_virgl_server.so`)** — `build-virglrenderer.sh` (MIT-only `-Dvenus=true`, host &amp; Android NDK 16 KB-aligned builds for `caracal-gpu`'s `venus_vtest.rs`)
+3. **Compositor & Guest Helpers (`caracal-compositor`, `caracal-audio-fwd`, `caracal-xdg-portal`, `caracal-sudo`)** — `build-compositor.sh`
+4. **Caracal Guest Overlay & Signed Rootfs Manifest (`amd64` + `arm64`)** — `build-rootfs.sh`, `rootfs-manifest.json`, `rootfs-manifest.sig`, `rootfs-pubkey.ed25519`, `verify-rootfs-manifest.sh`
 
 ## Integrity & Reproducibility Policy
 
@@ -18,7 +19,12 @@ templates for the three guest/host artifacts shipped with Caracal:
   base64-encoded) against the pinned SPKI DER base64 public key
   `rootfs-pubkey.ed25519` and verified by `./prebuilts/verify-rootfs-manifest.sh`.
 - Optional `MESA_SIGN_KEY=/path/to/ed25519.pem` makes `build-mesa.sh` emit a
-  detached base64 Ed25519 signature at `mesa-manifest.json.sig`.
+  detached base64 Ed25519 signature at `mesa-manifest.json.sig`; set
+  `MESA_SIGN_KID=<id>` to emit keyring format `kid:<id>:<base64>` and
+  `MESA_MANIFEST_EXPIRES_AT=<iso8601>` to include `"expiresAt"`.
+- `.github/workflows/build-mesa-packs.yml` builds MIT-only `amd64` and `arm64`
+  Mesa packs in `debian:trixie-slim` on manual dispatch and optionally signs them
+  using `secrets.MESA_SIGN_KEY_PEM`.
 - `libcaracal_shim.so` is retained as an optional host-side `#![no_std]`
   `MIT OR Apache-2.0` `cdylib` (zero `libgcc_s.so.1`) and is not bundled into
   APK guest-bins or injected via `LD_PRELOAD`.
@@ -45,8 +51,11 @@ templates for the three guest/host artifacts shipped with Caracal:
 # Verify signed rootfs manifest
 ./prebuilts/verify-rootfs-manifest.sh
 
-# Build Mesa Zink/Venus ICD skeleton (requires Meson, Ninja, cross/container toolchain)
-MESA_VERSION=25.0.0 MESA_SHA256=<sha256> ./prebuilts/build-mesa.sh arm64
+# Build Mesa 25.0.0 Zink/Venus ICD pack (uses pinned SHA-256 by default)
+./prebuilts/build-mesa.sh arm64
+
+# Build optional MIT-only virglrenderer Venus vtest server
+VIRGL_VERSION=<tag> VIRGL_SHA256=<sha256> ./prebuilts/build-virglrenderer.sh android-arm64
 
 # Assemble overlay-only archive (default; zero Debian GPL/LGPL binaries)
 ./prebuilts/build-rootfs.sh amd64

@@ -14,7 +14,7 @@ commercial launch.
 | **Debug-only automation hooks** | `hasAutostartIntent` and `dispatchAutostartIntent` on exported `MainActivity` are gated behind `debugBuild: Boolean = BuildConfig.DEBUG`. | `DiagnosticsActivity.kt`, `MainActivity.kt` |
 | **Hardened `DebInstallerActivity`** | Runs `dpkg`/`apt-get` under `--landlock-profile admin` with `apt-get -y -f install` recovery, enforces `EnterprisePolicy.disableExternalDeb` in `onCreate` and `startInstall`, validates rootfs readiness and `StoragePreflight`, stages with `0700`/`0600` permissions and a 512 MiB cap, and deletes staged files in `finally`. | `DebInstallerActivity.kt`, `DebInstallerActivityTest.kt` |
 | **16 KB `PT_LOAD` loader safety** | `caracal-loader` upgrades protection inside the reserved anonymous span instead of remapping with `MAP_FIXED` and merges overlapping boundary protections via `prot_spans.rs` (`MaybeUninit`/pointer ops, zero GOT calls). | `crates/caracal-loader/src/prot_spans.rs`, `crates/caracal-loader/src/main.rs` |
-| **Honest GPU execution caps** | `caracal-gpu` reports `;execbuffer=ahb_sync` in `caps_string` so guests and diagnostics accurately observe CPU-to-`AHardwareBuffer` sync behavior. | `crates/caracal-gpu/src/vulkan_probe.rs` |
+| **Pure-Rust Vulkan 3D executor & Venus vtest pipeline** | `caracal-proto` defines `CR3D` execbuffer batches (25-mode fuzzer) and `GPU_PARAM_EXECBUFFER_CAPS`; `caracal-gpu` runs real dynamic Vulkan 1.0/1.1 clear/partial-clear/blit/graphics/compute via `vk_exec.rs` (`;execbuffer=vk_3d+ahb_sync`), supervises optional `venus.sock` (`venus_vtest.rs`, `;venus_vtest=ready\|unavailable`), pins Mesa `25.0.0` SHA-256 with `MESA_SIGN_KID`/`expiresAt`, adds MIT-only `build-virglrenderer.sh` and `build-mesa-packs.yml`, and binds `venus.sock` with `GALLIUM_DRIVER=zink`/`VN_DEBUG=vtest`/`VTEST_SOCKET_NAME`. | `crates/caracal-proto/src/lib.rs`, `crates/caracal-gpu/src/{vk_exec,venus_vtest,server}.rs`, `prebuilts/build-{mesa,virglrenderer}.sh`, `.github/workflows/build-mesa-packs.yml`, `MesaPackManager.kt` |
 | **HTTPS transport & network policy** | Explicit `network_security_config.xml` sets `cleartextTrafficPermitted="false"`; built-in Debian mirrors upgrade to `https://` when `etc/ssl/certs/ca-certificates.crt` is present and during latency probes. | `res/xml/network_security_config.xml`, `AndroidManifest.xml`, `DebianMirrorConfig.kt` |
 | **External `.deb` hardening & consent** | Redirects limited to HTTPS (max 5 hops, relative `Location` resolved), `MAX_DEB_BYTES = 512 MiB`, optional `debSha256` verification in `catalog/schema.json` and `CatalogManager`, and an explicit confirmation dialog before installing external `.deb` packages. | `DebUrlResolver.kt`, `ExternalDebDialog.kt`, `StoreScreen.kt`, `catalog/schema.json` |
 | **R8 shrinking, ABI splits, 16 KB ELF gate & symbols** | `isMinifyEnabled = true`, `isShrinkResources = true`, `proguard-rules.pro` (JNI, LiteRT `2.5.0`, reflective Shizuku/AVF), per-ABI (`arm64-v8a`, `x86_64`) + `universal` APK splits, CI/release 16 KB `PT_LOAD` alignment enforcement (`--android-elf`), and private `release-symbols/` archiving (R8 `mapping.txt` + unstripped native `.so`s, 90-day retention) in `release.yml`. | `android/app/build.gradle.kts`, `proguard-rules.pro`, `scripts/check-licenses.sh`, `.github/workflows/*.yml` |
@@ -49,19 +49,19 @@ Declared in `android/app/src/main/res/xml/app_restrictions.xml` and read by `Ent
 The items below cannot be finished solely inside this repository and require infrastructure,
 vendor agreements, hardware labs, or executive product decisions before commercial launch.
 
-### 3.1 3D GPU Execution Decision
+### 3.1 Signed Mesa & virglrenderer Pack Publishing
 
-- **Current state in code:** `GPU_OP_EXECBUFFER` in `crates/caracal-gpu/src/server.rs` currently
-  copies CPU backing pixels into an `AHardwareBuffer` (`res.sync_ahb_from_backing`) and signals a
-  fence rather than decoding and executing Vulkan/Venus/virglrenderer command streams.
-  `prebuilts/rootfs-manifest.json` has empty `mesa-zink-venus.artifacts: {}`, and
-  `prebuilts/build-mesa.sh` still contains a placeholder Mesa tarball SHA-256.
-- **Launch options:**
-  1. Complete full Venus/virglrenderer command execution in `caracal-gpu`, pin the Mesa source
-     checksum in `prebuilts/build-mesa.sh`, and publish CI-built Ed25519-signed Mesa packs
-     (keeping MIT-only hygiene).
-  2. Scope v1 explicitly as a 2D/productivity Linux desktop runtime (with optional Adreno Turnip
-     where supported) so marketing claims and SLAs match shipped capability.
+- **Current state in code:** `caracal-gpu` now implements real pure-Rust Vulkan 1.0/1.1 `CR3D`
+  graphics, compute, blit, and clear execution (`vk_exec.rs`, `;execbuffer=vk_3d+ahb_sync`) and an
+  optional Venus `vtest` supervisor (`venus_vtest.rs`, `venus.sock`). `prebuilts/build-mesa.sh`
+  pins Mesa `25.0.0` (`96a53501fd59679654273258c6c6a1055a20e352ee1429f0b123516c7190e5b0`),
+  `prebuilts/build-virglrenderer.sh` provides the MIT-only `libcaracal_virgl_server.so` build, and
+  `.github/workflows/build-mesa-packs.yml` automates CI builds with optional `MESA_SIGN_KEY_PEM`,
+  `sign_kid`, and `expires_at` signing.
+- **Remaining external step:** Run `build-mesa-packs.yml` with the production signing key,
+  populate `prebuilts/rootfs-manifest.json`'s `mesa-zink-venus.artifacts` entries, host the signed
+  Mesa/virglrenderer packs on an owned multi-region CDN/release, and validate Venus/Zink end-to-end
+  on target OEM SoCs (Snapdragon/Adreno, MediaTek/Mali, Exynos/Xclipse, Tensor/Mali).
 
 ### 3.2 Owned Multi-Region CDN & Key Management (KMS/HSM)
 
