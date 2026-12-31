@@ -13,6 +13,7 @@ import android.view.Display
 import android.view.Window
 import android.view.WindowInsets
 import android.widget.ImageView
+import androidx.core.view.WindowCompat
 import dev.caracal.backend.tracebox.RootfsProvisioner
 import dev.caracal.backend.tracebox.TraceboxBackend
 import dev.caracal.protocol.CaracalHostNative
@@ -191,7 +192,7 @@ internal class ExternalDisplayShowcaseRunner(
             shown =
                 Presentation(activity, display).apply {
                     requestWindowFeature(Window.FEATURE_NO_TITLE)
-                    window?.setDecorFitsSystemWindows(false)
+                    window?.let { WindowCompat.setDecorFitsSystemWindows(it, false) }
                     setContentView(view)
                     show()
                     window?.insetsController?.hide(WindowInsets.Type.systemBars())

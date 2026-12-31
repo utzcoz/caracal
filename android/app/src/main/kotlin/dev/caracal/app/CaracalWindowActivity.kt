@@ -8,6 +8,8 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.Icon
+import android.os.Build
 import android.os.Bundle
 import android.text.TextUtils
 import android.util.Log
@@ -465,7 +467,7 @@ internal object PhoneWindowChrome {
         if (imm.isActive(surfaceView)) {
             imm.hideSoftInputFromWindow(surfaceView.windowToken, 0)
         } else {
-            imm.showSoftInput(surfaceView, InputMethodManager.SHOW_IMPLICIT)
+            imm.showSoftInput(surfaceView, 0)
         }
     }
 
@@ -555,8 +557,16 @@ internal fun applyWindowTaskIcon(
 ) {
     val bmp =
         decodeWindowIconBitmap(File(activity.filesDir, "rootfs"), width, height, rgba, iconName) ?: return
-    @Suppress("DEPRECATION")
-    activity.setTaskDescription(ActivityManager.TaskDescription(activity.windowTitle, bmp))
+    val description =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN) {
+            ActivityManager.TaskDescription.Builder()
+                .setLabel(activity.windowTitle)
+                .setIcon(Icon.createWithBitmap(bmp))
+                .build()
+        } else {
+            @Suppress("DEPRECATION") ActivityManager.TaskDescription(activity.windowTitle, bmp)
+        }
+    activity.setTaskDescription(description)
 }
 
 private fun buildWindowSurfaceView(

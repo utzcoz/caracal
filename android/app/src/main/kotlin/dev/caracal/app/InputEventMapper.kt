@@ -371,19 +371,11 @@ internal class CaracalInputDispatcher(
         }
     }
 
-    fun forwardKeyMultiple(event: KeyEvent): Boolean {
-        val chars = event.characters
-        if (chars.isNullOrEmpty()) return false
-        CaracalHostNative.nativeSendImeCommit(chars)
-        return true
-    }
-
     override fun onSurfaceKeyEvent(event: KeyEvent): Boolean {
         if (InputEventMapper.isSystemPassThroughKey(event.keyCode)) return false
         return when (event.action) {
             KeyEvent.ACTION_DOWN -> InputEventMapper.dispatchKeyEvent(event, pressed = true)
             KeyEvent.ACTION_UP -> InputEventMapper.dispatchKeyEvent(event, pressed = false)
-            KeyEvent.ACTION_MULTIPLE -> forwardKeyMultiple(event)
             else -> false
         }
     }

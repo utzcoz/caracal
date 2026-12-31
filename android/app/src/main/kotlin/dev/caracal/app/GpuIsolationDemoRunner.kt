@@ -79,8 +79,8 @@ internal class GpuIsolationDemoRunner(
         val phantomStatus = PhantomProcessDetector.check(context)
         log("GpuSlots: phantom monitor enabled=${phantomStatus.monitoringEnabled} (${phantomStatus.summary})")
 
-        val pass = gpuResult != null && probeOk && slot0Pid > 0 && slot1Pid > 0
-        return if (pass && gpuResult != null) {
+        val slotsOk = slot0Pid > 0 && slot1Pid > 0
+        return if (gpuResult != null && probeOk && slotsOk) {
             log(
                 "CARACAL_GPU_PASS gpuPid=${gpuResult.gpuPid} restartedGpuPid=${gpuResult.restartedGpuPid} " +
                     "slot0Pid=$slot0Pid slot1Pid=$slot1Pid summary=${gpuResult.summary}",

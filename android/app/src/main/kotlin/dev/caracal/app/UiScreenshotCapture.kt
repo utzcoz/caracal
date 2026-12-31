@@ -24,6 +24,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
@@ -209,7 +210,7 @@ internal object UiScreenshotCapture {
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
             )
-            window?.setDecorFitsSystemWindows(false)
+            window?.let { WindowCompat.setDecorFitsSystemWindows(it, false) }
             window?.decorView?.let { decor ->
                 decor.setViewTreeLifecycleOwner(owner)
                 decor.setViewTreeSavedStateRegistryOwner(owner)
