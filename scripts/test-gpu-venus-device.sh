@@ -125,22 +125,37 @@ else
 fi
 
 echo "=== Launching :gpu Diagnostics Check ==="
+adb -s "${SERIAL}" shell "am force-stop ${APP_PKG}" >/dev/null 2>&1 || true
+sleep 1
 adb -s "${SERIAL}" logcat -c
-adb -s "${SERIAL}" shell am start -W -n "${APP_PKG}/.MainActivity" --ez autostart_gpu_test true >/dev/null
+adb -s "${SERIAL}" shell am start -S -W -f 0x10008000 \
+  -n "${APP_PKG}/dev.caracal.app.MainActivity" \
+  --ez autostart_gpu_test true >/dev/null
 
-SUMMARY_LINE=""
+LOGS=""
 DEADLINE=$(( $(date +%s) + LOG_TIMEOUT_SECS ))
 while [[ $(date +%s) -lt ${DEADLINE} ]]; do
-  SUMMARY_LINE="$(adb -s "${SERIAL}" logcat -d -s Caracal:* | grep -m 1 "GpuSlots:" || true)"
-  if [[ -n "${SUMMARY_LINE}" ]] && grep -q "execbuffer=" <<<"${SUMMARY_LINE}"; then
+  LOGS="$(adb -s "${SERIAL}" logcat -d -s Caracal:* || true)"
+  if grep -q "CARACAL_GPU_FAIL" <<<"${LOGS}"; then
+    echo "${LOGS}" | grep -E "GpuSlots:|CARACAL_GPU" || true
+    echo "error: :gpu diagnostics check reported CARACAL_GPU_FAIL" >&2
+    exit 1
+  fi
+  if grep -q "CARACAL_GPU_PASS" <<<"${LOGS}"; then
     break
   fi
   sleep 1
 done
 
-if [[ -z "${SUMMARY_LINE}" ]]; then
-  echo "error: timed out waiting for GpuSlots summary in logcat (${LOG_TIMEOUT_SECS}s)" >&2
+if ! grep -q "CARACAL_GPU_PASS" <<<"${LOGS}"; then
+  echo "error: timed out waiting for CARACAL_GPU_PASS in logcat (${LOG_TIMEOUT_SECS}s)" >&2
   echo "note: debug autostart requires a debuggable APK built with BuildConfig.DEBUG=true" >&2
+  exit 1
+fi
+
+SUMMARY_LINE="$(grep -m 1 "GpuSlots:.*execbuffer=" <<<"${LOGS}" || true)"
+if [[ -z "${SUMMARY_LINE}" ]]; then
+  echo "error: CARACAL_GPU_PASS logged without GpuSlots summary line" >&2
   exit 1
 fi
 

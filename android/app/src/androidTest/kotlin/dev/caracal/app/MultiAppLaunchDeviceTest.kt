@@ -9,6 +9,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.caracal.backend.tracebox.TraceboxBackend
 import dev.caracal.protocol.CaracalHostNative
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -18,6 +19,13 @@ class MultiAppLaunchDeviceTest {
     fun multipleLinuxAppsLaunchConcurrently() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val apps = loadTargetApps(context)
+        val store = AppStoreManager(context, TraceboxBackend(context))
+        val hostArch = HostArchitecture.detect()
+        val installed = store.detectInstalledPackages(hostArch)
+        assumeTrue(
+            "Multi-app targets $TARGET_APP_IDS are not all installed in rootfs",
+            apps.all { AppStoreManager.isInstalled(it, installed, hostArch) },
+        )
 
         val mainIntent =
             Intent(context, MainActivity::class.java).apply {
@@ -27,7 +35,6 @@ class MultiAppLaunchDeviceTest {
         Thread.sleep(FOREGROUND_SETTLE_MS)
 
         CaracalWindowActivity.resetTrackedState()
-        val store = AppStoreManager(context, TraceboxBackend(context))
         try {
             launchAllApps(store, apps)
             val matched = awaitAllWindowsAndSurfaces()

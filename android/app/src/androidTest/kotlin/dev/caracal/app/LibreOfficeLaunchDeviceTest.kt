@@ -20,6 +20,7 @@ import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -32,6 +33,13 @@ class LibreOfficeLaunchDeviceTest {
         val libreOffice = catalog.firstOrNull { it.id == "libreoffice" }
         assertNotNull("Expected libreoffice in bundled catalog", libreOffice)
         val app = checkNotNull(libreOffice)
+        val store = AppStoreManager(context, TraceboxBackend(context))
+        val hostArch = HostArchitecture.detect()
+        val installed = store.detectInstalledPackages(hostArch)
+        assumeTrue(
+            "LibreOffice is not installed in Debian 13 rootfs",
+            AppStoreManager.isInstalled(app, installed, hostArch),
+        )
 
         val mainIntent =
             Intent(context, MainActivity::class.java).apply {
@@ -41,7 +49,6 @@ class LibreOfficeLaunchDeviceTest {
         Thread.sleep(FOREGROUND_SETTLE_MS)
 
         CaracalWindowActivity.resetTrackedState()
-        val store = AppStoreManager(context, TraceboxBackend(context))
         try {
             val result = store.launchApp(app, launchDisplayId = Display.DEFAULT_DISPLAY)
             assertTrue("launchApp failed: ${result.message}", result.success)
