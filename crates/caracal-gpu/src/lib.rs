@@ -2,6 +2,7 @@
 
 pub mod server;
 pub mod turnip;
+pub mod vk_exec;
 pub mod vulkan_probe;
 
 use std::ffi::{CStr, CString};

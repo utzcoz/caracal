@@ -8,15 +8,433 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use caracal_gpu::server::{GpuServer, MAX_CONTEXTS, MAX_RESOURCES};
 use caracal_proto::{
-    as_bytes, check_peercred, from_bytes_copy, recv_with_fds, send_with_fds, GpuReq, GpuResp,
-    GPU_FLAG_DAMAGE_RECT, GPU_FLAG_EXPORT_TOKEN, GPU_FLAG_RELEASE_TOKEN, GPU_FLAG_RETURN_FENCE,
-    GPU_OP_CONTEXT_INIT, GPU_OP_EXECBUFFER, GPU_OP_EXPORT_AHB, GPU_OP_EXPORT_BLOB, GPU_OP_GET_CAPS,
-    GPU_OP_GET_PARAM, GPU_OP_IMPORT_FD, GPU_OP_PING, GPU_OP_RESOURCE_CREATE_3D,
-    GPU_OP_RESOURCE_CREATE_BLOB, GPU_OP_RESOURCE_INFO, GPU_OP_RESOURCE_UNREF,
-    GPU_OP_TRANSFER_FROM_HOST, GPU_OP_TRANSFER_TO_HOST, GPU_OP_WAIT, GPU_PARAM_AHB_SUPPORTED,
-    GPU_PARAM_MAX_CONTEXTS, GPU_PARAM_MAX_RESOURCES, GPU_PARAM_VULKAN_API, GPU_STATUS_ERR_INVALID,
-    GPU_STATUS_ERR_UNSUPPORTED, GPU_STATUS_OK, MAGIC_GPU, PROTO_VERSION,
+    as_bytes, check_peercred, from_bytes_copy, recv_with_fds, send_with_fds, Cr3dBatchHdr,
+    Cr3dBlitCmd, Cr3dClearCmd, Cr3dCmdHdr, Cr3dCreateShaderCmd, Cr3dDestroyShaderCmd,
+    Cr3dDispatchCmd, Cr3dDrawCmd, GpuReq, GpuResp, CR3D_DRAW_FLAG_CLEAR, CR3D_FILTER_LINEAR,
+    CR3D_OP_BLIT, CR3D_OP_CLEAR, CR3D_OP_CREATE_SHADER, CR3D_OP_DESTROY_SHADER,
+    CR3D_OP_DISPATCH_COMPUTE, CR3D_OP_DRAW, CR3D_STAGE_COMPUTE, CR3D_STAGE_FRAGMENT,
+    CR3D_STAGE_VERTEX, CR3D_TOPO_TRIANGLE_LIST, CR3D_VERSION, GPU_EXEC_CAP_AHB_SYNC,
+    GPU_EXEC_CAP_VK_COMPUTE, GPU_EXEC_CAP_VK_GRAPHICS, GPU_FLAG_DAMAGE_RECT, GPU_FLAG_EXPORT_TOKEN,
+    GPU_FLAG_RELEASE_TOKEN, GPU_FLAG_RETURN_FENCE, GPU_OP_CONTEXT_INIT, GPU_OP_EXECBUFFER,
+    GPU_OP_EXPORT_AHB, GPU_OP_EXPORT_BLOB, GPU_OP_GET_CAPS, GPU_OP_GET_PARAM, GPU_OP_IMPORT_FD,
+    GPU_OP_PING, GPU_OP_RESOURCE_CREATE_3D, GPU_OP_RESOURCE_CREATE_BLOB, GPU_OP_RESOURCE_INFO,
+    GPU_OP_RESOURCE_UNREF, GPU_OP_TRANSFER_FROM_HOST, GPU_OP_TRANSFER_TO_HOST, GPU_OP_WAIT,
+    GPU_PARAM_AHB_SUPPORTED, GPU_PARAM_EXECBUFFER_CAPS, GPU_PARAM_MAX_CONTEXTS,
+    GPU_PARAM_MAX_RESOURCES, GPU_PARAM_VULKAN_API, GPU_STATUS_ERR_INVALID,
+    GPU_STATUS_ERR_UNSUPPORTED, GPU_STATUS_OK, MAGIC_CR3D, MAGIC_GPU, PROTO_VERSION,
 };
+
+// Validated SPIR-V 1.0 test shaders (glslangValidator + spirv-val --target-env vulkan1.0).
+// VERT_SPV: vec3 inPos (loc 0), vec4 inColor (loc 1), mat4 mvp push_constant -> vec4 vColor.
+const VERT_SPV: &[u32] = &[
+    0x07230203, 0x00010000, 0x0008000b, 0x00000027, 0x00000000, 0x00020011, 0x00000001, 0x0006000b,
+    0x00000001, 0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000, 0x0003000e, 0x00000000, 0x00000001,
+    0x0009000f, 0x00000000, 0x00000004, 0x6e69616d, 0x00000000, 0x0000000d, 0x00000019, 0x00000023,
+    0x00000025, 0x00030003, 0x00000002, 0x000001c2, 0x00040005, 0x00000004, 0x6e69616d, 0x00000000,
+    0x00060005, 0x0000000b, 0x505f6c67, 0x65567265, 0x78657472, 0x00000000, 0x00060006, 0x0000000b,
+    0x00000000, 0x505f6c67, 0x7469736f, 0x006e6f69, 0x00070006, 0x0000000b, 0x00000001, 0x505f6c67,
+    0x746e696f, 0x657a6953, 0x00000000, 0x00070006, 0x0000000b, 0x00000002, 0x435f6c67, 0x4470696c,
+    0x61747369, 0x0065636e, 0x00070006, 0x0000000b, 0x00000003, 0x435f6c67, 0x446c6c75, 0x61747369,
+    0x0065636e, 0x00030005, 0x0000000d, 0x00000000, 0x00030005, 0x00000011, 0x00004350, 0x00040006,
+    0x00000011, 0x00000000, 0x0070766d, 0x00030005, 0x00000013, 0x00006370, 0x00040005, 0x00000019,
+    0x6f506e69, 0x00000073, 0x00040005, 0x00000023, 0x6c6f4376, 0x0000726f, 0x00040005, 0x00000025,
+    0x6f436e69, 0x00726f6c, 0x00030047, 0x0000000b, 0x00000002, 0x00050048, 0x0000000b, 0x00000000,
+    0x0000000b, 0x00000000, 0x00050048, 0x0000000b, 0x00000001, 0x0000000b, 0x00000001, 0x00050048,
+    0x0000000b, 0x00000002, 0x0000000b, 0x00000003, 0x00050048, 0x0000000b, 0x00000003, 0x0000000b,
+    0x00000004, 0x00030047, 0x00000011, 0x00000002, 0x00040048, 0x00000011, 0x00000000, 0x00000005,
+    0x00050048, 0x00000011, 0x00000000, 0x00000007, 0x00000010, 0x00050048, 0x00000011, 0x00000000,
+    0x00000023, 0x00000000, 0x00040047, 0x00000019, 0x0000001e, 0x00000000, 0x00040047, 0x00000023,
+    0x0000001e, 0x00000000, 0x00040047, 0x00000025, 0x0000001e, 0x00000001, 0x00020013, 0x00000002,
+    0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006, 0x00000020, 0x00040017, 0x00000007,
+    0x00000006, 0x00000004, 0x00040015, 0x00000008, 0x00000020, 0x00000000, 0x0004002b, 0x00000008,
+    0x00000009, 0x00000001, 0x0004001c, 0x0000000a, 0x00000006, 0x00000009, 0x0006001e, 0x0000000b,
+    0x00000007, 0x00000006, 0x0000000a, 0x0000000a, 0x00040020, 0x0000000c, 0x00000003, 0x0000000b,
+    0x0004003b, 0x0000000c, 0x0000000d, 0x00000003, 0x00040015, 0x0000000e, 0x00000020, 0x00000001,
+    0x0004002b, 0x0000000e, 0x0000000f, 0x00000000, 0x00040018, 0x00000010, 0x00000007, 0x00000004,
+    0x0003001e, 0x00000011, 0x00000010, 0x00040020, 0x00000012, 0x00000009, 0x00000011, 0x0004003b,
+    0x00000012, 0x00000013, 0x00000009, 0x00040020, 0x00000014, 0x00000009, 0x00000010, 0x00040017,
+    0x00000017, 0x00000006, 0x00000003, 0x00040020, 0x00000018, 0x00000001, 0x00000017, 0x0004003b,
+    0x00000018, 0x00000019, 0x00000001, 0x0004002b, 0x00000006, 0x0000001b, 0x3f800000, 0x00040020,
+    0x00000021, 0x00000003, 0x00000007, 0x0004003b, 0x00000021, 0x00000023, 0x00000003, 0x00040020,
+    0x00000024, 0x00000001, 0x00000007, 0x0004003b, 0x00000024, 0x00000025, 0x00000001, 0x00050036,
+    0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200f8, 0x00000005, 0x00050041, 0x00000014,
+    0x00000015, 0x00000013, 0x0000000f, 0x0004003d, 0x00000010, 0x00000016, 0x00000015, 0x0004003d,
+    0x00000017, 0x0000001a, 0x00000019, 0x00050051, 0x00000006, 0x0000001c, 0x0000001a, 0x00000000,
+    0x00050051, 0x00000006, 0x0000001d, 0x0000001a, 0x00000001, 0x00050051, 0x00000006, 0x0000001e,
+    0x0000001a, 0x00000002, 0x00070050, 0x00000007, 0x0000001f, 0x0000001c, 0x0000001d, 0x0000001e,
+    0x0000001b, 0x00050091, 0x00000007, 0x00000020, 0x00000016, 0x0000001f, 0x00050041, 0x00000021,
+    0x00000022, 0x0000000d, 0x0000000f, 0x0003003e, 0x00000022, 0x00000020, 0x0004003d, 0x00000007,
+    0x00000026, 0x00000025, 0x0003003e, 0x00000023, 0x00000026, 0x000100fd, 0x00010038,
+];
+
+// FRAG_SPV: passthrough outColor = vColor.
+const FRAG_SPV: &[u32] = &[
+    0x07230203, 0x00010000, 0x0008000b, 0x0000000d, 0x00000000, 0x00020011, 0x00000001, 0x0006000b,
+    0x00000001, 0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000, 0x0003000e, 0x00000000, 0x00000001,
+    0x0007000f, 0x00000004, 0x00000004, 0x6e69616d, 0x00000000, 0x00000009, 0x0000000b, 0x00030010,
+    0x00000004, 0x00000007, 0x00030003, 0x00000002, 0x000001c2, 0x00040005, 0x00000004, 0x6e69616d,
+    0x00000000, 0x00050005, 0x00000009, 0x4374756f, 0x726f6c6f, 0x00000000, 0x00040005, 0x0000000b,
+    0x6c6f4376, 0x0000726f, 0x00040047, 0x00000009, 0x0000001e, 0x00000000, 0x00040047, 0x0000000b,
+    0x0000001e, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016,
+    0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x00040020, 0x00000008,
+    0x00000003, 0x00000007, 0x0004003b, 0x00000008, 0x00000009, 0x00000003, 0x00040020, 0x0000000a,
+    0x00000001, 0x00000007, 0x0004003b, 0x0000000a, 0x0000000b, 0x00000001, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200f8, 0x00000005, 0x0004003d, 0x00000007, 0x0000000c,
+    0x0000000b, 0x0003003e, 0x00000009, 0x0000000c, 0x000100fd, 0x00010038,
+];
+
+// COMP_SPV: local_size_x=1, binding 0 src[], binding 1 dst[], push_constant {mul, add, p2, p3}.
+const COMP_SPV: &[u32] = &[
+    0x07230203, 0x00010000, 0x0008000b, 0x0000002d, 0x00000000, 0x00020011, 0x00000001, 0x0006000b,
+    0x00000001, 0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000, 0x0003000e, 0x00000000, 0x00000001,
+    0x0006000f, 0x00000005, 0x00000004, 0x6e69616d, 0x00000000, 0x0000000b, 0x00060010, 0x00000004,
+    0x00000011, 0x00000001, 0x00000001, 0x00000001, 0x00030003, 0x00000002, 0x000001c2, 0x00040005,
+    0x00000004, 0x6e69616d, 0x00000000, 0x00030005, 0x00000008, 0x00000069, 0x00080005, 0x0000000b,
+    0x475f6c67, 0x61626f6c, 0x766e496c, 0x7461636f, 0x496e6f69, 0x00000044, 0x00040005, 0x00000011,
+    0x4274754f, 0x00006675, 0x00040006, 0x00000011, 0x00000000, 0x00747364, 0x00030005, 0x00000013,
+    0x00000000, 0x00040005, 0x00000018, 0x75426e49, 0x00000066, 0x00040006, 0x00000018, 0x00000000,
+    0x00637273, 0x00030005, 0x0000001a, 0x00000000, 0x00030005, 0x0000001f, 0x00004350, 0x00040006,
+    0x0000001f, 0x00000000, 0x006c756d, 0x00040006, 0x0000001f, 0x00000001, 0x00646461, 0x00040006,
+    0x0000001f, 0x00000002, 0x00003270, 0x00040006, 0x0000001f, 0x00000003, 0x00003370, 0x00030005,
+    0x00000021, 0x00006370, 0x00040047, 0x0000000b, 0x0000000b, 0x0000001c, 0x00040047, 0x00000010,
+    0x00000006, 0x00000004, 0x00030047, 0x00000011, 0x00000003, 0x00040048, 0x00000011, 0x00000000,
+    0x00000019, 0x00050048, 0x00000011, 0x00000000, 0x00000023, 0x00000000, 0x00030047, 0x00000013,
+    0x00000019, 0x00040047, 0x00000013, 0x00000021, 0x00000001, 0x00040047, 0x00000013, 0x00000022,
+    0x00000000, 0x00040047, 0x00000017, 0x00000006, 0x00000004, 0x00030047, 0x00000018, 0x00000003,
+    0x00040048, 0x00000018, 0x00000000, 0x00000018, 0x00050048, 0x00000018, 0x00000000, 0x00000023,
+    0x00000000, 0x00030047, 0x0000001a, 0x00000018, 0x00040047, 0x0000001a, 0x00000021, 0x00000000,
+    0x00040047, 0x0000001a, 0x00000022, 0x00000000, 0x00030047, 0x0000001f, 0x00000002, 0x00050048,
+    0x0000001f, 0x00000000, 0x00000023, 0x00000000, 0x00050048, 0x0000001f, 0x00000001, 0x00000023,
+    0x00000004, 0x00050048, 0x0000001f, 0x00000002, 0x00000023, 0x00000008, 0x00050048, 0x0000001f,
+    0x00000003, 0x00000023, 0x0000000c, 0x00040047, 0x0000002c, 0x0000000b, 0x00000019, 0x00020013,
+    0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020, 0x00000000,
+    0x00040020, 0x00000007, 0x00000007, 0x00000006, 0x00040017, 0x00000009, 0x00000006, 0x00000003,
+    0x00040020, 0x0000000a, 0x00000001, 0x00000009, 0x0004003b, 0x0000000a, 0x0000000b, 0x00000001,
+    0x0004002b, 0x00000006, 0x0000000c, 0x00000000, 0x00040020, 0x0000000d, 0x00000001, 0x00000006,
+    0x0003001d, 0x00000010, 0x00000006, 0x0003001e, 0x00000011, 0x00000010, 0x00040020, 0x00000012,
+    0x00000002, 0x00000011, 0x0004003b, 0x00000012, 0x00000013, 0x00000002, 0x00040015, 0x00000014,
+    0x00000020, 0x00000001, 0x0004002b, 0x00000014, 0x00000015, 0x00000000, 0x0003001d, 0x00000017,
+    0x00000006, 0x0003001e, 0x00000018, 0x00000017, 0x00040020, 0x00000019, 0x00000002, 0x00000018,
+    0x0004003b, 0x00000019, 0x0000001a, 0x00000002, 0x00040020, 0x0000001c, 0x00000002, 0x00000006,
+    0x0006001e, 0x0000001f, 0x00000006, 0x00000006, 0x00000006, 0x00000006, 0x00040020, 0x00000020,
+    0x00000009, 0x0000001f, 0x0004003b, 0x00000020, 0x00000021, 0x00000009, 0x00040020, 0x00000022,
+    0x00000009, 0x00000006, 0x0004002b, 0x00000014, 0x00000026, 0x00000001, 0x0004002b, 0x00000006,
+    0x0000002b, 0x00000001, 0x0006002c, 0x00000009, 0x0000002c, 0x0000002b, 0x0000002b, 0x0000002b,
+    0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200f8, 0x00000005, 0x0004003b,
+    0x00000007, 0x00000008, 0x00000007, 0x00050041, 0x0000000d, 0x0000000e, 0x0000000b, 0x0000000c,
+    0x0004003d, 0x00000006, 0x0000000f, 0x0000000e, 0x0003003e, 0x00000008, 0x0000000f, 0x0004003d,
+    0x00000006, 0x00000016, 0x00000008, 0x0004003d, 0x00000006, 0x0000001b, 0x00000008, 0x00060041,
+    0x0000001c, 0x0000001d, 0x0000001a, 0x00000015, 0x0000001b, 0x0004003d, 0x00000006, 0x0000001e,
+    0x0000001d, 0x00050041, 0x00000022, 0x00000023, 0x00000021, 0x00000015, 0x0004003d, 0x00000006,
+    0x00000024, 0x00000023, 0x00050084, 0x00000006, 0x00000025, 0x0000001e, 0x00000024, 0x00050041,
+    0x00000022, 0x00000027, 0x00000021, 0x00000026, 0x0004003d, 0x00000006, 0x00000028, 0x00000027,
+    0x00050080, 0x00000006, 0x00000029, 0x00000025, 0x00000028, 0x00060041, 0x0000001c, 0x0000002a,
+    0x00000013, 0x00000015, 0x00000016, 0x0003003e, 0x0000002a, 0x00000029, 0x000100fd, 0x00010038,
+];
+
+fn words_to_bytes(words: &[u32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(words.len() * 4);
+    for w in words {
+        out.extend_from_slice(&w.to_le_bytes());
+    }
+    out
+}
+
+fn push_cr3d_cmd(batch: &mut Vec<u8>, opcode: u16, body: &[u8]) {
+    let hdr = Cr3dCmdHdr {
+        opcode,
+        flags: 0,
+        payload_len: body.len() as u32,
+    };
+    batch.extend_from_slice(as_bytes(&hdr));
+    batch.extend_from_slice(body);
+}
+
+fn make_cr3d_batch(cmds: &[(u16, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let bh = Cr3dBatchHdr {
+        magic: MAGIC_CR3D,
+        version: CR3D_VERSION,
+        cmd_count: cmds.len() as u16,
+        flags: 0,
+        reserved: 0,
+    };
+    out.extend_from_slice(as_bytes(&bh));
+    for &(op, body) in cmds {
+        push_cr3d_cmd(&mut out, op, body);
+    }
+    out
+}
+
+fn exec_cr3d(sock: RawFd, ctx_id: u64, batch: &[u8]) -> GpuResp {
+    let mut req = make_req(GPU_OP_EXECBUFFER);
+    req.ctx_id = ctx_id;
+    rpc(sock, &req, batch).0
+}
+
+fn create_3d_res(sock: RawFd, ctx_id: u64, w: u32, h: u32) -> u64 {
+    let mut c = make_req(GPU_OP_RESOURCE_CREATE_3D);
+    c.ctx_id = ctx_id;
+    c.arg0 = u64::from(w);
+    c.arg1 = u64::from(h);
+    c.arg2 = u64::from(w) * u64::from(h) * 4;
+    let (r, _, _) = rpc(sock, &c, &[]);
+    assert_eq!(r.status, GPU_STATUS_OK);
+    r.value0
+}
+
+fn create_blob_res(sock: RawFd, ctx_id: u64, size: usize) -> u64 {
+    let mut c = make_req(GPU_OP_RESOURCE_CREATE_BLOB);
+    c.ctx_id = ctx_id;
+    c.arg0 = size as u64;
+    let (r, _, _) = rpc(sock, &c, &[]);
+    assert_eq!(r.status, GPU_STATUS_OK);
+    r.value0
+}
+
+fn read_res(sock: RawFd, ctx_id: u64, res_id: u64, len: usize) -> Vec<u8> {
+    let mut r = make_req(GPU_OP_TRANSFER_FROM_HOST);
+    r.ctx_id = ctx_id;
+    r.res_id = res_id;
+    r.arg0 = len as u64;
+    let (resp, bytes, _) = rpc(sock, &r, &[]);
+    assert_eq!(resp.status, GPU_STATUS_OK);
+    assert_eq!(bytes.len(), len);
+    bytes
+}
+
+fn write_res(sock: RawFd, ctx_id: u64, res_id: u64, data: &[u8]) {
+    let mut r = make_req(GPU_OP_TRANSFER_TO_HOST);
+    r.ctx_id = ctx_id;
+    r.res_id = res_id;
+    let (resp, _, _) = rpc(sock, &r, data);
+    assert_eq!(resp.status, GPU_STATUS_OK);
+}
+
+fn test_cr3d_execution(sock: RawFd, ctx_id: u64, exec_caps: u64) -> &'static str {
+    // Negative check: malformed CR3D batch must fail with ERR_INVALID.
+    let mut bad = make_cr3d_batch(&[]);
+    bad[6] = 0x05; // claim 5 commands in an empty batch
+    assert_eq!(exec_cr3d(sock, ctx_id, &bad).status, GPU_STATUS_ERR_INVALID);
+
+    let has_gfx = (exec_caps & GPU_EXEC_CAP_VK_GRAPHICS) != 0;
+    let has_comp = (exec_caps & GPU_EXEC_CAP_VK_COMPUTE) != 0;
+    if !has_gfx || !has_comp {
+        return "ahb_only";
+    }
+
+    // Negative check: invalid SPIR-V bytes must be rejected.
+    let mut bad_spv = Vec::new();
+    let bad_hdr = Cr3dCreateShaderCmd {
+        shader_id: 99,
+        stage: CR3D_STAGE_VERTEX,
+        code_len: 20,
+    };
+    bad_spv.extend_from_slice(as_bytes(&bad_hdr));
+    bad_spv.extend_from_slice(&[0xDEu8; 20]);
+    assert_eq!(
+        exec_cr3d(
+            sock,
+            ctx_id,
+            &make_cr3d_batch(&[(CR3D_OP_CREATE_SHADER, &bad_spv)])
+        )
+        .status,
+        GPU_STATUS_ERR_INVALID
+    );
+
+    // 1. Full clear + partial clear verifying pixels outside rect are preserved.
+    let clear_res = create_3d_res(sock, ctx_id, 64, 64);
+    let full_clear = Cr3dClearCmd {
+        res_id: clear_res as u32,
+        r: 0.0,
+        g: 0.0,
+        b: 1.0,
+        a: 1.0,
+        x: 0,
+        y: 0,
+        w: 0,
+        h: 0,
+    };
+    let part_clear = Cr3dClearCmd {
+        res_id: clear_res as u32,
+        r: 0.0,
+        g: 1.0,
+        b: 0.0,
+        a: 1.0,
+        x: 16,
+        y: 16,
+        w: 32,
+        h: 32,
+    };
+    let clr_batch = make_cr3d_batch(&[
+        (CR3D_OP_CLEAR, as_bytes(&full_clear)),
+        (CR3D_OP_CLEAR, as_bytes(&part_clear)),
+    ]);
+    assert_eq!(exec_cr3d(sock, ctx_id, &clr_batch).status, GPU_STATUS_OK);
+    let cpix = read_res(sock, ctx_id, clear_res, 64 * 64 * 4);
+    let px = |buf: &[u8], w: usize, x: usize, y: usize| -> [u8; 4] {
+        let i = (y * w + x) * 4;
+        [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+    };
+    let corner = px(&cpix, 64, 2, 2);
+    assert!(
+        corner[2] > 240 && corner[0] < 15 && corner[1] < 15,
+        "corner clear mismatch: {corner:?}"
+    );
+    let mid = px(&cpix, 64, 32, 32);
+    assert!(
+        mid[1] > 240 && mid[0] < 15 && mid[2] < 15,
+        "partial clear mismatch: {mid:?}"
+    );
+
+    // 2. Create vertex + fragment + compute shaders.
+    let vs_bytes = words_to_bytes(VERT_SPV);
+    let fs_bytes = words_to_bytes(FRAG_SPV);
+    let cs_bytes = words_to_bytes(COMP_SPV);
+    let mk_sh = |id: u32, stage: u32, code: &[u8]| -> Vec<u8> {
+        let mut v = Vec::with_capacity(12 + code.len());
+        let h = Cr3dCreateShaderCmd {
+            shader_id: id,
+            stage,
+            code_len: code.len() as u32,
+        };
+        v.extend_from_slice(as_bytes(&h));
+        v.extend_from_slice(code);
+        v
+    };
+    let sh_vs = mk_sh(1, CR3D_STAGE_VERTEX, &vs_bytes);
+    let sh_fs = mk_sh(2, CR3D_STAGE_FRAGMENT, &fs_bytes);
+    let sh_cs = mk_sh(3, CR3D_STAGE_COMPUTE, &cs_bytes);
+    let sh_batch = make_cr3d_batch(&[
+        (CR3D_OP_CREATE_SHADER, &sh_vs),
+        (CR3D_OP_CREATE_SHADER, &sh_fs),
+        (CR3D_OP_CREATE_SHADER, &sh_cs),
+    ]);
+    assert_eq!(exec_cr3d(sock, ctx_id, &sh_batch).status, GPU_STATUS_OK);
+
+    // 3. Graphics draw: centered red triangle on dark blue background.
+    let verts: [f32; 21] = [
+        0.0, -0.6, 0.0, 1.0, 0.0, 0.0, 1.0, // top
+        0.6, 0.6, 0.0, 1.0, 0.0, 0.0, 1.0, // bottom-right
+        -0.6, 0.6, 0.0, 1.0, 0.0, 0.0, 1.0, // bottom-left
+    ];
+    let mut vbo_bytes = Vec::with_capacity(verts.len() * 4);
+    for f in verts {
+        vbo_bytes.extend_from_slice(&f.to_le_bytes());
+    }
+    let vbo_res = create_blob_res(sock, ctx_id, vbo_bytes.len());
+    write_res(sock, ctx_id, vbo_res, &vbo_bytes);
+
+    let identity: [f32; 16] = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    let draw_res = create_3d_res(sock, ctx_id, 64, 64);
+    let draw_cmd = Cr3dDrawCmd {
+        target_res_id: draw_res as u32,
+        vbo_res_id: vbo_res as u32,
+        vert_shader_id: 1,
+        frag_shader_id: 2,
+        vbo_offset: 0,
+        vertex_stride: 28,
+        vertex_count: 3,
+        topology: CR3D_TOPO_TRIANGLE_LIST,
+        flags: CR3D_DRAW_FLAG_CLEAR,
+        clear_rgba: [0.0, 0.0, 0.4, 1.0],
+        push_constants: identity,
+    };
+    let draw_batch = make_cr3d_batch(&[(CR3D_OP_DRAW, as_bytes(&draw_cmd))]);
+    assert_eq!(exec_cr3d(sock, ctx_id, &draw_batch).status, GPU_STATUS_OK);
+    let dpix = read_res(sock, ctx_id, draw_res, 64 * 64 * 4);
+    let center = px(&dpix, 64, 32, 32);
+    let bg = px(&dpix, 64, 2, 2);
+    assert!(
+        center[0] > 230 && center[1] < 20 && center[2] < 20,
+        "draw center not red: {center:?}"
+    );
+    assert!(
+        bg[2] > 80 && bg[0] < 20,
+        "draw corner not dark blue: {bg:?}"
+    );
+
+    // 4. Blit 64x64 -> 32x32 linear.
+    let blit_dst = create_3d_res(sock, ctx_id, 32, 32);
+    let blit_cmd = Cr3dBlitCmd {
+        src_res_id: draw_res as u32,
+        dst_res_id: blit_dst as u32,
+        src_x: 0,
+        src_y: 0,
+        src_w: 64,
+        src_h: 64,
+        dst_x: 0,
+        dst_y: 0,
+        dst_w: 32,
+        dst_h: 32,
+        filter: CR3D_FILTER_LINEAR,
+    };
+    let blit_batch = make_cr3d_batch(&[(CR3D_OP_BLIT, as_bytes(&blit_cmd))]);
+    assert_eq!(exec_cr3d(sock, ctx_id, &blit_batch).status, GPU_STATUS_OK);
+    let bpix = read_res(sock, ctx_id, blit_dst, 32 * 32 * 4);
+    let b_center = px(&bpix, 32, 16, 16);
+    let b_bg = px(&bpix, 32, 1, 1);
+    assert!(
+        b_center[0] > 200 && b_center[1] < 40,
+        "blit center not red: {b_center:?}"
+    );
+    assert!(
+        b_bg[2] > 80 && b_bg[0] < 30,
+        "blit corner not blue: {b_bg:?}"
+    );
+
+    // 5. Compute dispatch: dst[i] = src[i] * 3 + 7 for 16 u32 elements.
+    let n = 16usize;
+    let src_bytes: Vec<u8> = (0u32..n as u32)
+        .flat_map(|i| (i * 2 + 1).to_le_bytes())
+        .collect();
+    let ssbo0 = create_blob_res(sock, ctx_id, n * 4);
+    let ssbo1 = create_blob_res(sock, ctx_id, n * 4);
+    write_res(sock, ctx_id, ssbo0, &src_bytes);
+    write_res(sock, ctx_id, ssbo1, &vec![0u8; n * 4]);
+    let disp_cmd = Cr3dDispatchCmd {
+        comp_shader_id: 3,
+        ssbo0_res_id: ssbo0 as u32,
+        ssbo1_res_id: ssbo1 as u32,
+        group_x: n as u32,
+        group_y: 1,
+        group_z: 1,
+        push_constants: [3, 7, 0, 0],
+    };
+    let disp_batch = make_cr3d_batch(&[(CR3D_OP_DISPATCH_COMPUTE, as_bytes(&disp_cmd))]);
+    assert_eq!(exec_cr3d(sock, ctx_id, &disp_batch).status, GPU_STATUS_OK);
+    let out_bytes = read_res(sock, ctx_id, ssbo1, n * 4);
+    for i in 0..n {
+        let got = u32::from_le_bytes([
+            out_bytes[i * 4],
+            out_bytes[i * 4 + 1],
+            out_bytes[i * 4 + 2],
+            out_bytes[i * 4 + 3],
+        ]);
+        let expected = ((i as u32) * 2 + 1) * 3 + 7;
+        assert_eq!(got, expected, "compute mismatch at index {i}");
+    }
+
+    // 6. Destroy vertex shader and verify drawing with it fails.
+    let dest = Cr3dDestroyShaderCmd { shader_id: 1 };
+    let dest_batch = make_cr3d_batch(&[(CR3D_OP_DESTROY_SHADER, as_bytes(&dest))]);
+    assert_eq!(exec_cr3d(sock, ctx_id, &dest_batch).status, GPU_STATUS_OK);
+    assert_eq!(
+        exec_cr3d(sock, ctx_id, &draw_batch).status,
+        GPU_STATUS_ERR_INVALID
+    );
+
+    // Leave shaders 2 and 3 allocated so disconnect cleanup is exercised.
+    for rid in [clear_res, draw_res, vbo_res, blit_dst, ssbo0, ssbo1] {
+        let mut u = make_req(GPU_OP_RESOURCE_UNREF);
+        u.ctx_id = ctx_id;
+        u.res_id = rid;
+        assert_eq!(rpc(sock, &u, &[]).0.status, GPU_STATUS_OK);
+    }
+    "vk_3d_pass"
+}
 
 fn connect_unix(path: &Path) -> RawFd {
     let bytes = path.as_os_str().as_bytes();
@@ -190,7 +608,7 @@ fn main() {
     assert_eq!(resp.status, GPU_STATUS_OK);
     assert_eq!(resp.value0, r.arg0);
 
-    // 2. GET_PARAM (all 4 keys + unsupported key)
+    // 2. GET_PARAM (all 5 keys + unsupported key)
     for (key, expected) in [
         (
             GPU_PARAM_VULKAN_API,
@@ -199,6 +617,7 @@ fn main() {
         (GPU_PARAM_AHB_SUPPORTED, None),
         (GPU_PARAM_MAX_CONTEXTS, Some(MAX_CONTEXTS as u64)),
         (GPU_PARAM_MAX_RESOURCES, Some(MAX_RESOURCES as u64)),
+        (GPU_PARAM_EXECBUFFER_CAPS, None),
     ] {
         let mut p = make_req(GPU_OP_GET_PARAM);
         p.arg0 = key;
@@ -208,6 +627,10 @@ fn main() {
             assert_eq!(pr.value0, exp);
         }
     }
+    let mut cap_req = make_req(GPU_OP_GET_PARAM);
+    cap_req.arg0 = GPU_PARAM_EXECBUFFER_CAPS;
+    let exec_caps = rpc(sock, &cap_req, &[]).0.value0;
+    assert_ne!(exec_caps & GPU_EXEC_CAP_AHB_SYNC, 0);
     let mut bad_param = make_req(GPU_OP_GET_PARAM);
     bad_param.arg0 = 9999;
     assert_eq!(
@@ -365,6 +788,9 @@ fn main() {
     }
     assert_eq!(rpc(sock, &info, &[]).0.status, GPU_STATUS_ERR_INVALID);
 
+    // 16. CR3D Vulkan 3D graphics, compute, blit, clear & negative validation tests.
+    let cr3d_status = test_cr3d_execution(sock, ctx_id, exec_caps);
+
     // 1 MiB transfer throughput sanity check (16 roundtrips).
     let bench_size = 1024 * 1024usize;
     let bench_iters = 16usize;
@@ -435,7 +861,7 @@ fn main() {
     let _ = std::fs::remove_dir_all(&temp_dir);
 
     println!(
-        "GPU_HOST_TEST_PASS caps=\"{caps}\" requests={} mb_per_s={mb_per_s:.1}",
+        "GPU_HOST_TEST_PASS caps=\"{caps}\" cr3d={cr3d_status} requests={} mb_per_s={mb_per_s:.1}",
         server.request_count()
     );
 }

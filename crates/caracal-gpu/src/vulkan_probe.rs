@@ -97,11 +97,20 @@ impl VulkanInfo {
     }
 
     pub fn caps_string(&self, ahb_enabled: bool) -> String {
+        self.caps_string_with_exec(ahb_enabled, false)
+    }
+
+    pub fn caps_string_with_exec(&self, ahb_enabled: bool, vk_3d_ready: bool) -> String {
         let safe_name = sanitize_caps_value(&self.device_name);
         let ahb = ahb_enabled && self.ahb_supported;
         let turnip = crate::turnip::probe_turnip().as_caps_value();
+        let exec = if vk_3d_ready {
+            "vk_3d+ahb_sync"
+        } else {
+            "ahb_sync"
+        };
         format!(
-            "vulkan={};device={};ahb={};api={};vendor=0x{:04x};devid=0x{:04x};turnip={};execbuffer=ahb_sync",
+            "vulkan={};device={};ahb={};api={};vendor=0x{:04x};devid=0x{:04x};turnip={};execbuffer={exec}",
             self.vulkan,
             safe_name,
             ahb,
@@ -307,6 +316,9 @@ mod tests {
         assert!(caps.contains(";ahb="));
         assert!(caps.contains(";turnip="));
         assert!(caps.contains(";execbuffer=ahb_sync"));
+        assert!(info
+            .caps_string_with_exec(false, true)
+            .contains(";execbuffer=vk_3d+ahb_sync"));
     }
 
     #[test]

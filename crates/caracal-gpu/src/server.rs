@@ -10,21 +10,29 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 use caracal_proto::{
-    as_bytes, check_peercred, from_bytes_copy, recv_with_fds, send_with_fds, GpuReq, GpuResp,
-    CARACAL_DMABUF_TOKEN_MASK, GPU_FLAG_DAMAGE_RECT, GPU_FLAG_EXPORT_TOKEN, GPU_FLAG_RELEASE_TOKEN,
+    as_bytes, check_peercred, from_bytes_copy, recv_with_fds, send_with_fds, validate_cr3d_batch,
+    Cr3dBatchHdr, Cr3dBlitCmd, Cr3dClearCmd, Cr3dCmdHdr, Cr3dCreateShaderCmd, Cr3dDestroyShaderCmd,
+    Cr3dDispatchCmd, Cr3dDrawCmd, GpuReq, GpuResp, CARACAL_DMABUF_TOKEN_MASK, CR3D_OP_BLIT,
+    CR3D_OP_CLEAR, CR3D_OP_CREATE_SHADER, CR3D_OP_DESTROY_SHADER, CR3D_OP_DISPATCH_COMPUTE,
+    CR3D_OP_DRAW, CR3D_STAGE_COMPUTE, CR3D_STAGE_FRAGMENT, CR3D_STAGE_VERTEX,
+    GPU_EXEC_CAP_AHB_SYNC, GPU_EXEC_CAP_VK_BLIT, GPU_EXEC_CAP_VK_CLEAR, GPU_EXEC_CAP_VK_COMPUTE,
+    GPU_EXEC_CAP_VK_GRAPHICS, GPU_FLAG_DAMAGE_RECT, GPU_FLAG_EXPORT_TOKEN, GPU_FLAG_RELEASE_TOKEN,
     GPU_FLAG_RETURN_FENCE, GPU_MAX_PAYLOAD, GPU_OP_CONTEXT_INIT, GPU_OP_EXECBUFFER,
     GPU_OP_EXPORT_AHB, GPU_OP_EXPORT_BLOB, GPU_OP_GET_CAPS, GPU_OP_GET_PARAM, GPU_OP_IMPORT_AHB,
     GPU_OP_IMPORT_FD, GPU_OP_PING, GPU_OP_RESOURCE_CREATE_3D, GPU_OP_RESOURCE_CREATE_BLOB,
     GPU_OP_RESOURCE_INFO, GPU_OP_RESOURCE_UNREF, GPU_OP_TRANSFER_FROM_HOST,
-    GPU_OP_TRANSFER_TO_HOST, GPU_OP_WAIT, GPU_PARAM_AHB_SUPPORTED, GPU_PARAM_MAX_CONTEXTS,
-    GPU_PARAM_MAX_RESOURCES, GPU_PARAM_VULKAN_API, GPU_RESP_FLAG_HAS_FENCE, GPU_STATUS_ERR_INVALID,
-    GPU_STATUS_ERR_NOMEM, GPU_STATUS_ERR_UNSUPPORTED, GPU_STATUS_OK, MAGIC_GPU, PROTO_VERSION,
+    GPU_OP_TRANSFER_TO_HOST, GPU_OP_WAIT, GPU_PARAM_AHB_SUPPORTED, GPU_PARAM_EXECBUFFER_CAPS,
+    GPU_PARAM_MAX_CONTEXTS, GPU_PARAM_MAX_RESOURCES, GPU_PARAM_VULKAN_API, GPU_RESP_FLAG_HAS_FENCE,
+    GPU_STATUS_ERR_INVALID, GPU_STATUS_ERR_NOMEM, GPU_STATUS_ERR_UNSUPPORTED, GPU_STATUS_OK,
+    MAGIC_CR3D, MAGIC_GPU, PROTO_VERSION,
 };
 
+use crate::vk_exec::VkExecutor;
 use crate::vulkan_probe::{probe_vulkan, VulkanInfo};
 
 pub const MAX_CONTEXTS: usize = 64;
 pub const MAX_RESOURCES: usize = 512;
+const MAX_SHADERS_PER_CLIENT: usize = 128;
 const MAX_EXPORTED_AHBS: usize = 128;
 const ACCEPT_POLL_MS: i32 = 100;
 const CLIENT_POLL_MS: i32 = 200;
@@ -811,6 +819,7 @@ struct ClientState {
     client_id: u64,
     contexts: BTreeSet<u64>,
     resources: BTreeMap<u64, GpuResource>,
+    shaders: BTreeMap<u32, (u32, u64)>,
     exported_by_res: BTreeMap<u64, u64>,
     completed_fences: BTreeSet<u64>,
     last_auto_fence: u64,
@@ -825,6 +834,7 @@ impl ClientState {
             client_id,
             contexts: BTreeSet::new(),
             resources: BTreeMap::new(),
+            shaders: BTreeMap::new(),
             exported_by_res: BTreeMap::new(),
             completed_fences: BTreeSet::new(),
             last_auto_fence: 0,
@@ -869,6 +879,8 @@ struct SharedState {
     expected_uid: u32,
     use_ahb: bool,
     gpu_info: VulkanInfo,
+    vk_exec: Option<Arc<VkExecutor>>,
+    execbuffer_caps: u64,
     caps_string: String,
     summary: String,
 }
@@ -924,9 +936,21 @@ impl GpuServer {
         let listen_fd = bind_unix_socket(&sock_path)?;
 
         let gpu_info = probe_vulkan();
+        let vk_exec = if gpu_info.vulkan {
+            VkExecutor::try_new().map(Arc::new)
+        } else {
+            None
+        };
+        let mut execbuffer_caps = GPU_EXEC_CAP_AHB_SYNC;
+        if vk_exec.is_some() {
+            execbuffer_caps |= GPU_EXEC_CAP_VK_CLEAR
+                | GPU_EXEC_CAP_VK_BLIT
+                | GPU_EXEC_CAP_VK_GRAPHICS
+                | GPU_EXEC_CAP_VK_COMPUTE;
+        }
         let effective_ahb = use_ahb && gpu_info.ahb_supported;
-        let caps_string = gpu_info.caps_string(effective_ahb);
-        let summary = gpu_info.summary_string(effective_ahb);
+        let caps_string = gpu_info.caps_string_with_exec(effective_ahb, vk_exec.is_some());
+        let summary = caps_string.clone();
 
         let shared = Arc::new(SharedState {
             stop_flag: AtomicBool::new(false),
@@ -938,6 +962,8 @@ impl GpuServer {
             expected_uid: unsafe { libc::getuid() },
             use_ahb: effective_ahb,
             gpu_info,
+            vk_exec,
+            execbuffer_caps,
             caps_string,
             summary,
         });
@@ -1294,6 +1320,13 @@ fn handle_client(sock_fd: RawFd, shared: Arc<SharedState>) {
         }
     }
 
+    if !state.shaders.is_empty() {
+        if let Some(ref exec) = shared.vk_exec {
+            for (_, (_, module)) in core::mem::take(&mut state.shaders) {
+                exec.destroy_shader(module);
+            }
+        }
+    }
     if !state.exported_by_res.is_empty() {
         let tokens: Vec<u64> = state.exported_by_res.values().copied().collect();
         shared.remove_tokens(tokens);
@@ -1366,6 +1399,13 @@ fn dispatch_request(
                 handle_import_fd(state, req.arg0, fd)
             }
             GPU_OP_EXECBUFFER => {
+                if payload.len() >= size_of::<Cr3dBatchHdr>()
+                    && payload[..4] == MAGIC_CR3D.to_le_bytes()
+                {
+                    if let Err(status) = execute_cr3d_batch(shared, state, payload) {
+                        return (err_resp(status), Vec::new(), None);
+                    }
+                }
                 let want_fence = (req.flags & GPU_FLAG_RETURN_FENCE) != 0;
                 let has_damage = (req.flags & GPU_FLAG_DAMAGE_RECT) != 0;
                 let fence_fd_opt = if req.res_id != 0 {
@@ -1409,9 +1449,196 @@ fn handle_get_param(shared: &SharedState, key: u64) -> (GpuResp, Vec<u8>, Option
         GPU_PARAM_AHB_SUPPORTED => u64::from(shared.use_ahb),
         GPU_PARAM_MAX_CONTEXTS => MAX_CONTEXTS as u64,
         GPU_PARAM_MAX_RESOURCES => MAX_RESOURCES as u64,
+        GPU_PARAM_EXECBUFFER_CAPS => shared.execbuffer_caps,
         _ => return (err_resp(GPU_STATUS_ERR_UNSUPPORTED), Vec::new(), None),
     };
     (ok_resp(val, 0, 0), Vec::new(), None)
+}
+
+fn execute_cr3d_batch(
+    shared: &SharedState,
+    state: &mut ClientState,
+    payload: &[u8],
+) -> Result<(), u16> {
+    let cmd_count = validate_cr3d_batch(payload).map_err(|_| GPU_STATUS_ERR_INVALID)?;
+    let exec = shared.vk_exec.as_ref().ok_or(GPU_STATUS_ERR_UNSUPPORTED)?;
+    let hdr_sz = size_of::<Cr3dBatchHdr>();
+    let cmd_hdr_sz = size_of::<Cr3dCmdHdr>();
+    let mut off = hdr_sz;
+    for _ in 0..cmd_count {
+        let ch = from_bytes_copy::<Cr3dCmdHdr>(&payload[off..off + cmd_hdr_sz])
+            .ok_or(GPU_STATUS_ERR_INVALID)?;
+        off += cmd_hdr_sz;
+        let p_end = off + ch.payload_len as usize;
+        let body = &payload[off..p_end];
+        off = p_end;
+        exec_cr3d_cmd(exec, state, ch.opcode, body)?;
+    }
+    Ok(())
+}
+
+fn exec_cr3d_cmd(
+    exec: &VkExecutor,
+    state: &mut ClientState,
+    opcode: u16,
+    body: &[u8],
+) -> Result<(), u16> {
+    match opcode {
+        CR3D_OP_CLEAR => {
+            let cmd = from_bytes_copy::<Cr3dClearCmd>(body).ok_or(GPU_STATUS_ERR_INVALID)?;
+            let res = state
+                .resources
+                .get_mut(&u64::from(cmd.res_id))
+                .ok_or(GPU_STATUS_ERR_INVALID)?;
+            let mut pixels = res
+                .read_at(0, res.size)
+                .map_err(|_| GPU_STATUS_ERR_INVALID)?;
+            exec.exec_clear(res.width, res.height, &mut pixels, &cmd)?;
+            res.write_at(0, &pixels).map_err(|_| GPU_STATUS_ERR_INVALID)
+        }
+        CR3D_OP_BLIT => {
+            let cmd = from_bytes_copy::<Cr3dBlitCmd>(body).ok_or(GPU_STATUS_ERR_INVALID)?;
+            let (sw, sh, src_pixels) = {
+                let s = state
+                    .resources
+                    .get(&u64::from(cmd.src_res_id))
+                    .ok_or(GPU_STATUS_ERR_INVALID)?;
+                (
+                    s.width,
+                    s.height,
+                    s.read_at(0, s.size).map_err(|_| GPU_STATUS_ERR_INVALID)?,
+                )
+            };
+            let dst = state
+                .resources
+                .get_mut(&u64::from(cmd.dst_res_id))
+                .ok_or(GPU_STATUS_ERR_INVALID)?;
+            let mut dst_pixels = dst
+                .read_at(0, dst.size)
+                .map_err(|_| GPU_STATUS_ERR_INVALID)?;
+            exec.exec_blit(
+                sw,
+                sh,
+                &src_pixels,
+                dst.width,
+                dst.height,
+                &mut dst_pixels,
+                &cmd,
+            )?;
+            dst.write_at(0, &dst_pixels)
+                .map_err(|_| GPU_STATUS_ERR_INVALID)
+        }
+        CR3D_OP_CREATE_SHADER => {
+            if state.shaders.len() >= MAX_SHADERS_PER_CLIENT {
+                return Err(GPU_STATUS_ERR_NOMEM);
+            }
+            let hsz = size_of::<Cr3dCreateShaderCmd>();
+            let cmd = from_bytes_copy::<Cr3dCreateShaderCmd>(&body[..hsz])
+                .ok_or(GPU_STATUS_ERR_INVALID)?;
+            let code = &body[hsz..];
+            let module = exec.create_shader(code)?;
+            if let Some((_, old)) = state.shaders.insert(cmd.shader_id, (cmd.stage, module)) {
+                exec.destroy_shader(old);
+            }
+            Ok(())
+        }
+        CR3D_OP_DESTROY_SHADER => {
+            let cmd =
+                from_bytes_copy::<Cr3dDestroyShaderCmd>(body).ok_or(GPU_STATUS_ERR_INVALID)?;
+            if let Some((_, module)) = state.shaders.remove(&cmd.shader_id) {
+                exec.destroy_shader(module);
+            }
+            Ok(())
+        }
+        CR3D_OP_DRAW => {
+            let cmd = from_bytes_copy::<Cr3dDrawCmd>(body).ok_or(GPU_STATUS_ERR_INVALID)?;
+            let &(vs_stage, vert_mod) = state
+                .shaders
+                .get(&cmd.vert_shader_id)
+                .ok_or(GPU_STATUS_ERR_INVALID)?;
+            let &(fs_stage, frag_mod) = state
+                .shaders
+                .get(&cmd.frag_shader_id)
+                .ok_or(GPU_STATUS_ERR_INVALID)?;
+            if vs_stage != CR3D_STAGE_VERTEX || fs_stage != CR3D_STAGE_FRAGMENT {
+                return Err(GPU_STATUS_ERR_INVALID);
+            }
+            let vbo_bytes = if cmd.vbo_res_id != 0 {
+                let vb = state
+                    .resources
+                    .get(&u64::from(cmd.vbo_res_id))
+                    .ok_or(GPU_STATUS_ERR_INVALID)?;
+                let off = cmd.vbo_offset as usize;
+                let need = (cmd.vertex_count as usize)
+                    .checked_mul(cmd.vertex_stride as usize)
+                    .ok_or(GPU_STATUS_ERR_INVALID)?;
+                if off.checked_add(need).is_none_or(|e| e > vb.size) {
+                    return Err(GPU_STATUS_ERR_INVALID);
+                }
+                Some(vb.read_at(off, need).map_err(|_| GPU_STATUS_ERR_INVALID)?)
+            } else {
+                None
+            };
+            let dst = state
+                .resources
+                .get_mut(&u64::from(cmd.target_res_id))
+                .ok_or(GPU_STATUS_ERR_INVALID)?;
+            let mut pixels = dst
+                .read_at(0, dst.size)
+                .map_err(|_| GPU_STATUS_ERR_INVALID)?;
+            exec.exec_draw(
+                dst.width,
+                dst.height,
+                &mut pixels,
+                vbo_bytes.as_deref(),
+                vert_mod,
+                frag_mod,
+                &cmd,
+            )?;
+            dst.write_at(0, &pixels).map_err(|_| GPU_STATUS_ERR_INVALID)
+        }
+        CR3D_OP_DISPATCH_COMPUTE => {
+            let cmd = from_bytes_copy::<Cr3dDispatchCmd>(body).ok_or(GPU_STATUS_ERR_INVALID)?;
+            let &(cs_stage, comp_mod) = state
+                .shaders
+                .get(&cmd.comp_shader_id)
+                .ok_or(GPU_STATUS_ERR_INVALID)?;
+            if cs_stage != CR3D_STAGE_COMPUTE {
+                return Err(GPU_STATUS_ERR_INVALID);
+            }
+            let mut s0 = {
+                let r0 = state
+                    .resources
+                    .get(&u64::from(cmd.ssbo0_res_id))
+                    .ok_or(GPU_STATUS_ERR_INVALID)?;
+                r0.read_at(0, r0.size).map_err(|_| GPU_STATUS_ERR_INVALID)?
+            };
+            let mut s1 = if cmd.ssbo1_res_id != 0 && cmd.ssbo1_res_id != cmd.ssbo0_res_id {
+                let r1 = state
+                    .resources
+                    .get(&u64::from(cmd.ssbo1_res_id))
+                    .ok_or(GPU_STATUS_ERR_INVALID)?;
+                Some(r1.read_at(0, r1.size).map_err(|_| GPU_STATUS_ERR_INVALID)?)
+            } else {
+                None
+            };
+            exec.exec_compute(comp_mod, &mut s0, s1.as_deref_mut(), &cmd)?;
+            let r0 = state
+                .resources
+                .get_mut(&u64::from(cmd.ssbo0_res_id))
+                .ok_or(GPU_STATUS_ERR_INVALID)?;
+            r0.write_at(0, &s0).map_err(|_| GPU_STATUS_ERR_INVALID)?;
+            if let Some(d1) = s1 {
+                let r1 = state
+                    .resources
+                    .get_mut(&u64::from(cmd.ssbo1_res_id))
+                    .ok_or(GPU_STATUS_ERR_INVALID)?;
+                r1.write_at(0, &d1).map_err(|_| GPU_STATUS_ERR_INVALID)?;
+            }
+            Ok(())
+        }
+        _ => Err(GPU_STATUS_ERR_UNSUPPORTED),
+    }
 }
 
 fn handle_context_init(state: &mut ClientState) -> (GpuResp, Vec<u8>, Option<(RawFd, bool)>) {
