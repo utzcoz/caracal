@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "updatedAt": "2026-12-29T15:28:10Z",
+  "updatedAt": "2026-12-31T18:56:45Z",
   "apps": [
     {
       "id": "kde-plasma-desktop",
@@ -1894,6 +1894,1783 @@
           "debUrl": "https://qq-web.cdn-go.cn/im.qq.com_new/latest/rainbow/pcConfig.json#Linux.x64DownloadUrl.deb"
         }
       }
+    },
+    {
+      "id": "alacritty",
+      "name": "Alacritty",
+      "summary": "Fast, GPU-accelerated cross-platform terminal emulator written in Rust.",
+      "packages": [
+        "alacritty"
+      ],
+      "exec": "alacritty",
+      "quirkProfile": "gl-wayland",
+      "categories": [
+        "System",
+        "TerminalEmulator"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kitty",
+      "name": "Kitty",
+      "summary": "Feature-rich, GPU-based terminal emulator supporting ligatures and tabs.",
+      "packages": [
+        "kitty"
+      ],
+      "exec": "kitty",
+      "quirkProfile": "gl-wayland",
+      "categories": [
+        "System",
+        "TerminalEmulator"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "qterminal",
+      "name": "QTerminal",
+      "summary": "Lightweight Qt terminal emulator with split views and dropdown mode.",
+      "packages": [
+        "qterminal"
+      ],
+      "exec": "qterminal",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "System",
+        "TerminalEmulator"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "xterm",
+      "name": "XTerm",
+      "summary": "Classic standard terminal emulator for the X Window System.",
+      "packages": [
+        "xterm"
+      ],
+      "exec": "xterm",
+      "quirkProfile": "x11-xwayland",
+      "categories": [
+        "System",
+        "TerminalEmulator"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "rxvt-unicode",
+      "name": "urxvt",
+      "summary": "Lightweight Unicode-enabled rxvt terminal emulator for X11.",
+      "packages": [
+        "rxvt-unicode"
+      ],
+      "exec": "urxvt",
+      "quirkProfile": "x11-xwayland",
+      "categories": [
+        "System",
+        "TerminalEmulator"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "zsh",
+      "name": "Zsh",
+      "summary": "Powerful interactive shell with advanced completion and scripting features.",
+      "packages": [
+        "zsh"
+      ],
+      "exec": "foot -e zsh",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "System",
+        "TerminalEmulator"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "screen",
+      "name": "GNU Screen",
+      "summary": "Full-screen terminal multiplexer for managing persistent shell sessions.",
+      "packages": [
+        "screen"
+      ],
+      "exec": "foot -e screen",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "System",
+        "TerminalEmulator"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "byobu",
+      "name": "Byobu",
+      "summary": "Enhanced terminal multiplexer with status bars and keybinding profiles.",
+      "packages": [
+        "byobu"
+      ],
+      "exec": "foot -e byobu",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "System",
+        "TerminalEmulator"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "nano",
+      "name": "GNU nano",
+      "summary": "Simple and beginner-friendly terminal text editor with on-screen shortcuts.",
+      "packages": [
+        "nano"
+      ],
+      "exec": "foot -e nano",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "TextEditor"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "emacs-nox",
+      "name": "GNU Emacs (Terminal)",
+      "summary": "Extensible, customizable GNU Emacs text editor running in a terminal.",
+      "packages": [
+        "emacs-nox"
+      ],
+      "exec": "foot -e emacs -nw",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "TextEditor"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "emacs-lucid",
+      "name": "GNU Emacs (GUI)",
+      "summary": "Graphical GNU Emacs editor built with the lightweight Lucid X11 toolkit.",
+      "packages": [
+        "emacs-lucid"
+      ],
+      "exec": "emacs-lucid",
+      "quirkProfile": "x11-xwayland",
+      "categories": [
+        "Development",
+        "TextEditor"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kakoune",
+      "name": "Kakoune",
+      "summary": "Modal terminal code editor centered on multiple selections and composability.",
+      "packages": [
+        "kakoune"
+      ],
+      "exec": "foot -e kak",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "TextEditor"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "joe",
+      "name": "JOE Editor",
+      "summary": "Classic full-featured terminal editor with WordStar and Emacs keybindings.",
+      "packages": [
+        "joe"
+      ],
+      "exec": "foot -e joe",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "TextEditor"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "jed",
+      "name": "JED Editor",
+      "summary": "Lightweight programmable terminal editor using the S-Lang extension language.",
+      "packages": [
+        "jed"
+      ],
+      "exec": "foot -e jed",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "TextEditor"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "spyder",
+      "name": "Spyder",
+      "summary": "Scientific Python IDE with variable explorer, plots, and interactive console.",
+      "packages": [
+        "spyder"
+      ],
+      "exec": "spyder",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Development",
+        "IDE",
+        "Science"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "thonny",
+      "name": "Thonny",
+      "summary": "Beginner-friendly Python IDE featuring a step-through debugger.",
+      "packages": [
+        "thonny"
+      ],
+      "exec": "thonny",
+      "quirkProfile": "x11-xwayland",
+      "categories": [
+        "Development",
+        "IDE",
+        "Education"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "feathernotes",
+      "name": "FeatherNotes",
+      "summary": "Lightweight hierarchical Qt note manager with rich text and search.",
+      "packages": [
+        "feathernotes"
+      ],
+      "exec": "feathernotes",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Office",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "xxdiff",
+      "name": "xxdiff",
+      "summary": "Graphical Qt file and directory comparator for two-way and three-way merges.",
+      "packages": [
+        "xxdiff"
+      ],
+      "exec": "xxdiff",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Development",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "lazygit",
+      "name": "Lazygit",
+      "summary": "Fast terminal UI for managing Git repositories, commits, and rebases.",
+      "packages": [
+        "lazygit"
+      ],
+      "exec": "foot -e lazygit --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "tig",
+      "name": "Tig",
+      "summary": "Text-mode ncurses interface and history browser for Git repositories.",
+      "packages": [
+        "tig"
+      ],
+      "exec": "foot -e tig --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "ripgrep",
+      "name": "ripgrep",
+      "summary": "Ultra-fast recursive line-oriented regex search tool respecting .gitignore.",
+      "packages": [
+        "ripgrep"
+      ],
+      "exec": "foot -e rg --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "fd-find",
+      "name": "fd",
+      "summary": "Simple, fast, and user-friendly alternative to find written in Rust.",
+      "packages": [
+        "fd-find"
+      ],
+      "exec": "foot -e fdfind --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "fzf",
+      "name": "fzf",
+      "summary": "General-purpose interactive command-line fuzzy finder.",
+      "packages": [
+        "fzf"
+      ],
+      "exec": "foot -e fzf --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "bat",
+      "name": "bat",
+      "summary": "Modern cat clone with syntax highlighting, line numbers, and Git integration.",
+      "packages": [
+        "bat"
+      ],
+      "exec": "foot -e batcat --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "eza",
+      "name": "eza",
+      "summary": "Modern replacement for ls with colors, icons, tree view, and Git status.",
+      "packages": [
+        "eza"
+      ],
+      "exec": "foot -e eza --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "System",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "jq",
+      "name": "jq",
+      "summary": "Lightweight and flexible command-line JSON processor and query language.",
+      "packages": [
+        "jq"
+      ],
+      "exec": "foot -e jq --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "httpie",
+      "name": "HTTPie",
+      "summary": "Human-friendly command-line HTTP client designed for testing APIs.",
+      "packages": [
+        "httpie"
+      ],
+      "exec": "foot -e http --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "Network"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "curl",
+      "name": "cURL",
+      "summary": "Versatile command-line tool for transferring data across network protocols.",
+      "packages": [
+        "curl"
+      ],
+      "exec": "foot -e curl --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "Network"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "wget",
+      "name": "GNU Wget",
+      "summary": "Reliable non-interactive network downloader supporting HTTP, HTTPS, and FTP.",
+      "packages": [
+        "wget"
+      ],
+      "exec": "foot -e wget --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Network",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "clang",
+      "name": "Clang",
+      "summary": "LLVM-based C, C++, and Objective-C compiler with clear diagnostics.",
+      "packages": [
+        "clang"
+      ],
+      "exec": "foot -e clang --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "rustc",
+      "name": "Rust",
+      "summary": "Memory-safe systems programming language compiler from the Rust project.",
+      "packages": [
+        "rustc"
+      ],
+      "exec": "foot -e rustc --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "golang-go",
+      "name": "Go",
+      "summary": "Go programming language compiler and integrated development toolchain.",
+      "packages": [
+        "golang-go"
+      ],
+      "exec": "foot -e go version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "ipython3",
+      "name": "IPython",
+      "summary": "Enhanced interactive Python shell with introspection and magic commands.",
+      "packages": [
+        "ipython3"
+      ],
+      "exec": "foot -e ipython3",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "Science"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "sqlite3",
+      "name": "SQLite CLI",
+      "summary": "Official command-line interface for querying and managing SQLite databases.",
+      "packages": [
+        "sqlite3"
+      ],
+      "exec": "foot -e sqlite3 --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "pcmanfm-qt",
+      "name": "PCManFM-Qt",
+      "summary": "Fast, lightweight Qt file manager with tabs and desktop integration.",
+      "packages": [
+        "pcmanfm-qt"
+      ],
+      "exec": "pcmanfm-qt",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "System",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "doublecmd-qt",
+      "name": "Double Commander",
+      "summary": "Cross-platform twin-panel Qt file manager inspired by Total Commander.",
+      "packages": [
+        "doublecmd-qt"
+      ],
+      "exec": "doublecmd",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "System",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "ranger",
+      "name": "ranger",
+      "summary": "Console file manager featuring Vi keybindings and Miller column previews.",
+      "packages": [
+        "ranger"
+      ],
+      "exec": "foot -e ranger",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "System",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "lf",
+      "name": "lf",
+      "summary": "Minimal, fast terminal file manager written in Go with shell integration.",
+      "packages": [
+        "lf"
+      ],
+      "exec": "foot -e lf",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "System",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "nnn",
+      "name": "nnn",
+      "summary": "Tiny, blazing-fast terminal file manager with plugin extensibility.",
+      "packages": [
+        "nnn"
+      ],
+      "exec": "foot -e nnn",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "System",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "vifm",
+      "name": "Vifm",
+      "summary": "Twin-pane terminal file manager with Vim-style navigation and commands.",
+      "packages": [
+        "vifm"
+      ],
+      "exec": "foot -e vifm",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "System",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "ncdu",
+      "name": "ncdu",
+      "summary": "Interactive ncurses disk usage analyzer for quickly finding large folders.",
+      "packages": [
+        "ncdu"
+      ],
+      "exec": "foot -e ncdu --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "System",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "duf",
+      "name": "duf",
+      "summary": "Modern disk usage and free-space utility with clean tabular output.",
+      "packages": [
+        "duf"
+      ],
+      "exec": "foot -e duf --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "System",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "glances",
+      "name": "Glances",
+      "summary": "Cross-platform system monitoring tool displaying CPU, memory, and I/O.",
+      "packages": [
+        "glances"
+      ],
+      "exec": "foot -e glances --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "System",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "fastfetch",
+      "name": "Fastfetch",
+      "summary": "Blazingly fast system information fetcher written in C.",
+      "packages": [
+        "fastfetch"
+      ],
+      "exec": "foot -e fastfetch --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "System",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "tree",
+      "name": "tree",
+      "summary": "Recursive directory listing command producing indented tree diagrams.",
+      "packages": [
+        "tree"
+      ],
+      "exec": "foot -e tree --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "System",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "valgrind",
+      "name": "Valgrind",
+      "summary": "Instrumentation framework for memory leak detection and profiling.",
+      "packages": [
+        "valgrind"
+      ],
+      "exec": "foot -e valgrind --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "System"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "strace",
+      "name": "strace",
+      "summary": "Diagnostic utility for tracing Linux system calls and signals.",
+      "packages": [
+        "strace"
+      ],
+      "exec": "foot -e strace --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "System"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "rsync",
+      "name": "rsync",
+      "summary": "Fast, incremental file synchronization and backup tool over local or SSH.",
+      "packages": [
+        "rsync"
+      ],
+      "exec": "foot -e rsync --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "System",
+        "Network"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kleopatra",
+      "name": "Kleopatra",
+      "summary": "KDE certificate manager and OpenPGP/X.509 cryptographic key tool.",
+      "packages": [
+        "kleopatra"
+      ],
+      "exec": "kleopatra",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Utility",
+        "System"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "ktimer",
+      "name": "KTimer",
+      "summary": "Simple KDE countdown timer that launches commands when finished.",
+      "packages": [
+        "ktimer"
+      ],
+      "exec": "ktimer",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kcolorchooser",
+      "name": "KColorChooser",
+      "summary": "KDE color palette picker and hex/RGB color inspector.",
+      "packages": [
+        "kcolorchooser"
+      ],
+      "exec": "kcolorchooser",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Graphics",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kruler",
+      "name": "KRuler",
+      "summary": "On-screen pixel ruler for measuring layout spacing and dimensions.",
+      "packages": [
+        "kruler"
+      ],
+      "exec": "kruler",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Graphics",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kmag",
+      "name": "KMag",
+      "summary": "KDE screen magnifier utility for inspecting fine details.",
+      "packages": [
+        "kmag"
+      ],
+      "exec": "kmag",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kfind",
+      "name": "KFind",
+      "summary": "KDE graphical file search utility supporting content and metadata filters.",
+      "packages": [
+        "kfind"
+      ],
+      "exec": "kfind",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "System",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "krename",
+      "name": "KRename",
+      "summary": "Powerful KDE batch file renamer with templates, counters, and metadata.",
+      "packages": [
+        "krename"
+      ],
+      "exec": "krename",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kbackup",
+      "name": "KBackup",
+      "summary": "User-friendly KDE backup tool creating compressed tar archives.",
+      "packages": [
+        "kbackup"
+      ],
+      "exec": "kbackup",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "System",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "ktorrent",
+      "name": "KTorrent",
+      "summary": "Full-featured KDE BitTorrent client with bandwidth scheduling and plugins.",
+      "packages": [
+        "ktorrent"
+      ],
+      "exec": "ktorrent",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Network",
+        "Internet"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "qalculate-qt",
+      "name": "Qalculate!",
+      "summary": "Multi-purpose desktop calculator supporting units, symbolic math, and plots.",
+      "packages": [
+        "qalculate-qt"
+      ],
+      "exec": "qalculate-qt",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Utility",
+        "Science"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "qtpass",
+      "name": "QtPass",
+      "summary": "Multi-platform Qt graphical front-end for the pass password store.",
+      "packages": [
+        "qtpass"
+      ],
+      "exec": "qtpass",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Utility",
+        "System"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "quassel-client",
+      "name": "Quassel IRC",
+      "summary": "Modern distributed Qt IRC client with detachable core and backlog sync.",
+      "packages": [
+        "quassel-client"
+      ],
+      "exec": "quasselclient",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Network",
+        "Communication"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "weechat",
+      "name": "WeeChat",
+      "summary": "Fast, extensible terminal IRC and chat client with scripting support.",
+      "packages": [
+        "weechat"
+      ],
+      "exec": "foot -e weechat",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Network",
+        "Communication"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "lynx",
+      "name": "Lynx",
+      "summary": "Classic fast text-based web browser for terminal environments.",
+      "packages": [
+        "lynx"
+      ],
+      "exec": "foot -e lynx --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Network",
+        "WebBrowser"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "smplayer",
+      "name": "SMPlayer",
+      "summary": "Qt media player with built-in codecs, subtitles, and playback memory.",
+      "packages": [
+        "smplayer"
+      ],
+      "exec": "smplayer",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "AudioVideo",
+        "Player"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "dragonplayer",
+      "name": "Dragon Player",
+      "summary": "Simple, uncluttered KDE video player designed for effortless playback.",
+      "packages": [
+        "dragonplayer"
+      ],
+      "exec": "dragon",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "AudioVideo",
+        "Player"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kaffeine",
+      "name": "Kaffeine",
+      "summary": "KDE media player powered by libVLC with digital TV support.",
+      "packages": [
+        "kaffeine"
+      ],
+      "exec": "kaffeine",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "AudioVideo",
+        "Player"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "picard",
+      "name": "MusicBrainz Picard",
+      "summary": "Cross-platform Qt audio tagger powered by the MusicBrainz database.",
+      "packages": [
+        "picard"
+      ],
+      "exec": "picard",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "AudioVideo",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "hydrogen",
+      "name": "Hydrogen",
+      "summary": "Advanced Qt drum machine and pattern-based audio sequencer.",
+      "packages": [
+        "hydrogen"
+      ],
+      "exec": "hydrogen",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "AudioVideo"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "qtractor",
+      "name": "Qtractor",
+      "summary": "Qt audio and MIDI multi-track sequencer for music production.",
+      "packages": [
+        "qtractor"
+      ],
+      "exec": "qtractor",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "AudioVideo"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "vmpk",
+      "name": "VMPK",
+      "summary": "Virtual MIDI Piano Keyboard for playing and inspecting MIDI events.",
+      "packages": [
+        "vmpk"
+      ],
+      "exec": "vmpk",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "AudioVideo"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "qsynth",
+      "name": "Qsynth",
+      "summary": "Qt graphical front-end for the FluidSynth SoundFont synthesizer.",
+      "packages": [
+        "qsynth"
+      ],
+      "exec": "qsynth",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "AudioVideo"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "clementine",
+      "name": "Clementine",
+      "summary": "Feature-rich Qt music player and library organizer inspired by Amarok.",
+      "packages": [
+        "clementine"
+      ],
+      "exec": "clementine",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "AudioVideo",
+        "Player"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "musescore3",
+      "name": "MuseScore 3",
+      "summary": "Popular open-source music notation and sheet score authoring suite.",
+      "packages": [
+        "musescore3"
+      ],
+      "exec": "mscore3",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "AudioVideo",
+        "Education"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "ffmpeg",
+      "name": "FFmpeg",
+      "summary": "Industry-standard suite for converting, recording, and streaming media.",
+      "packages": [
+        "ffmpeg"
+      ],
+      "exec": "foot -e ffmpeg -version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "AudioVideo",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kstars",
+      "name": "KStars",
+      "summary": "KDE desktop planetarium simulating accurate star maps and skies.",
+      "packages": [
+        "kstars"
+      ],
+      "exec": "kstars",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Science",
+        "Education"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "qgis",
+      "name": "QGIS",
+      "summary": "Leading open-source geographic information system for mapping and spatial data.",
+      "packages": [
+        "qgis"
+      ],
+      "exec": "qgis",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Science",
+        "Graphics"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "meshlab",
+      "name": "MeshLab",
+      "summary": "Open-source system for processing, cleaning, and inspecting 3D triangular meshes.",
+      "packages": [
+        "meshlab"
+      ],
+      "exec": "meshlab",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Graphics",
+        "3DGraphics"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "avogadro",
+      "name": "Avogadro",
+      "summary": "Advanced 3D molecule editor and visualizer for chemistry and materials.",
+      "packages": [
+        "avogadro"
+      ],
+      "exec": "avogadro2",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Science",
+        "Education"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "fritzing",
+      "name": "Fritzing",
+      "summary": "Open-source electronics prototyping tool for breadboards and PCBs.",
+      "packages": [
+        "fritzing"
+      ],
+      "exec": "fritzing",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Science",
+        "Development"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kalgebra",
+      "name": "KAlgebra",
+      "summary": "KDE symbolic calculator and 2D/3D mathematical graph plotter.",
+      "packages": [
+        "kalgebra"
+      ],
+      "exec": "kalgebra",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Science",
+        "Education"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kig",
+      "name": "Kig",
+      "summary": "Interactive geometry construction program from the KDE Education suite.",
+      "packages": [
+        "kig"
+      ],
+      "exec": "kig",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Science",
+        "Education"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "step",
+      "name": "Step",
+      "summary": "Interactive 2D physics simulator for exploring mechanics and forces.",
+      "packages": [
+        "step"
+      ],
+      "exec": "step",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Science",
+        "Education"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kturtle",
+      "name": "KTurtle",
+      "summary": "Educational programming environment using turtle graphics scripting.",
+      "packages": [
+        "kturtle"
+      ],
+      "exec": "kturtle",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Education",
+        "Development"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kgeography",
+      "name": "KGeography",
+      "summary": "Interactive KDE geography learning tool with maps and quizzes.",
+      "packages": [
+        "kgeography"
+      ],
+      "exec": "kgeography",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Education"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "r-base",
+      "name": "R",
+      "summary": "Statistical computing language and graphics environment for data analysis.",
+      "packages": [
+        "r-base"
+      ],
+      "exec": "foot -e R --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Science",
+        "Development"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kpat",
+      "name": "KPatience",
+      "summary": "KDE collection of classic solitaire card games including Klondike and Spider.",
+      "packages": [
+        "kpat"
+      ],
+      "exec": "kpat",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Game"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kmahjongg",
+      "name": "KMahjongg",
+      "summary": "Classic KDE mahjong solitaire tile-matching puzzle game.",
+      "packages": [
+        "kmahjongg"
+      ],
+      "exec": "kmahjongg",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Game"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "ksudoku",
+      "name": "KSudoku",
+      "summary": "KDE Sudoku puzzle generator and solver supporting 2D and 3D grids.",
+      "packages": [
+        "ksudoku"
+      ],
+      "exec": "ksudoku",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Game"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "knights",
+      "name": "Knights",
+      "summary": "KDE graphical chess board supporting local play and engines.",
+      "packages": [
+        "knights"
+      ],
+      "exec": "knights",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Game"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kblocks",
+      "name": "KBlocks",
+      "summary": "Classic falling-blocks arcade puzzle game from KDE Games.",
+      "packages": [
+        "kblocks"
+      ],
+      "exec": "kblocks",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Game"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kbreakout",
+      "name": "KBreakOut",
+      "summary": "Arcade brick-breaker game built with KDE Frameworks and Qt.",
+      "packages": [
+        "kbreakout"
+      ],
+      "exec": "kbreakout",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Game"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kdiamond",
+      "name": "KDiamond",
+      "summary": "Three-in-a-row jewel matching puzzle game for KDE.",
+      "packages": [
+        "kdiamond"
+      ],
+      "exec": "kdiamond",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Game"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kreversi",
+      "name": "KReversi",
+      "summary": "Classic KDE Othello/Reversi board strategy game.",
+      "packages": [
+        "kreversi"
+      ],
+      "exec": "kreversi",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Game"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "2048-qt",
+      "name": "2048-Qt",
+      "summary": "Clean Qt implementation of the popular 2048 sliding-tile puzzle.",
+      "packages": [
+        "2048-qt"
+      ],
+      "exec": "2048-qt",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Game"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "supertux",
+      "name": "SuperTux",
+      "summary": "Classic open-source 2D jump-and-run platformer starring Tux.",
+      "packages": [
+        "supertux"
+      ],
+      "exec": "supertux2",
+      "quirkProfile": "gl-wayland",
+      "categories": [
+        "Game"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "openttd",
+      "name": "OpenTTD",
+      "summary": "Open-source transport simulation game inspired by Transport Tycoon Deluxe.",
+      "packages": [
+        "openttd"
+      ],
+      "exec": "openttd",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Game"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "pingus",
+      "name": "Pingus",
+      "summary": "Open-source Lemmings-inspired puzzle game guiding penguins to safety.",
+      "packages": [
+        "pingus"
+      ],
+      "exec": "pingus",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Game"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "hedgewars",
+      "name": "Hedgewars",
+      "summary": "Turn-based artillery strategy game with comical hedgehog teams.",
+      "packages": [
+        "hedgewars"
+      ],
+      "exec": "hedgewars",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Game"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "neverball",
+      "name": "Neverball",
+      "summary": "3D rolling-ball obstacle course arcade game powered by OpenGL.",
+      "packages": [
+        "neverball"
+      ],
+      "exec": "neverball",
+      "quirkProfile": "gl-wayland",
+      "categories": [
+        "Game"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "mgba-qt",
+      "name": "mGBA",
+      "summary": "Accurate and fast Game Boy Advance emulator with a Qt desktop UI.",
+      "packages": [
+        "mgba-qt"
+      ],
+      "exec": "mgba-qt",
+      "quirkProfile": "qt-wayland",
+      "categories": [
+        "Game",
+        "Emulator"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "dosbox",
+      "name": "DOSBox",
+      "summary": "Open-source x86 MS-DOS emulator for running classic retro games and software.",
+      "packages": [
+        "dosbox"
+      ],
+      "exec": "dosbox",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Game",
+        "Emulator"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
     }
   ]
 }

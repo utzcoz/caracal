@@ -41,6 +41,19 @@ private val EXACT_LAUNCH_REWRITES =
         "mpv" to "mpv --player-operation-mode=pseudo-gui",
         "mc" to "mc --nosubshell",
         "foot -e mc" to "foot -e mc --nosubshell",
+        "xxdiff" to "xxdiff /etc/os-release /etc/hostname",
+        "screen" to
+            "mkdir -p \"\$HOME/.screen\" && chmod 700 \"\$HOME/.screen\" && " +
+                "printf 'startup_message off\\nhardstatus alwayslastline \"%%H | %%n %%t | %%c\"\\n' " +
+                "> \"\$HOME/.screen/.caracal-screenrc\" && " +
+                "export SCREENDIR=\"\$HOME/.screen\"; " +
+                "exec screen -c \"\$HOME/.screen/.caracal-screenrc\" -T xterm-256color",
+        "foot -e screen" to
+            "mkdir -p \"\$HOME/.screen\" && chmod 700 \"\$HOME/.screen\" && " +
+                "printf 'startup_message off\\nhardstatus alwayslastline \"%%H | %%n %%t | %%c\"\\n' " +
+                "> \"\$HOME/.screen/.caracal-screenrc\" && " +
+                "export SCREENDIR=\"\$HOME/.screen\"; " +
+                "exec foot -e screen -c \"\$HOME/.screen/.caracal-screenrc\" -T xterm-256color",
     )
 
 private fun execBasename(exec: String): String = exec.trim().substringBefore(' ').substringAfterLast('/')
@@ -61,7 +74,8 @@ internal fun resolveEffectiveLaunchExec(
 ): String {
     val trimmed = exec.trim()
     val quotedArgs = extraArgs.joinToString(" ") { AppStoreManager.shellQuote(it) }
-    val exactRewrite = EXACT_LAUNCH_REWRITES[trimmed]
+    val exactRewrite =
+        if (trimmed == "xxdiff" && extraArgs.isNotEmpty()) null else EXACT_LAUNCH_REWRITES[trimmed]
     return if (exactRewrite != null) {
         if (quotedArgs.isEmpty()) exactRewrite else "$exactRewrite $quotedArgs"
     } else {
@@ -86,8 +100,11 @@ private fun buildEffectiveExecForApp(
                 omitNoZygote = basename in ZYGOTE_REQUIRED_EXECUTABLES,
                 preferX11 = usesSoftwareX11Fallback(trimmed, hasHardwareVulkanIcd, hasXwayland),
             )
-        trimmed.startsWith("foot -e ") && (trimmed.contains(" --version") || trimmed.contains(" --help")) ->
-            "foot --hold -e " + execWithArgs.removePrefix("foot -e ")
+        trimmed.startsWith("foot -e ") &&
+            (trimmed.contains(" --version") ||
+                trimmed.contains(" -version") ||
+                trimmed.endsWith(" version") ||
+                trimmed.contains(" --help")) -> "foot --hold -e " + execWithArgs.removePrefix("foot -e ")
         basename in WINE_EXECUTABLES -> buildWineLaunchExec(execWithArgs)
         basename == "yakuake" -> buildYakuakeLaunchExec(execWithArgs)
         basename == "goldendict" ->
@@ -211,6 +228,23 @@ internal fun resolveQuirkLaunchEnv(
 
 private val APP_EXTRA_PACKAGES =
     mapOf(
+        "alacritty" to
+            listOf(
+                "libegl1",
+                "libgl1",
+                "libgles2",
+                "libgl1-mesa-dri",
+                "libwayland-cursor0",
+            ),
+        "kitty" to
+            listOf(
+                "libwayland-cursor0",
+                "libwayland-egl1",
+                "libegl1",
+                "libgl1",
+                "libgles2",
+                "libgl1-mesa-dri",
+            ),
         "labplot" to listOf("cantor-backend-python3"),
         "plasma-systemmonitor" to listOf("qml6-module-org-kde-coreaddons"),
         "elisa" to listOf("vlc-plugin-base"),

@@ -70,6 +70,11 @@ class RenderAndLaunchConfigTest {
         assertEquals("mpv --player-operation-mode=pseudo-gui", resolveEffectiveLaunchExec("mpv"))
         assertEquals("mpv --player-operation-mode=pseudo-gui", resolveEffectiveLaunchExec("  mpv  "))
         assertEquals("foot --hold -e git --version", resolveEffectiveLaunchExec("foot -e git --version"))
+        assertEquals(
+            "foot --hold -e ffmpeg -version",
+            resolveEffectiveLaunchExec("foot -e ffmpeg -version"),
+        )
+        assertEquals("foot --hold -e go version", resolveEffectiveLaunchExec("foot -e go version"))
         assertEquals("foot --hold -e tool --help", resolveEffectiveLaunchExec("foot -e tool --help"))
         assertEquals("foot -e vim", resolveEffectiveLaunchExec("foot -e vim"))
         assertEquals("libreoffice --nologo", resolveEffectiveLaunchExec("libreoffice"))
@@ -101,6 +106,55 @@ class RenderAndLaunchConfigTest {
                 "chromium --ozone-platform=wayland --no-sandbox --no-zygote --disable-gpu-sandbox " +
                     "--password-store=gnome-libsecret",
             ),
+        )
+    }
+
+    @Test
+    fun resolveNewCatalogAppLaunchRewritesAndExtraPackages() {
+        assertEquals(
+            "mkdir -p \"\$HOME/.screen\" && chmod 700 \"\$HOME/.screen\" && " +
+                "printf 'startup_message off\\nhardstatus alwayslastline \"%%H | %%n %%t | %%c\"\\n' " +
+                "> \"\$HOME/.screen/.caracal-screenrc\" && " +
+                "export SCREENDIR=\"\$HOME/.screen\"; " +
+                "exec screen -c \"\$HOME/.screen/.caracal-screenrc\" -T xterm-256color",
+            resolveEffectiveLaunchExec("screen"),
+        )
+        assertEquals(
+            "mkdir -p \"\$HOME/.screen\" && chmod 700 \"\$HOME/.screen\" && " +
+                "printf 'startup_message off\\nhardstatus alwayslastline \"%%H | %%n %%t | %%c\"\\n' " +
+                "> \"\$HOME/.screen/.caracal-screenrc\" && " +
+                "export SCREENDIR=\"\$HOME/.screen\"; " +
+                "exec foot -e screen -c \"\$HOME/.screen/.caracal-screenrc\" -T xterm-256color",
+            resolveEffectiveLaunchExec("foot -e screen"),
+        )
+        assertEquals("xxdiff /etc/os-release /etc/hostname", resolveEffectiveLaunchExec("xxdiff"))
+        assertEquals("xxdiff 'a' 'b'", resolveEffectiveLaunchExec("xxdiff", extraArgs = listOf("a", "b")))
+        val alacrittySpec =
+            CatalogManager.ResolvedAppSpec(
+                app =
+                    CatalogManager.CatalogApp("alacritty", "Alacritty", "", "alacritty", "1.0", "alacritty"),
+                hostArch = HostArchitecture.X86_64,
+                packages = listOf("alacritty"),
+                exec = "alacritty",
+                debUrl = null,
+            )
+        assertTrue(
+            resolveExtraRuntimePackages(alacrittySpec)
+                .containsAll(
+                    listOf("libegl1", "libgl1", "libgles2", "libgl1-mesa-dri", "libwayland-cursor0"),
+                ),
+        )
+        val kittySpec =
+            CatalogManager.ResolvedAppSpec(
+                app = CatalogManager.CatalogApp("kitty", "Kitty", "", "kitty", "1.0", "kitty"),
+                hostArch = HostArchitecture.X86_64,
+                packages = listOf("kitty"),
+                exec = "kitty",
+                debUrl = null,
+            )
+        assertTrue(
+            resolveExtraRuntimePackages(kittySpec)
+                .containsAll(listOf("libwayland-cursor0", "libwayland-egl1", "libegl1", "libgl1")),
         )
     }
 

@@ -947,6 +947,13 @@ try:
             install_pkgs.append("vlc-plugin-base")
 
         APP_EXTRA_OPT = {
+            "alacritty": [
+                "libegl1", "libgl1", "libgles2", "libgl1-mesa-dri", "libwayland-cursor0",
+            ],
+            "kitty": [
+                "libwayland-cursor0", "libwayland-egl1", "libegl1",
+                "libgl1", "libgles2", "libgl1-mesa-dri",
+            ],
             "bytedance-lark-stable": [
                 "libgtk-3-0t64", "libatk-bridge2.0-0t64", "libcups2t64", "libgbm1",
                 "libasound2t64", "libxkbcommon0", "libxcomposite1", "libxdamage1",

@@ -91,7 +91,7 @@ class CatalogAppRenderDeviceTest {
         assertNotNull("Timed out waiting for rendered window for '${app.id}'", initial)
         Thread.sleep(settleMs)
 
-        val capture = captureUntilValid(context, app.id, checkNotNull(initial), deadlineMs)
+        val capture = captureUntilValid(context, app.id, deadlineMs)
         val summary =
             "CARACAL_APP_RENDER_RESULT id=${app.id} ok=${capture.metrics.isValidRender()} " +
                 "title='${capture.candidate.window.title}' " +
@@ -107,31 +107,41 @@ class CatalogAppRenderDeviceTest {
     private fun captureUntilValid(
         context: Context,
         appId: String,
-        initial: RenderedCandidate,
         deadlineMs: Long,
     ): CaptureResult {
         var last: CaptureResult? = null
         var lastCopyResult = PixelCopy.ERROR_UNKNOWN
         do {
-            val candidate = selectBestRenderedWindow() ?: initial
-            val packed = CaracalHostNative.nativeGetWindowContentSize(candidate.window.token)
-            val contentW = (packed ushr CONTENT_SIZE_SHIFT).toInt()
-            val contentH = (packed and CONTENT_SIZE_MASK).toInt()
-            if (contentW > 0 && contentH > 0) {
-                val frames = CaracalHostNative.nativeGetFrameCount(candidate.window.token)
-                val attempt = captureAndSaveSurface(context, appId, candidate.surfaceView)
-                lastCopyResult = attempt.copyResult
-                val metrics = attempt.metrics
-                if (metrics != null) {
-                    val result = CaptureResult(candidate, contentW, contentH, frames, metrics)
-                    last = result
-                    if (metrics.isValidRender()) return result
+            for (candidate in selectRenderedWindows()) {
+                val (copyResult, capture) = attemptCaptureCandidate(context, appId, candidate)
+                lastCopyResult = copyResult
+                if (capture != null) {
+                    last = capture
+                    if (capture.metrics.isValidRender()) return capture
                 }
             }
             Thread.sleep(CAPTURE_RETRY_MS)
         } while (System.currentTimeMillis() < deadlineMs)
         return checkNotNull(last) {
             "PixelCopy failed for '$appId' until timeout (last code=$lastCopyResult)"
+        }
+    }
+
+    private fun attemptCaptureCandidate(
+        context: Context,
+        appId: String,
+        candidate: RenderedCandidate,
+    ): Pair<Int, CaptureResult?> {
+        val packed = CaracalHostNative.nativeGetWindowContentSize(candidate.window.token)
+        val contentW = (packed ushr CONTENT_SIZE_SHIFT).toInt()
+        val contentH = (packed and CONTENT_SIZE_MASK).toInt()
+        return if (contentW <= 0 || contentH <= 0) {
+            PixelCopy.ERROR_UNKNOWN to null
+        } else {
+            val frames = CaracalHostNative.nativeGetFrameCount(candidate.window.token)
+            val attempt = captureAndSaveSurface(context, appId, candidate.surfaceView)
+            val capture = attempt.metrics?.let { CaptureResult(candidate, contentW, contentH, frames, it) }
+            attempt.copyResult to capture
         }
     }
 
@@ -159,14 +169,14 @@ class CatalogAppRenderDeviceTest {
     private fun awaitRenderedWindow(timeoutMs: Long): RenderedCandidate? {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
-            val candidate = selectBestRenderedWindow()
+            val candidate = selectRenderedWindows().firstOrNull()
             if (candidate != null) return candidate
             Thread.sleep(POLL_MS)
         }
         return null
     }
 
-    private fun selectBestRenderedWindow(): RenderedCandidate? {
+    private fun selectRenderedWindows(): List<RenderedCandidate> {
         val candidates =
             CaracalHostService.activeWindows().mapNotNull { win ->
                 val trackedSize = CaracalWindowActivity.trackedSurfaces[win.token]
@@ -183,6 +193,7 @@ class CatalogAppRenderDeviceTest {
                         surfaceView != null &&
                         surfaceView.width > 0 &&
                         surfaceView.height > 0 &&
+                        surfaceView.holder.surface.isValid &&
                         frames >= MIN_FRAMES
                 if (ready) {
                     RenderedCandidate(win, checkNotNull(surfaceView), frames)
@@ -190,9 +201,9 @@ class CatalogAppRenderDeviceTest {
                     null
                 }
             }
-        return candidates.maxWithOrNull(
-            compareBy<RenderedCandidate> { it.window.width.toLong() * it.window.height.toLong() }
-                .thenBy { it.frames },
+        return candidates.sortedWith(
+            compareByDescending<RenderedCandidate> { it.window.width.toLong() * it.window.height.toLong() }
+                .thenByDescending { it.frames },
         )
     }
 
