@@ -383,7 +383,7 @@
     <string name="settings_folders_rw">讀寫</string>
     <string name="settings_folders_remove">移除</string>
     <string name="settings_backend_header">執行後端</string>
-    <string name="settings_backend_subtitle">選擇可用後端層級或預設使用 Tracebox。</string>
+    <string name="settings_backend_subtitle">桌面視窗預設由 Tracebox 執行。Shizuku 可提供幽靈程序限制緩解，AVF/Root 可在可用時執行診斷指令。</string>
     <string name="settings_backend_turnip_title">實驗性 Turnip 驅動</string>
     <string name="settings_backend_turnip_subtitle">可選啟用 Adreno KGSL 存取（預設關閉）。</string>
     <string name="settings_backend_unavailable">不可用</string>

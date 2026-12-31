@@ -390,7 +390,7 @@
     <string name="settings_folders_rw">Read/write</string>
     <string name="settings_folders_remove">Remove</string>
     <string name="settings_backend_header">Runtime Backend</string>
-    <string name="settings_backend_subtitle">Select an available backend tier or keep Tracebox.</string>
+    <string name="settings_backend_subtitle">Tracebox runs desktop windows by default. Shizuku adds Phantom Process relief, and AVF/Root execute diagnostics commands when available.</string>
     <string name="settings_backend_turnip_title">Experimental Turnip driver</string>
     <string name="settings_backend_turnip_subtitle">Opt-in Adreno KGSL access (off by default).</string>
     <string name="settings_backend_unavailable">Unavailable</string>

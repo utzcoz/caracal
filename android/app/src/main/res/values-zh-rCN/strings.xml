@@ -383,7 +383,7 @@
     <string name="settings_folders_rw">读写</string>
     <string name="settings_folders_remove">移除</string>
     <string name="settings_backend_header">运行后端</string>
-    <string name="settings_backend_subtitle">选择可用后端层级或默认使用 Tracebox。</string>
+    <string name="settings_backend_subtitle">桌面窗口默认由 Tracebox 运行。Shizuku 可提供幻影进程限制缓解，AVF/Root 可在可用时执行诊断命令。</string>
     <string name="settings_backend_turnip_title">实验性 Turnip 驱动</string>
     <string name="settings_backend_turnip_subtitle">可选启用 Adreno KGSL 访问（默认关闭）。</string>
     <string name="settings_backend_unavailable">不可用</string>

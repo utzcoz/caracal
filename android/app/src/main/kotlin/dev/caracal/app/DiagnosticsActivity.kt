@@ -59,6 +59,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.caracal.backend.api.BackendTier
+import dev.caracal.backend.api.SpawnSpec
 import dev.caracal.backend.tracebox.TraceboxBackend
 import dev.caracal.protocol.GuestPtyNative
 import java.io.File
@@ -230,7 +232,24 @@ class DiagnosticsActivity : ComponentActivity() {
                     onRunBridges = { runBridgesTest() },
                     onRunBackends = { runBackendsTest() },
                     onRunPty = { cmd ->
-                        executor.execute { runGuestPtyCommand(this, backend, cmd, ::appendLog) }
+                        executor.execute {
+                            val preferred = CapabilityPreferences.getPreferredBackendTier(applicationContext)
+                            val selected = BackendSelector(applicationContext).selectBest(preferred)
+                            if (selected.tier == BackendTier.AVF || selected.tier == BackendTier.ROOT_NS) {
+                                val rootfs = File(filesDir, "rootfs").absolutePath
+                                val spec =
+                                    SpawnSpec(
+                                        rootfsPath = rootfs,
+                                        command = listOf("/bin/sh", "-c", cmd),
+                                        fakeRoot = true,
+                                    )
+                                val res = selected.runCommand(spec)
+                                appendLog("[backend=${selected.tier.name}] exit=${res.exitCode}")
+                                if (res.output.isNotBlank()) appendLog(res.output.trimEnd())
+                            } else {
+                                runGuestPtyCommand(this, backend, cmd, ::appendLog)
+                            }
+                        }
                     },
                 )
             }
