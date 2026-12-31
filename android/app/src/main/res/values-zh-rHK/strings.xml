@@ -78,6 +78,8 @@
     <string name="uninstall_dialog_body">這會從你的 Linux 環境中移除已安裝的軟件包，主目錄中的個人檔案將會保留。</string>
     <string name="external_deb_dialog_title">從第三方來源安裝 %1$s？</string>
     <string name="external_deb_dialog_body">此應用程式將直接從 %1$s 下載官方 Debian 軟件庫以外的 Debian 軟件包。僅在你信任該廠商並同意其條款時繼續。</string>
+    <string name="external_deb_dialog_sha_verified">完整性：簽署目錄已固定 SHA-256 校驗值。</string>
+    <string name="external_deb_dialog_sha_unpinned">完整性提示：此廠商下載連結未列出固定的 SHA-256 校驗值。</string>
     <string name="external_deb_dialog_confirm">繼續安裝</string>
 
     <!-- Store & Categories -->
@@ -279,10 +281,12 @@
     <string name="store_op_apt_upgrade_failed">apt-get upgrade 失敗（結束碼=%1$d）</string>
     <string name="store_op_low_storage">可用儲存空間不足（可用 %1$d MB，最少需要 %2$d MB）。</string>
     <string name="store_op_external_deb_blocked">機構政策已停用第三方軟件包安裝。</string>
+    <string name="store_op_external_deb_unpinned">機構政策已封鎖未固定 SHA-256 校驗值的第三方軟件包（缺少 debSha256）。</string>
     <string name="mdm_disable_terminal_sudo">停用終端機 sudo 提權</string>
     <string name="mdm_disable_camera_bridge">停用客體相機橋接</string>
     <string name="mdm_disable_usb_bridge">停用客體 USB 橋接</string>
     <string name="mdm_disable_external_deb">停用第三方 .deb 安裝</string>
+    <string name="mdm_require_pinned_deb_sha256">要求第三方 .deb 安裝固定 SHA-256</string>
     <string name="mdm_custom_catalog_url">自訂簽章目錄 URL（HTTPS）</string>
     <string name="mdm_custom_update_url">自訂簽章更新清單 URL（HTTPS）</string>
     <string name="mdm_custom_apt_mirror">自訂 Debian APT 鏡像 URL</string>

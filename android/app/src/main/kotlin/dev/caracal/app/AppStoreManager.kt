@@ -1075,14 +1075,21 @@ private object StorePackages {
         }
         return try {
             if (spec.debUrl != null) {
-                if (EnterprisePolicyManager.readPolicy(env.appContext).disableExternalDeb) {
-                    StoreOpResult(
-                        success = false,
-                        exitCode = -1,
-                        message = env.appContext.getString(R.string.store_op_external_deb_blocked),
-                    )
-                } else {
-                    installFromDebUrl(env, spec, onOutput)
+                val policy = EnterprisePolicyManager.readPolicy(env.appContext)
+                when {
+                    policy.disableExternalDeb ->
+                        StoreOpResult(
+                            success = false,
+                            exitCode = -1,
+                            message = env.appContext.getString(R.string.store_op_external_deb_blocked),
+                        )
+                    policy.requirePinnedDebSha256 && spec.debSha256.isNullOrBlank() ->
+                        StoreOpResult(
+                            success = false,
+                            exitCode = -1,
+                            message = env.appContext.getString(R.string.store_op_external_deb_unpinned),
+                        )
+                    else -> installFromDebUrl(env, spec, onOutput)
                 }
             } else {
                 installViaApt(env, spec, onOutput)

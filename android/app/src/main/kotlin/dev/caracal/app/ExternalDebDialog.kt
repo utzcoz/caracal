@@ -1,5 +1,6 @@
 package dev.caracal.app
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -22,6 +23,7 @@ import androidx.compose.ui.unit.dp
 internal fun ExternalDebInstallConfirmationDialog(
     app: CatalogManager.CatalogApp,
     vendorHost: String,
+    hasPinnedSha256: Boolean = false,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -37,8 +39,27 @@ internal fun ExternalDebInstallConfirmationDialog(
         },
         title = { Text(text = stringResource(R.string.external_deb_dialog_title, app.name)) },
         text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(text = stringResource(R.string.external_deb_dialog_body, vendorHost))
+                val shaRes =
+                    if (hasPinnedSha256) {
+                        R.string.external_deb_dialog_sha_verified
+                    } else {
+                        R.string.external_deb_dialog_sha_unpinned
+                    }
+                Text(
+                    text = stringResource(shaRes),
+                    style = MaterialTheme.typography.bodySmall,
+                    color =
+                        if (hasPinnedSha256) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                )
             }
         },
         dismissButton = {

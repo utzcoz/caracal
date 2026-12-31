@@ -171,6 +171,7 @@ internal fun StoreScreen(
         ExternalDebInstallConfirmationDialog(
             app = app,
             vendorHost = vendorHost,
+            hasPinnedSha256 = !app.resolveFor(hostArch).debSha256.isNullOrBlank(),
             onDismiss = { pendingExternalInstall = null },
             onConfirm = {
                 pendingExternalInstall = null

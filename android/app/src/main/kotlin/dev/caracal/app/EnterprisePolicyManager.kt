@@ -14,6 +14,7 @@ internal data class EnterprisePolicy(
     val disableCameraBridge: Boolean = false,
     val disableUsbBridge: Boolean = false,
     val disableExternalDeb: Boolean = false,
+    val requirePinnedDebSha256: Boolean = false,
     val customCatalogUrl: String = "",
     val customUpdateUrl: String = "",
     val customAptMirror: String = "",
@@ -24,6 +25,7 @@ internal object EnterprisePolicyManager {
     const val KEY_DISABLE_CAMERA_BRIDGE = "policy_disable_camera_bridge"
     const val KEY_DISABLE_USB_BRIDGE = "policy_disable_usb_bridge"
     const val KEY_DISABLE_EXTERNAL_DEB = "policy_disable_external_deb"
+    const val KEY_REQUIRE_PINNED_DEB_SHA256 = "policy_require_pinned_deb_sha256"
     const val KEY_CUSTOM_CATALOG_URL = "policy_custom_catalog_url"
     const val KEY_CUSTOM_UPDATE_URL = "policy_custom_update_url"
     const val KEY_CUSTOM_APT_MIRROR = "policy_custom_apt_mirror"
@@ -47,6 +49,7 @@ internal object EnterprisePolicyManager {
                 disableCameraBridge = bundle.getBoolean(KEY_DISABLE_CAMERA_BRIDGE, false),
                 disableUsbBridge = bundle.getBoolean(KEY_DISABLE_USB_BRIDGE, false),
                 disableExternalDeb = bundle.getBoolean(KEY_DISABLE_EXTERNAL_DEB, false),
+                requirePinnedDebSha256 = bundle.getBoolean(KEY_REQUIRE_PINNED_DEB_SHA256, false),
                 customCatalogUrl = catalog,
                 customUpdateUrl = update,
                 customAptMirror = mirror,

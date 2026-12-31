@@ -21,6 +21,11 @@
         android:restrictionType="bool"
         android:defaultValue="false" />
     <restriction
+        android:key="policy_require_pinned_deb_sha256"
+        android:title="@string/mdm_require_pinned_deb_sha256"
+        android:restrictionType="bool"
+        android:defaultValue="false" />
+    <restriction
         android:key="policy_custom_catalog_url"
         android:title="@string/mdm_custom_catalog_url"
         android:restrictionType="string"

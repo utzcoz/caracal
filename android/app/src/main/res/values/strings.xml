@@ -80,6 +80,8 @@
     <string name="uninstall_dialog_body">This removes the installed package from your Linux environment. Personal files in your home folder are preserved.</string>
     <string name="external_deb_dialog_title">Install %1$s from third-party source?</string>
     <string name="external_deb_dialog_body">This app downloads a Debian package directly from %1$s outside official Debian repositories. Only continue if you trust the vendor and agree to their terms.</string>
+    <string name="external_deb_dialog_sha_verified">Integrity: SHA-256 digest is pinned in the signed catalog.</string>
+    <string name="external_deb_dialog_sha_unpinned">Integrity notice: no pinned SHA-256 digest is listed for this vendor download.</string>
     <string name="external_deb_dialog_confirm">Continue install</string>
 
     <!-- Store & Categories -->
@@ -290,10 +292,12 @@
     <string name="store_op_apt_upgrade_failed">apt-get upgrade failed (exit=%1$d)</string>
     <string name="store_op_low_storage">Not enough free storage (%1$d MB available, %2$d MB required).</string>
     <string name="store_op_external_deb_blocked">Third-party package installs are disabled by organization policy.</string>
+    <string name="store_op_external_deb_unpinned">Unpinned third-party packages are blocked by organization policy (missing debSha256).</string>
     <string name="mdm_disable_terminal_sudo">Disable terminal sudo elevation</string>
     <string name="mdm_disable_camera_bridge">Disable guest camera bridge</string>
     <string name="mdm_disable_usb_bridge">Disable guest USB bridge</string>
     <string name="mdm_disable_external_deb">Disable third-party .deb installs</string>
+    <string name="mdm_require_pinned_deb_sha256">Require pinned SHA-256 for third-party .deb installs</string>
     <string name="mdm_custom_catalog_url">Custom signed catalog URL (HTTPS)</string>
     <string name="mdm_custom_update_url">Custom signed update manifest URL (HTTPS)</string>
     <string name="mdm_custom_apt_mirror">Custom Debian APT mirror URL</string>
