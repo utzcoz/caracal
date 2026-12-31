@@ -37,6 +37,11 @@ val hasReleaseSigning =
         releaseKeyAlias.isNotEmpty() &&
         releaseKeyPassword.isNotEmpty()
 
+val defaultUpdateUrl =
+    System.getenv("CARACAL_DEFAULT_UPDATE_URL")?.trim().orEmpty().replace("\\", "\\\\").replace("\"", "\\\"")
+val defaultCatalogUrl =
+    System.getenv("CARACAL_DEFAULT_CATALOG_URL")?.trim().orEmpty().replace("\\", "\\\\").replace("\"", "\\\"")
+
 android {
     namespace = "dev.caracal.app"
     compileSdk = 37
@@ -47,6 +52,8 @@ android {
         targetSdk = 37
         versionCode = releaseVersionCode
         versionName = releaseVersionName
+        buildConfigField("String", "DEFAULT_UPDATE_URL", "\"$defaultUpdateUrl\"")
+        buildConfigField("String", "DEFAULT_CATALOG_URL", "\"$defaultCatalogUrl\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

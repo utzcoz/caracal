@@ -2,12 +2,10 @@ package dev.caracal.backend.tracebox
 
 import android.content.Context
 import dev.caracal.protocol.Ed25519Keyring
+import dev.caracal.protocol.HttpsBoundedFetcher
 import dev.caracal.protocol.ManifestFreshnessPolicy
 import java.io.IOException
-import java.net.HttpURLConnection
 import java.net.URI
-import java.net.URL
-import java.util.Locale
 
 data class SignedArtifactEntry(
     val format: String,
@@ -187,70 +185,15 @@ object RootfsManifest {
 }
 
 internal object ManifestHttpsFetcher {
-    private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 20_000
-    private const val MAX_REDIRECTS = 5
-    private const val HTTP_OK_START = 200
-    private const val HTTP_OK_END = 299
-    private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
 
-    fun requireHttps(rawUrl: String): URI {
-        val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: throw IOException("Invalid URL: $rawUrl")
-        if (uri.scheme?.lowercase(Locale.ROOT) != "https" || uri.host.isNullOrBlank()) {
-            throw IOException("Refusing non-HTTPS URL: $rawUrl")
-        }
-        return uri
-    }
+    fun requireHttps(rawUrl: String): URI = HttpsBoundedFetcher.requireAllowedUri(rawUrl)
 
-    fun resolveRedirect(currentUrl: String, location: String?): String {
-        val target = location?.trim().orEmpty()
-        if (target.isEmpty()) throw IOException("Redirect missing Location header")
-        val resolved = requireHttps(currentUrl).resolve(target).toString()
-        requireHttps(resolved)
-        return resolved
-    }
+    fun resolveRedirect(currentUrl: String, location: String?): String =
+        HttpsBoundedFetcher.resolveRedirect(currentUrl, location)
 
-    fun readBoundedHttps(initialUrl: String, maxBytes: Int): ByteArray {
-        var current = initialUrl
-        for (hop in 0..MAX_REDIRECTS) {
-            requireHttps(current)
-            val conn =
-                (URL(current).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = CONNECT_TIMEOUT_MS
-                    readTimeout = READ_TIMEOUT_MS
-                    instanceFollowRedirects = false
-                }
-            val (nextUrl, body) = readStep(conn, current, maxBytes)
-            if (body != null) return body
-            current = requireNotNull(nextUrl)
-        }
-        throw IOException("Too many redirects fetching $initialUrl")
-    }
-
-    private fun readStep(
-        conn: HttpURLConnection,
-        current: String,
-        maxBytes: Int,
-    ): Pair<String?, ByteArray?> =
-        try {
-            val code = conn.responseCode
-            if (code in REDIRECT_CODES) {
-                resolveRedirect(current, conn.getHeaderField("Location")) to null
-            } else {
-                null to readOkBody(conn, code, maxBytes)
-            }
-        } finally {
-            conn.disconnect()
-        }
-
-    private fun readOkBody(conn: HttpURLConnection, code: Int, maxBytes: Int): ByteArray {
-        if (code !in HTTP_OK_START..HTTP_OK_END) throw IOException("HTTP $code")
-        return conn.inputStream.use { input ->
-            val data = input.readNBytes(maxBytes + 1)
-            if (data.size > maxBytes) throw IOException("Manifest exceeds $maxBytes bytes")
-            data
-        }
-    }
+    fun readBoundedHttps(initialUrl: String, maxBytes: Int): ByteArray =
+        HttpsBoundedFetcher.readBoundedHttps(initialUrl, maxBytes, readTimeoutMs = READ_TIMEOUT_MS)
 }
 
 private object RootfsManifestParser {

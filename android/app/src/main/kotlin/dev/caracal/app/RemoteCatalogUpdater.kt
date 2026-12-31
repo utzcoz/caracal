@@ -5,12 +5,11 @@ import android.system.Os
 import android.system.OsConstants
 import dev.caracal.backend.tracebox.DebianMirrorSelection
 import dev.caracal.protocol.Ed25519Keyring
+import dev.caracal.protocol.HttpsBoundedFetcher
 import dev.caracal.protocol.ManifestFreshnessPolicy
 import java.io.File
 import java.io.IOException
-import java.net.HttpURLConnection
 import java.net.URI
-import java.net.URL
 
 internal object RemoteCatalogUpdater {
     private const val CACHE_DIR_NAME = "catalog"
@@ -18,10 +17,7 @@ internal object RemoteCatalogUpdater {
     private const val SIG_FILE_NAME = "catalog.sig"
     private const val MAX_CATALOG_BYTES = 2 * 1024 * 1024
     private const val MAX_SIG_BYTES = 4096
-    private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
-    private const val HTTP_OK_START = 200
-    private const val HTTP_OK_END = 299
     private val OWNER_RW_MODE = OsConstants.S_IRUSR or OsConstants.S_IWUSR
 
     fun loadCachedVerifiedCatalog(
@@ -65,11 +61,21 @@ internal object RemoteCatalogUpdater {
         catalog
     }
 
+    fun resolveCatalogUrl(
+        context: Context,
+        defaultUrl: String = BuildConfig.DEFAULT_CATALOG_URL,
+    ): String {
+        val policyUrl = EnterprisePolicyManager.readPolicy(context).customCatalogUrl
+        val candidate = if (policyUrl.isNotEmpty()) policyUrl else defaultUrl.trim()
+        val uri = runCatching { URI(candidate) }.getOrNull()
+        return if (uri?.scheme?.lowercase() == "https" && !uri.host.isNullOrBlank()) candidate else ""
+    }
+
     fun refreshFromPolicyIfConfigured(
         context: Context,
         mirrorSelection: DebianMirrorSelection,
     ): CatalogManager.VerifiedCatalog? {
-        val url = EnterprisePolicyManager.readPolicy(context).customCatalogUrl
+        val url = resolveCatalogUrl(context)
         return if (url.isEmpty()) {
             null
         } else {
@@ -143,32 +149,15 @@ internal object RemoteCatalogUpdater {
         val errors = mutableListOf<String>()
         for (candidate in MesaPackDownloader.resolveCandidateUrls(url, mirrorSelection)) {
             try {
-                return readSingleHttps(candidate, maxBytes)
+                return HttpsBoundedFetcher.readBoundedHttps(
+                    candidate,
+                    maxBytes,
+                    readTimeoutMs = READ_TIMEOUT_MS,
+                )
             } catch (e: IOException) {
                 errors.add("$candidate: ${e.message}")
             }
         }
         throw IOException("Failed to fetch $url: ${errors.joinToString("; ")}")
-    }
-
-    private fun readSingleHttps(candidate: String, maxBytes: Int): ByteArray {
-        requireHttps(candidate)
-        val conn =
-            (URL(candidate).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-            }
-        return try {
-            val code = conn.responseCode
-            if (code !in HTTP_OK_START..HTTP_OK_END) throw IOException("HTTP $code")
-            conn.inputStream.use { input ->
-                val raw = input.readNBytes(maxBytes + 1)
-                if (raw.size > maxBytes) throw IOException("Response exceeds $maxBytes bytes")
-                raw
-            }
-        } finally {
-            conn.disconnect()
-        }
     }
 }

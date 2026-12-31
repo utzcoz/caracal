@@ -6,12 +6,10 @@ import androidx.core.content.FileProvider
 import dev.caracal.backend.tracebox.ChunkedDownloadSpec
 import dev.caracal.backend.tracebox.ResumableChunkedDownloader
 import dev.caracal.protocol.Ed25519Keyring
+import dev.caracal.protocol.HttpsBoundedFetcher
 import dev.caracal.protocol.ManifestFreshnessPolicy
 import java.io.File
-import java.io.IOException
-import java.net.HttpURLConnection
 import java.net.URI
-import java.net.URL
 
 data class AppUpdateArtifact(
     val url: String,
@@ -31,10 +29,7 @@ internal object AppUpdateChecker {
     const val MAX_APK_BYTES: Long = 256L * 1024L * 1024L
     private const val MAX_MANIFEST_BYTES = 64 * 1024
     private const val MAX_SIG_BYTES = 4096
-    private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
-    private const val HTTP_OK_START = 200
-    private const val HTTP_OK_END = 299
     private val SHA256_REGEX = Regex("^[0-9a-fA-F]{64}$")
 
     fun parseUpdateManifest(jsonText: String): AppUpdateManifest {
@@ -107,8 +102,15 @@ internal object AppUpdateChecker {
         verifyAndFilterUpdate(manifestBytes, sigValue, keyring, currentVersionCode, nowEpochMs)
     }
 
+    fun resolveUpdateUrl(context: Context, defaultUrl: String = BuildConfig.DEFAULT_UPDATE_URL): String {
+        val policyUrl = EnterprisePolicyManager.readPolicy(context).customUpdateUrl
+        val candidate = if (policyUrl.isNotEmpty()) policyUrl else defaultUrl.trim()
+        val uri = runCatching { URI(candidate) }.getOrNull()
+        return if (uri?.scheme?.lowercase() == "https" && !uri.host.isNullOrBlank()) candidate else ""
+    }
+
     fun checkPolicyUpdate(context: Context): AppUpdateManifest? {
-        val url = EnterprisePolicyManager.readPolicy(context).customUpdateUrl
+        val url = resolveUpdateUrl(context)
         return if (url.isEmpty()) {
             null
         } else {
@@ -166,31 +168,6 @@ internal object AppUpdateChecker {
         return AppUpdateArtifact(url = url, sha256 = sha256, sizeBytes = sizeBytes)
     }
 
-    private fun fetchBoundedHttps(url: String, maxBytes: Int): ByteArray {
-        val uri = runCatching { URI(url.trim()) }.getOrNull()
-        if (uri?.scheme?.lowercase() != "https" || uri.host.isNullOrBlank()) {
-            throw IOException("Refusing non-HTTPS update URL: $url")
-        }
-        val conn =
-            (URL(url).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-            }
-        return try {
-            readBoundedResponse(conn, maxBytes)
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    private fun readBoundedResponse(conn: HttpURLConnection, maxBytes: Int): ByteArray {
-        val code = conn.responseCode
-        if (code !in HTTP_OK_START..HTTP_OK_END) throw IOException("HTTP $code")
-        return conn.inputStream.use { input ->
-            val raw = input.readNBytes(maxBytes + 1)
-            if (raw.size > maxBytes) throw IOException("Response exceeds $maxBytes bytes")
-            raw
-        }
-    }
+    private fun fetchBoundedHttps(url: String, maxBytes: Int): ByteArray =
+        HttpsBoundedFetcher.readBoundedHttps(url, maxBytes, readTimeoutMs = READ_TIMEOUT_MS)
 }

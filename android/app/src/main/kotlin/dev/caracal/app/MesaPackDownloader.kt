@@ -7,13 +7,10 @@ import dev.caracal.backend.tracebox.DebianMirrorSelection
 import dev.caracal.backend.tracebox.ResumableChunkedDownloader
 import dev.caracal.backend.tracebox.RootfsManifest
 import dev.caracal.protocol.Ed25519Keyring
+import dev.caracal.protocol.HttpsBoundedFetcher
 import dev.caracal.protocol.ManifestFreshnessPolicy
 import java.io.File
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URI
-import java.net.URL
-import java.util.Locale
 
 internal data class MesaRemoteManifest(
     val version: String,
@@ -166,7 +163,7 @@ internal object MesaPackDownloader {
     }
 
     internal fun resolveHttpsRedirect(currentUrl: String, location: String?): String =
-        MesaHttpsFetcher.resolveRedirect(currentUrl, location)
+        HttpsBoundedFetcher.resolveRedirect(currentUrl, location)
 
     private fun fetchBoundedBytes(
         url: String,
@@ -176,7 +173,12 @@ internal object MesaPackDownloader {
         val errors = mutableListOf<String>()
         for (candidate in resolveCandidateUrls(url, mirrorSelection)) {
             try {
-                return MesaHttpsFetcher.readBoundedHttps(candidate, MAX_MANIFEST_BYTES, allowLoopbackHttp)
+                return HttpsBoundedFetcher.readBoundedHttps(
+                    candidate,
+                    MAX_MANIFEST_BYTES,
+                    allowLoopbackHttp = allowLoopbackHttp,
+                    readTimeoutMs = 120_000,
+                )
             } catch (e: IOException) {
                 errors.add("$candidate: ${e.message}")
             }
@@ -186,85 +188,4 @@ internal object MesaPackDownloader {
 
     private fun extractString(json: String, key: String): String =
         Regex(""""$key"\s*:\s*"([^"]*)"""").find(json)?.groupValues?.get(1).orEmpty()
-}
-
-private object MesaHttpsFetcher {
-    private const val CONNECT_TIMEOUT_MS = 15_000
-    private const val READ_TIMEOUT_MS = 120_000
-    private const val MAX_REDIRECTS = 5
-    private const val HTTP_OK_START = 200
-    private const val HTTP_OK_END = 299
-    private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
-
-    fun resolveRedirect(
-        currentUrl: String,
-        location: String?,
-        allowLoopbackHttp: Boolean = false,
-    ): String {
-        val target = location?.trim().orEmpty()
-        if (target.isEmpty()) throw IOException("Redirect missing Location header")
-        val resolved = requireAllowedUri(currentUrl, allowLoopbackHttp).resolve(target).toString()
-        requireAllowedUri(resolved, allowLoopbackHttp)
-        return resolved
-    }
-
-    fun readBoundedHttps(
-        initialUrl: String,
-        maxBytes: Int,
-        allowLoopbackHttp: Boolean = false,
-    ): ByteArray {
-        var current = initialUrl
-        for (hop in 0..MAX_REDIRECTS) {
-            requireAllowedUri(current, allowLoopbackHttp)
-            val conn =
-                (URL(current).openConnection() as HttpURLConnection).apply {
-                    instanceFollowRedirects = false
-                    connectTimeout = CONNECT_TIMEOUT_MS
-                    readTimeout = READ_TIMEOUT_MS
-                }
-            val (nextUrl, body) = readStep(conn, current, maxBytes, allowLoopbackHttp)
-            if (body != null) return body
-            current = requireNotNull(nextUrl)
-        }
-        throw IOException("Too many redirects fetching $initialUrl")
-    }
-
-    private fun readStep(
-        conn: HttpURLConnection,
-        current: String,
-        maxBytes: Int,
-        allowLoopbackHttp: Boolean,
-    ): Pair<String?, ByteArray?> =
-        try {
-            val code = conn.responseCode
-            if (code in REDIRECT_CODES) {
-                resolveRedirect(current, conn.getHeaderField("Location"), allowLoopbackHttp) to null
-            } else {
-                null to readOkBody(conn, code, maxBytes)
-            }
-        } finally {
-            conn.disconnect()
-        }
-
-    private fun readOkBody(conn: HttpURLConnection, code: Int, maxBytes: Int): ByteArray {
-        if (code !in HTTP_OK_START..HTTP_OK_END) throw IOException("HTTP $code")
-        return conn.inputStream.use { input ->
-            val raw = input.readNBytes(maxBytes + 1)
-            if (raw.size > maxBytes) throw IOException("Response exceeds $maxBytes bytes")
-            raw
-        }
-    }
-
-    private fun requireAllowedUri(rawUrl: String, allowLoopbackHttp: Boolean): URI {
-        val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: throw IOException("Invalid URL: $rawUrl")
-        val scheme = uri.scheme?.lowercase(Locale.ROOT)
-        val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
-        val isLoopback = host == "127.0.0.1" || host == "localhost" || host == "::1"
-        val allowed =
-            host.isNotBlank() && (scheme == "https" || (allowLoopbackHttp && isLoopback && scheme == "http"))
-        if (!allowed) {
-            throw IOException("Refusing non-HTTPS Mesa URL: $rawUrl")
-        }
-        return uri
-    }
 }

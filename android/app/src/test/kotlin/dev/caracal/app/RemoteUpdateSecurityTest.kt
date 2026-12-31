@@ -180,4 +180,19 @@ class RemoteUpdateSecurityTest {
         val rootfsPub = File(preDir, "rootfs-pubkey.ed25519").readText().trim()
         assertTrue(rootfsKeyring.keysById.values.contains(rootfsPub))
     }
+
+    @Test
+    fun defaultEndpointsRespectHttpsAndPolicyPrecedence() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        assertEquals("", AppUpdateChecker.resolveUpdateUrl(ctx, "http://insecure.example/update.json"))
+        assertEquals(
+            "https://updates.example/manifest.json",
+            AppUpdateChecker.resolveUpdateUrl(ctx, "https://updates.example/manifest.json"),
+        )
+        assertEquals("", RemoteCatalogUpdater.resolveCatalogUrl(ctx, "http://insecure.example/cat.json"))
+        assertEquals(
+            "https://catalog.example/catalog.json",
+            RemoteCatalogUpdater.resolveCatalogUrl(ctx, "https://catalog.example/catalog.json"),
+        )
+    }
 }
