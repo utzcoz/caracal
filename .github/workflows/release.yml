@@ -159,7 +159,11 @@ jobs:
             "${ANDROID_HOME}/build-tools/37.0.0/apksigner" verify --verbose --print-certs "${apk}"
             local entries
             entries="$(unzip -l "${apk}")"
-            for required in "$@" "assets/licenses/APACHE-2.0.txt" "assets/licenses/NOTICE.txt"; do
+            for required in "$@" \
+              "assets/catalog/keyring.json" \
+              "assets/rootfs/rootfs-keyring.json" \
+              "assets/licenses/APACHE-2.0.txt" \
+              "assets/licenses/NOTICE.txt"; do
               if ! grep -q "${required}" <<<"${entries}"; then
                 echo "::error::Release APK ${apk} is missing ${required}"
                 exit 1
@@ -184,6 +188,27 @@ jobs:
             "assets/guest-bins/amd64/usr/local/bin/caracal-compositor"
           (cd release-dist && sha256sum caracal-* > SHA256SUMS.txt)
           cat release-dist/SHA256SUMS.txt
+      - name: Stage R8 mapping and native debug symbols
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p release-symbols/arm64-v8a release-symbols/x86_64
+          if [ -f android/app/build/outputs/mapping/release/mapping.txt ]; then
+            cp android/app/build/outputs/mapping/release/mapping.txt \
+              "release-symbols/caracal-${VERSION}-r8-mapping.txt"
+          fi
+          for f in target/aarch64-linux-android/release/libcaracal_*.so; do
+            [ -f "$f" ] && cp "$f" release-symbols/arm64-v8a/
+          done
+          for f in target/x86_64-linux-android/release/libcaracal_*.so; do
+            [ -f "$f" ] && cp "$f" release-symbols/x86_64/
+          done
+          ls -laR release-symbols
+      - name: Upload private release symbols artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: caracal-${{ github.ref_name }}-symbols
+          path: release-symbols/
+          retention-days: 90
       - name: Generate release notes against previous stable release
         run: |
           ./scripts/generate-release-notes.sh \
