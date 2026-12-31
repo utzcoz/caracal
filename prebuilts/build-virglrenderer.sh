@@ -321,8 +321,22 @@ fi
 
 OUT_VTEST="${OUT_DIR}/libcaracal_virgl_server.so"
 OUT_RENDER="${OUT_DIR}/libcaracal_virgl_render_server.so"
+SYMBOLS_DIR="${OUT_DIR}/symbols"
+mkdir -p "${SYMBOLS_DIR}"
+cp -f "${VTEST_BIN}" "${SYMBOLS_DIR}/libcaracal_virgl_server.so"
+cp -f "${RENDER_BIN}" "${SYMBOLS_DIR}/libcaracal_virgl_render_server.so"
 cp -f "${VTEST_BIN}" "${OUT_VTEST}"
 cp -f "${RENDER_BIN}" "${OUT_RENDER}"
+
+STRIP_BIN=""
+if [[ "${TARGET}" == android-* && -x "${TOOLCHAIN}/bin/llvm-strip" ]]; then
+    STRIP_BIN="${TOOLCHAIN}/bin/llvm-strip"
+elif command -v strip >/dev/null 2>&1; then
+    STRIP_BIN="$(command -v strip)"
+fi
+if [[ -n "${STRIP_BIN}" ]]; then
+    "${STRIP_BIN}" --strip-unneeded "${OUT_VTEST}" "${OUT_RENDER}"
+fi
 chmod 0755 "${OUT_VTEST}" "${OUT_RENDER}"
 
 if [[ -z "${READELF_BIN}" ]]; then

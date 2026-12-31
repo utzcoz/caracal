@@ -135,6 +135,7 @@ jobs:
           path: |
             prebuilts/out/virglrenderer-${{ matrix.target }}/libcaracal_virgl_server.so
             prebuilts/out/virglrenderer-${{ matrix.target }}/libcaracal_virgl_render_server.so
+            prebuilts/out/virglrenderer-${{ matrix.target }}/symbols/*
             prebuilts/out/virglrenderer-${{ matrix.target }}/SHA256SUMS
 
   release:
@@ -257,10 +258,25 @@ jobs:
           cp android/app/build/outputs/apk/release/app-universal-release.apk "${UNIV_APK}"
           cp android/app/build/outputs/apk/release/app-arm64-v8a-release.apk "${ARM64_APK}"
           cp android/app/build/outputs/apk/release/app-x86_64-release.apk "${X64_APK}"
+          ZIPALIGN="${ANDROID_HOME}/build-tools/37.0.0/zipalign"
+          APKSIGNER="${ANDROID_HOME}/build-tools/37.0.0/apksigner"
+          python3 scripts/prune-split-apk-assets.py --apk "${ARM64_APK}" --abi arm64-v8a --zipalign "${ZIPALIGN}"
+          python3 scripts/prune-split-apk-assets.py --apk "${X64_APK}" --abi x86_64 --zipalign "${ZIPALIGN}"
+          for split in "${ARM64_APK}" "${X64_APK}"; do
+            "${APKSIGNER}" sign \
+              --ks "${RUNNER_TEMP}/caracal-release.p12" \
+              --ks-pass "pass:${ANDROID_KEYSTORE_PASSWORD}" \
+              --ks-key-alias "${ANDROID_KEY_ALIAS}" \
+              --key-pass "pass:${ANDROID_KEY_PASSWORD}" \
+              --v1-signing-enabled false \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              "${split}"
+          done
           verify_apk() {
             local apk="$1"
             shift
-            "${ANDROID_HOME}/build-tools/37.0.0/apksigner" verify --verbose --print-certs "${apk}"
+            "${APKSIGNER}" verify --verbose --print-certs "${apk}"
             local entries
             entries="$(unzip -l "${apk}")"
             for required in "$@" \
@@ -296,12 +312,20 @@ jobs:
             "lib/arm64-v8a/libcaracal_virgl_render_server.so" \
             "assets/guest-bins/arm64/usr/local/bin/caracal-compositor" \
             "assets/mesa/arm64/mesa-pack.tgz"
+          if unzip -l "${ARM64_APK}" | grep -qE 'assets/(mesa|guest-bins)/amd64/'; then
+            echo "::error::arm64-v8a split APK must not carry amd64 assets"
+            exit 1
+          fi
           verify_apk "${X64_APK}" \
             "lib/x86_64/libcaracal_tracebox.so" \
             "lib/x86_64/libcaracal_virgl_server.so" \
             "lib/x86_64/libcaracal_virgl_render_server.so" \
             "assets/guest-bins/amd64/usr/local/bin/caracal-compositor" \
             "assets/mesa/amd64/mesa-pack.tgz"
+          if unzip -l "${X64_APK}" | grep -qE 'assets/(mesa|guest-bins)/arm64/'; then
+            echo "::error::x86_64 split APK must not carry arm64 assets"
+            exit 1
+          fi
           (cd release-dist && sha256sum caracal-* > SHA256SUMS.txt)
           cat release-dist/SHA256SUMS.txt
       - name: Stage R8 mapping and native debug symbols
@@ -312,10 +336,12 @@ jobs:
             cp android/app/build/outputs/mapping/release/mapping.txt \
               "release-symbols/caracal-${VERSION}-r8-mapping.txt"
           fi
-          for f in target/aarch64-linux-android/release/libcaracal_*.so; do
+          for f in target/aarch64-linux-android/release/libcaracal_*.so \
+            prebuilts/out/virglrenderer-android-arm64/symbols/libcaracal_virgl_*.so; do
             [ -f "$f" ] && cp "$f" release-symbols/arm64-v8a/
           done
-          for f in target/x86_64-linux-android/release/libcaracal_*.so; do
+          for f in target/x86_64-linux-android/release/libcaracal_*.so \
+            prebuilts/out/virglrenderer-android-x86_64/symbols/libcaracal_virgl_*.so; do
             [ -f "$f" ] && cp "$f" release-symbols/x86_64/
           done
           ls -laR release-symbols
