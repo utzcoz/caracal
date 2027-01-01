@@ -43,8 +43,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 const MAX_SHEBANG_DEPTH: usize = 4;
-const MAX_EXEC_ARGS: usize = 256;
-const MAX_EXEC_SCRATCH: usize = 65536;
+const MAX_EXEC_ARGS: usize = 4096;
+const MAX_EXEC_SCRATCH: usize = 262_144;
 
 const ELFMAG: [u8; 4] = [0x7f, b'E', b'L', b'F'];
 const ELFCLASS64: u8 = 2;
@@ -407,8 +407,14 @@ fn is_android_selinux_blocked_stat_norm_path(norm: &[u8]) -> bool {
         || norm.starts_with(b"/proc/asound/")
         || norm == b"/proc/bus/pci"
         || norm.starts_with(b"/proc/bus/pci/")
+        || norm == b"/proc/cgroups"
         || norm == b"/proc/modules"
+        || norm == b"/proc/sys/fs/binfmt_misc"
+        || norm.starts_with(b"/proc/sys/fs/binfmt_misc/")
+        || norm == b"/proc/sys/kernel/arch"
         || norm == b"/proc/sys/kernel/pid_max"
+        || norm == b"/proc/sys/net"
+        || norm.starts_with(b"/proc/sys/net/")
         || norm == b"/proc/tty/drivers"
         || norm == b"/dev/bus/usb"
         || norm.starts_with(b"/dev/bus/usb/")
@@ -552,8 +558,11 @@ fn is_android_selinux_blocked_static_path(norm_path: &[u8]) -> bool {
         b"/dev"
             | b"/dev/udmabuf"
             | b"/proc/sys/vm/overcommit_memory"
+            | b"/proc/sys/vm/mmap_min_addr"
+            | b"/proc/sys/fs/pipe-max-size"
             | b"/proc/sys/kernel/cap_last_cap"
             | b"/proc/sys/kernel/core_pattern"
+            | b"/proc/sys/kernel/osrelease"
             | b"/sys/bus"
             | b"/sys/class"
             | b"/proc/self/root"
@@ -1849,7 +1858,7 @@ fn handle_execve(
     // Passing guest paths lets libcaracal_loader.so open them cleanly through
     // our own seccomp path translator without double-prefixing rootfs.
     let abs_guest_exec = cur_resolved;
-    let mut final_argv: Vec<&[u8]> = Vec::with_capacity(MAX_EXEC_ARGS);
+    let mut final_argv: Vec<&[u8]> = Vec::with_capacity(orig_argv.len() + extra_args.len() + 4);
     final_argv.push(b"CARACAL_LOAD");
     final_argv.push(&abs_guest_exec);
     final_argv.push(&guest_interp);
@@ -5935,6 +5944,33 @@ mod tests {
             b"/proc/sys/vm/overcommit_memory"
         ));
         assert!(is_android_selinux_blocked_static_path(
+            b"/proc/sys/vm/mmap_min_addr"
+        ));
+        assert!(is_android_selinux_blocked_static_path(
+            b"/proc/sys/fs/pipe-max-size"
+        ));
+        assert!(is_android_selinux_blocked_static_path(
+            b"/proc/sys/kernel/osrelease"
+        ));
+        assert!(is_android_selinux_blocked_static_path(
+            b"/proc/sys/kernel/arch"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/proc/sys/kernel/arch"
+        ));
+        assert!(is_android_selinux_blocked_static_path(
+            b"/proc/sys/fs/binfmt_misc"
+        ));
+        assert!(is_android_selinux_blocked_static_path(
+            b"/proc/sys/fs/binfmt_misc/status"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/proc/sys/fs/binfmt_misc"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/proc/sys/fs/binfmt_misc/status"
+        ));
+        assert!(is_android_selinux_blocked_static_path(
             b"/proc/sys/kernel/cap_last_cap"
         ));
         assert!(is_android_selinux_blocked_static_path(
@@ -6040,6 +6076,14 @@ mod tests {
         assert!(is_android_selinux_blocked_stat_norm_path(
             b"/proc/bus/pci/devices"
         ));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/proc/sys/net/core/somaxconn"
+        ));
+        assert!(is_android_selinux_blocked_static_path(
+            b"/proc/sys/net/core/somaxconn"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(b"/proc/cgroups"));
+        assert!(is_android_selinux_blocked_static_path(b"/proc/cgroups"));
         assert!(is_android_selinux_blocked_stat_norm_path(b"/proc/modules"));
         assert!(is_android_selinux_blocked_stat_norm_path(
             b"/proc/sys/kernel/pid_max"
@@ -6300,6 +6344,7 @@ mod tests {
     fn exec_scratch_accepts_long_shell_args() {
         const {
             assert!(MAX_EXEC_SCRATCH >= 65536);
+            assert!(MAX_EXEC_ARGS >= 4096);
         }
     }
 

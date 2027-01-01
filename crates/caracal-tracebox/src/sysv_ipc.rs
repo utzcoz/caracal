@@ -12,9 +12,9 @@ use std::mem::size_of;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr;
-use std::sync::atomic::{AtomicI32, AtomicU16, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU16, AtomicU32, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::mem_io::{errno, mem_read, mem_write};
 use crate::path_translate::PathCtx;
@@ -212,12 +212,20 @@ impl Drop for FutexGuard<'_> {
     }
 }
 
+fn unix_now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(1, |d| (d.as_secs() as i64).max(1))
+}
+
 #[repr(C)]
 struct SemFileState {
     magic: AtomicU32,
     nsems: u32,
     lock: FutexMutex,
     wait_seq: AtomicU32,
+    otime: AtomicI64,
+    ctime: AtomicI64,
     vals: [AtomicI32; MAX_SEM_NUM],
     pids: [AtomicU16; MAX_SEM_NUM],
 }
@@ -684,6 +692,7 @@ impl SysvIpcManager {
             st.vals[idx].store(cur + i32::from(op.sem_op), Ordering::Relaxed);
             st.pids[idx].store(short_pid, Ordering::Relaxed);
         }
+        st.otime.store(unix_now_secs(), Ordering::Relaxed);
         st.wait_seq.fetch_add(1, Ordering::Release);
         drop(_guard);
         unsafe {
@@ -746,6 +755,7 @@ impl SysvIpcManager {
                 } else {
                     st.vals[semnum as usize].store(arg as i32, Ordering::Relaxed);
                     st.pids[semnum as usize].store(pid as u16, Ordering::Relaxed);
+                    st.ctime.store(unix_now_secs(), Ordering::Relaxed);
                     st.wait_seq.fetch_add(1, Ordering::Release);
                     0
                 }
@@ -793,6 +803,7 @@ impl SysvIpcManager {
                     let v = u16::from_ne_bytes([raw[i * 2], raw[i * 2 + 1]]);
                     st.vals[i].store(i32::from(v), Ordering::Relaxed);
                 }
+                st.ctime.store(unix_now_secs(), Ordering::Relaxed);
                 st.wait_seq.fetch_add(1, Ordering::Release);
                 0
             }
@@ -812,6 +823,8 @@ impl SysvIpcManager {
                         seq: (semid & 0xffff) as u16,
                         ..LinuxIpc64Perm::default()
                     },
+                    sem_otime: st.otime.load(Ordering::Relaxed),
+                    sem_ctime: st.ctime.load(Ordering::Relaxed),
                     sem_nsems: u64::from(st.nsems),
                     ..LinuxSemid64Ds::default()
                 };
@@ -827,7 +840,10 @@ impl SysvIpcManager {
                     0
                 }
             }
-            IPC_SET => 0,
+            IPC_SET => {
+                st.ctime.store(unix_now_secs(), Ordering::Relaxed);
+                0
+            }
             _ => 0,
         }
     }
@@ -1256,6 +1272,8 @@ fn create_sem_entry(
                 nsems: nsems as u32,
                 lock: FutexMutex::new(),
                 wait_seq: AtomicU32::new(0),
+                otime: AtomicI64::new(0),
+                ctime: AtomicI64::new(unix_now_secs()),
                 vals: [const { AtomicI32::new(0) }; MAX_SEM_NUM],
                 pids: [const { AtomicU16::new(0) }; MAX_SEM_NUM],
             },
@@ -1596,12 +1614,44 @@ mod tests {
             mgr.semctl(pid, &paths, semid, 0, CMD_GETVAL, 0, 1000, 1000),
             1
         );
+        let mut ds = LinuxSemid64Ds::default();
+        assert_eq!(
+            mgr.semctl(
+                pid,
+                &paths,
+                semid,
+                0,
+                IPC_STAT,
+                (&mut ds as *mut LinuxSemid64Ds) as usize,
+                1000,
+                1000,
+            ),
+            0
+        );
+        assert_eq!(ds.sem_otime, 0);
+        assert!(ds.sem_ctime > 0);
         let dec = [LinuxSembuf {
             sem_num: 0,
             sem_op: -1,
             sem_flg: 0,
         }];
         assert_eq!(mgr.try_apply_semops(pid, &paths, semid, &dec), Ok(true));
+        let mut ds_after = LinuxSemid64Ds::default();
+        assert_eq!(
+            mgr.semctl(
+                pid,
+                &paths,
+                semid,
+                0,
+                IPC_STAT,
+                (&mut ds_after as *mut LinuxSemid64Ds) as usize,
+                1000,
+                1000,
+            ),
+            0
+        );
+        assert!(ds_after.sem_otime > 0);
+        assert!(ds_after.sem_ctime > 0);
         assert_eq!(mgr.try_apply_semops(pid, &paths, semid, &dec), Ok(false));
         assert_eq!(
             mgr.semctl(pid, &paths, semid, 0, IPC_RMID, 0, 1000, 1000),
