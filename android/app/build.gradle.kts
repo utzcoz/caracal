@@ -12,11 +12,23 @@ plugins {
 }
 
 fun deriveVersionCode(versionName: String): Int {
-    val parts = Regex("""^(\d+)\.(\d+)\.(\d+)""").find(versionName)?.groupValues ?: return 1
+    val parts =
+        Regex("""^(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.?(\d+))?(?:-.*)?$""").find(versionName)?.groupValues
+            ?: return 1
     val major = parts[1].toIntOrNull() ?: return 1
     val minor = parts[2].toIntOrNull() ?: return 1
     val patch = parts[3].toIntOrNull() ?: return 1
-    return (major * 10000 + minor * 100 + patch).coerceAtLeast(1)
+    val preKind = parts[4]
+    val preNum = parts[5].toIntOrNull() ?: 0
+    val preOffset =
+        when (preKind) {
+            "" -> if (versionName.contains('-')) 1 else 99
+            "alpha" -> (10 + preNum).coerceAtMost(29)
+            "beta" -> (30 + preNum).coerceAtMost(69)
+            "rc" -> (70 + preNum).coerceAtMost(98)
+            else -> 1
+        }
+    return (major * 1_000_000 + minor * 10_000 + patch * 100 + preOffset).coerceAtLeast(1)
 }
 
 val envVersionName =
