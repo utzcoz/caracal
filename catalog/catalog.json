@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "updatedAt": "2026-12-31T18:56:45Z",
+  "updatedAt": "2027-01-01T05:22:30Z",
   "apps": [
     {
       "id": "kde-plasma-desktop",
@@ -3671,6 +3671,878 @@
         "arm64",
         "x86_64"
       ]
+    },
+    {
+      "id": "claude-desktop",
+      "name": "Claude Desktop",
+      "summary": "Official Anthropic desktop app for Claude chat, artifacts, and coding workflows.",
+      "packages": [
+        "claude-desktop"
+      ],
+      "exec": "claude-desktop --ozone-platform=wayland --no-sandbox",
+      "quirkProfile": "electron-ozone",
+      "categories": [
+        "Development",
+        "Office"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ],
+      "archOverrides": {
+        "arm64": {
+          "debUrl": "https://downloads.claude.ai/claude-desktop/apt/stable/dists/stable/main/binary-arm64/Packages#apt:claude-desktop"
+        },
+        "x86_64": {
+          "debUrl": "https://downloads.claude.ai/claude-desktop/apt/stable/dists/stable/main/binary-amd64/Packages#apt:claude-desktop"
+        }
+      }
+    },
+    {
+      "id": "cursor",
+      "name": "Cursor",
+      "summary": "AI-powered code editor built on VS Code with agentic editing and chat.",
+      "packages": [
+        "cursor"
+      ],
+      "exec": "cursor --ozone-platform=wayland --no-sandbox",
+      "quirkProfile": "electron-ozone",
+      "categories": [
+        "Development",
+        "IDE"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ],
+      "archOverrides": {
+        "arm64": {
+          "debUrl": "https://downloads.cursor.com/aptrepo/dists/stable/main/binary-arm64/Packages#apt:cursor"
+        },
+        "x86_64": {
+          "debUrl": "https://downloads.cursor.com/aptrepo/dists/stable/main/binary-amd64/Packages#apt:cursor"
+        }
+      }
+    },
+    {
+      "id": "claude-code",
+      "name": "Claude Code",
+      "summary": "Official Anthropic agentic coding CLI for editing, testing, and shipping code.",
+      "packages": [
+        "nodejs",
+        "npm",
+        "ca-certificates"
+      ],
+      "npmPackage": "@anthropic-ai/claude-code",
+      "exec": "foot -e claude",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "TerminalEmulator"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "gemini-cli",
+      "name": "Gemini CLI",
+      "summary": "Official Google command-line AI agent powered by Gemini models.",
+      "packages": [
+        "nodejs",
+        "npm",
+        "ca-certificates"
+      ],
+      "npmPackage": "@google/gemini-cli",
+      "exec": "foot -e gemini",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "TerminalEmulator"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "codex-cli",
+      "name": "OpenAI Codex CLI",
+      "summary": "Official OpenAI terminal coding agent for reviewing and modifying local repositories.",
+      "packages": [
+        "nodejs",
+        "npm",
+        "ca-certificates"
+      ],
+      "npmPackage": "@openai/codex",
+      "exec": "foot -e codex",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "TerminalEmulator"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "grok-cli",
+      "name": "Grok Build CLI",
+      "summary": "Official xAI terminal coding CLI powered by Grok models.",
+      "packages": [
+        "nodejs",
+        "npm",
+        "ca-certificates"
+      ],
+      "npmPackage": "@xai-official/grok",
+      "exec": "foot -e grok",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "TerminalEmulator"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "opencode",
+      "name": "OpenCode",
+      "summary": "Open-source terminal AI coding agent supporting multiple LLM providers.",
+      "packages": [
+        "nodejs",
+        "npm",
+        "ca-certificates"
+      ],
+      "npmPackage": "opencode-ai",
+      "exec": "foot -e opencode",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "TerminalEmulator"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "docker-cli",
+      "name": "Docker CLI & Compose",
+      "summary": "Docker command-line client, Compose, and Buildx for remote DOCKER_HOST or VM engines.",
+      "packages": [
+        "docker-cli",
+        "docker-compose",
+        "docker-buildx"
+      ],
+      "exec": "foot -e docker --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "System"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "podman",
+      "name": "Podman & Compose",
+      "summary": "OCI container CLI and Compose tool for remote Podman engines and image workflows.",
+      "packages": [
+        "podman",
+        "podman-compose"
+      ],
+      "exec": "foot -e podman --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "System"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "buildah",
+      "name": "Buildah",
+      "summary": "Daemonless OCI container image builder supporting Dockerfiles and shell scripting.",
+      "packages": [
+        "buildah"
+      ],
+      "exec": "foot -e buildah --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "System"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "skopeo",
+      "name": "Skopeo",
+      "summary": "Command-line utility to inspect, copy, sign, and verify container images.",
+      "packages": [
+        "skopeo"
+      ],
+      "exec": "foot -e skopeo --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "Network"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "kubectl",
+      "name": "kubectl",
+      "summary": "Official Kubernetes command-line tool for managing clusters and workloads.",
+      "packages": [
+        "kubectl"
+      ],
+      "exec": "foot -e kubectl version --client",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "System"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "ansible",
+      "name": "Ansible",
+      "summary": "Agentless IT automation and configuration management engine over SSH.",
+      "packages": [
+        "ansible-core"
+      ],
+      "exec": "foot -e ansible --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "System"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "nodejs",
+      "name": "Node.js & npm",
+      "summary": "JavaScript runtime and npm package manager for web, CLI, and AI tooling.",
+      "packages": [
+        "nodejs",
+        "npm"
+      ],
+      "exec": "foot -e node --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "python3-pip",
+      "name": "Python pip & venv",
+      "summary": "Python package installer and isolated virtual environment module.",
+      "packages": [
+        "python3-pip",
+        "python3-venv"
+      ],
+      "exec": "foot -e pip3 --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "glab",
+      "name": "GitLab CLI",
+      "summary": "Official GitLab command-line tool for merge requests, issues, and pipelines.",
+      "packages": [
+        "glab"
+      ],
+      "exec": "foot -e glab --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "Network"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "awscli",
+      "name": "AWS CLI",
+      "summary": "Unified command-line interface for managing Amazon Web Services resources.",
+      "packages": [
+        "awscli"
+      ],
+      "exec": "foot -e aws --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "Network"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "rclone",
+      "name": "Rclone",
+      "summary": "Versatile CLI tool for syncing and encrypting files across cloud storage providers.",
+      "packages": [
+        "rclone"
+      ],
+      "exec": "foot -e rclone --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Network",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "openssh-client",
+      "name": "OpenSSH Client",
+      "summary": "Secure remote shell, file copy, and tunneling suite (ssh, scp, sftp).",
+      "packages": [
+        "openssh-client"
+      ],
+      "exec": "foot -e ssh -V",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Network",
+        "System"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "postgresql-client",
+      "name": "PostgreSQL Client",
+      "summary": "Interactive psql shell and database utilities for PostgreSQL servers.",
+      "packages": [
+        "postgresql-client"
+      ],
+      "exec": "foot -e psql --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "redis-tools",
+      "name": "Redis CLI",
+      "summary": "Command-line client and benchmarking utilities for Redis and compatible stores.",
+      "packages": [
+        "redis-tools"
+      ],
+      "exec": "foot -e redis-cli --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "Network"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "caddy",
+      "name": "Caddy",
+      "summary": "Modern HTTP/HTTPS web server and reverse proxy with automatic TLS.",
+      "packages": [
+        "caddy"
+      ],
+      "exec": "foot -e caddy version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Network",
+        "Development"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "nginx",
+      "name": "NGINX",
+      "summary": "High-performance HTTP server, reverse proxy, and load balancer.",
+      "packages": [
+        "nginx"
+      ],
+      "exec": "foot -e nginx -v",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Network",
+        "Development"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "just",
+      "name": "Just",
+      "summary": "Handy command runner for saving and executing project-specific recipes.",
+      "packages": [
+        "just"
+      ],
+      "exec": "foot -e just --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "shellcheck",
+      "name": "ShellCheck",
+      "summary": "Static analysis linter that catches bugs and pitfalls in shell scripts.",
+      "packages": [
+        "shellcheck"
+      ],
+      "exec": "foot -e shellcheck --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Development",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "age",
+      "name": "age Encryption",
+      "summary": "Simple, modern, and secure file encryption tool with small explicit keys.",
+      "packages": [
+        "age"
+      ],
+      "exec": "foot -e age --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Utility",
+        "System"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "pandoc",
+      "name": "Pandoc",
+      "summary": "Universal document converter for Markdown, HTML, LaTeX, DOCX, and PDF.",
+      "packages": [
+        "pandoc"
+      ],
+      "exec": "foot -e pandoc --version",
+      "quirkProfile": "wayland-native",
+      "categories": [
+        "Office",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ]
+    },
+    {
+      "id": "intellij-idea",
+      "name": "IntelliJ IDEA",
+      "summary": "Flagship JetBrains IDE for Java, Kotlin, JVM, and full-stack development.",
+      "packages": [
+        "xwayland",
+        "libxrender1",
+        "libxtst6",
+        "libxi6",
+        "libfreetype6",
+        "fontconfig",
+        "fonts-dejavu-core"
+      ],
+      "exec": "idea",
+      "quirkProfile": "x11-xwayland",
+      "categories": [
+        "Development",
+        "IDE"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ],
+      "archOverrides": {
+        "arm64": {
+          "archiveUrl": "https://data.services.jetbrains.com/products/releases?code=IIU&latest=true&type=release#jb:IIU.linuxARM64"
+        },
+        "x86_64": {
+          "archiveUrl": "https://data.services.jetbrains.com/products/releases?code=IIU&latest=true&type=release#jb:IIU.linux"
+        }
+      }
+    },
+    {
+      "id": "pycharm",
+      "name": "PyCharm",
+      "summary": "JetBrains Python IDE with smart completion, debugging, notebooks, and web tools.",
+      "packages": [
+        "xwayland",
+        "libxrender1",
+        "libxtst6",
+        "libxi6",
+        "libfreetype6",
+        "fontconfig",
+        "fonts-dejavu-core"
+      ],
+      "exec": "pycharm",
+      "quirkProfile": "x11-xwayland",
+      "categories": [
+        "Development",
+        "IDE"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ],
+      "archOverrides": {
+        "arm64": {
+          "archiveUrl": "https://data.services.jetbrains.com/products/releases?code=PCP&latest=true&type=release#jb:PCP.linuxARM64"
+        },
+        "x86_64": {
+          "archiveUrl": "https://data.services.jetbrains.com/products/releases?code=PCP&latest=true&type=release#jb:PCP.linux"
+        }
+      }
+    },
+    {
+      "id": "webstorm",
+      "name": "WebStorm",
+      "summary": "JetBrains IDE for JavaScript, TypeScript, React, Vue, and Node.js apps.",
+      "packages": [
+        "xwayland",
+        "libxrender1",
+        "libxtst6",
+        "libxi6",
+        "libfreetype6",
+        "fontconfig",
+        "fonts-dejavu-core"
+      ],
+      "exec": "webstorm",
+      "quirkProfile": "x11-xwayland",
+      "categories": [
+        "Development",
+        "IDE"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ],
+      "archOverrides": {
+        "arm64": {
+          "archiveUrl": "https://data.services.jetbrains.com/products/releases?code=WS&latest=true&type=release#jb:WS.linuxARM64"
+        },
+        "x86_64": {
+          "archiveUrl": "https://data.services.jetbrains.com/products/releases?code=WS&latest=true&type=release#jb:WS.linux"
+        }
+      }
+    },
+    {
+      "id": "goland",
+      "name": "GoLand",
+      "summary": "JetBrains Go IDE with refactoring, profiling, debugging, and module tools.",
+      "packages": [
+        "xwayland",
+        "libxrender1",
+        "libxtst6",
+        "libxi6",
+        "libfreetype6",
+        "fontconfig",
+        "fonts-dejavu-core"
+      ],
+      "exec": "goland",
+      "quirkProfile": "x11-xwayland",
+      "categories": [
+        "Development",
+        "IDE"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ],
+      "archOverrides": {
+        "arm64": {
+          "archiveUrl": "https://data.services.jetbrains.com/products/releases?code=GO&latest=true&type=release#jb:GO.linuxARM64"
+        },
+        "x86_64": {
+          "archiveUrl": "https://data.services.jetbrains.com/products/releases?code=GO&latest=true&type=release#jb:GO.linux"
+        }
+      }
+    },
+    {
+      "id": "clion",
+      "name": "CLion",
+      "summary": "JetBrains cross-platform C and C++ IDE with CMake, Ninja, and debugger integration.",
+      "packages": [
+        "xwayland",
+        "libxrender1",
+        "libxtst6",
+        "libxi6",
+        "libfreetype6",
+        "fontconfig",
+        "fonts-dejavu-core"
+      ],
+      "exec": "clion",
+      "quirkProfile": "x11-xwayland",
+      "categories": [
+        "Development",
+        "IDE"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ],
+      "archOverrides": {
+        "arm64": {
+          "archiveUrl": "https://data.services.jetbrains.com/products/releases?code=CL&latest=true&type=release#jb:CL.linuxARM64"
+        },
+        "x86_64": {
+          "archiveUrl": "https://data.services.jetbrains.com/products/releases?code=CL&latest=true&type=release#jb:CL.linux"
+        }
+      }
+    },
+    {
+      "id": "rustrover",
+      "name": "RustRover",
+      "summary": "Dedicated JetBrains Rust IDE with Cargo integration, borrow analysis, and debugging.",
+      "packages": [
+        "xwayland",
+        "libxrender1",
+        "libxtst6",
+        "libxi6",
+        "libfreetype6",
+        "fontconfig",
+        "fonts-dejavu-core"
+      ],
+      "exec": "rustrover",
+      "quirkProfile": "x11-xwayland",
+      "categories": [
+        "Development",
+        "IDE"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ],
+      "archOverrides": {
+        "arm64": {
+          "archiveUrl": "https://data.services.jetbrains.com/products/releases?code=RR&latest=true&type=release#jb:RR.linuxARM64"
+        },
+        "x86_64": {
+          "archiveUrl": "https://data.services.jetbrains.com/products/releases?code=RR&latest=true&type=release#jb:RR.linux"
+        }
+      }
+    },
+    {
+      "id": "rider",
+      "name": "Rider",
+      "summary": "Cross-platform JetBrains .NET IDE for C#, ASP.NET, Unity, and Unreal projects.",
+      "packages": [
+        "xwayland",
+        "libxrender1",
+        "libxtst6",
+        "libxi6",
+        "libfreetype6",
+        "fontconfig",
+        "fonts-dejavu-core"
+      ],
+      "exec": "rider",
+      "quirkProfile": "x11-xwayland",
+      "categories": [
+        "Development",
+        "IDE"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ],
+      "archOverrides": {
+        "arm64": {
+          "archiveUrl": "https://data.services.jetbrains.com/products/releases?code=RD&latest=true&type=release#jb:RD.linuxARM64"
+        },
+        "x86_64": {
+          "archiveUrl": "https://data.services.jetbrains.com/products/releases?code=RD&latest=true&type=release#jb:RD.linux"
+        }
+      }
+    },
+    {
+      "id": "phpstorm",
+      "name": "PhpStorm",
+      "summary": "JetBrains PHP IDE with Composer, PHPUnit, SQL, and modern framework tooling.",
+      "packages": [
+        "xwayland",
+        "libxrender1",
+        "libxtst6",
+        "libxi6",
+        "libfreetype6",
+        "fontconfig",
+        "fonts-dejavu-core"
+      ],
+      "exec": "phpstorm",
+      "quirkProfile": "x11-xwayland",
+      "categories": [
+        "Development",
+        "IDE"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ],
+      "archOverrides": {
+        "arm64": {
+          "archiveUrl": "https://data.services.jetbrains.com/products/releases?code=PS&latest=true&type=release#jb:PS.linuxARM64"
+        },
+        "x86_64": {
+          "archiveUrl": "https://data.services.jetbrains.com/products/releases?code=PS&latest=true&type=release#jb:PS.linux"
+        }
+      }
+    },
+    {
+      "id": "datagrip",
+      "name": "DataGrip",
+      "summary": "JetBrains multi-engine database IDE for PostgreSQL, MySQL, SQLite, and more.",
+      "packages": [
+        "xwayland",
+        "libxrender1",
+        "libxtst6",
+        "libxi6",
+        "libfreetype6",
+        "fontconfig",
+        "fonts-dejavu-core"
+      ],
+      "exec": "datagrip",
+      "quirkProfile": "x11-xwayland",
+      "categories": [
+        "Development",
+        "IDE"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ],
+      "archOverrides": {
+        "arm64": {
+          "archiveUrl": "https://data.services.jetbrains.com/products/releases?code=DG&latest=true&type=release#jb:DG.linuxARM64"
+        },
+        "x86_64": {
+          "archiveUrl": "https://data.services.jetbrains.com/products/releases?code=DG&latest=true&type=release#jb:DG.linux"
+        }
+      }
+    },
+    {
+      "id": "rubymine",
+      "name": "RubyMine",
+      "summary": "JetBrains Ruby and Rails IDE with smart navigation, testing, and debugging.",
+      "packages": [
+        "xwayland",
+        "libxrender1",
+        "libxtst6",
+        "libxi6",
+        "libfreetype6",
+        "fontconfig",
+        "fonts-dejavu-core"
+      ],
+      "exec": "rubymine",
+      "quirkProfile": "x11-xwayland",
+      "categories": [
+        "Development",
+        "IDE"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ],
+      "archOverrides": {
+        "arm64": {
+          "archiveUrl": "https://data.services.jetbrains.com/products/releases?code=RM&latest=true&type=release#jb:RM.linuxARM64"
+        },
+        "x86_64": {
+          "archiveUrl": "https://data.services.jetbrains.com/products/releases?code=RM&latest=true&type=release#jb:RM.linux"
+        }
+      }
+    },
+    {
+      "id": "jetbrains-toolbox",
+      "name": "JetBrains Toolbox",
+      "summary": "Official desktop launcher to install, update, and manage JetBrains IDEs and projects.",
+      "packages": [
+        "xwayland",
+        "libxrender1",
+        "libxtst6",
+        "libxi6",
+        "libfreetype6",
+        "fontconfig",
+        "fonts-dejavu-core"
+      ],
+      "exec": "jetbrains-toolbox",
+      "quirkProfile": "x11-xwayland",
+      "categories": [
+        "Development",
+        "Utility"
+      ],
+      "architectures": [
+        "arm64",
+        "x86_64"
+      ],
+      "archOverrides": {
+        "arm64": {
+          "archiveUrl": "https://data.services.jetbrains.com/products/releases?code=TBA&latest=true&type=release#jb:TBA.linuxARM64"
+        },
+        "x86_64": {
+          "archiveUrl": "https://data.services.jetbrains.com/products/releases?code=TBA&latest=true&type=release#jb:TBA.linux"
+        }
+      }
     }
   ]
 }

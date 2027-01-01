@@ -99,6 +99,8 @@
     <string name="store_detail_profile">显示配置</string>
     <string name="store_log_empty">软件包安装与更新记录将显示在此处。</string>
     <string name="source_direct_pkg">直接安装包</string>
+    <string name="source_direct_archive">直接压缩包</string>
+    <string name="source_npm_registry">npm 软件源</string>
     <string name="source_debian_repo">Debian 软件源</string>
     <string name="cat_all">全部</string>
     <string name="cat_installed">已安装</string>

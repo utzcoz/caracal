@@ -139,7 +139,12 @@ internal fun formatUpdateCount(count: Int): String =
     }
 
 internal fun formatPackageSourceLabel(spec: CatalogManager.ResolvedAppSpec): String =
-    if (spec.debUrl != null) "Direct Package" else "Debian Repository"
+    when {
+        spec.archiveUrl != null -> "Direct Archive"
+        spec.npmPackage != null -> "npm Registry"
+        spec.debUrl != null -> "Direct Package"
+        else -> "Debian Repository"
+    }
 
 internal fun formatArchBadge(hostArch: HostArchitecture): String =
     when (hostArch) {

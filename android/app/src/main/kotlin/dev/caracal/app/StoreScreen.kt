@@ -138,11 +138,14 @@ internal fun StoreScreen(
         AppActionCallbacks(
             onInstall = { app ->
                 selectedAppId = app.id
-                val debUrl = if (app.supports(hostArch)) app.resolveFor(hostArch).debUrl else null
-                if (debUrl != null) {
-                    pendingExternalInstall = app to DebUrlResolver.extractVendorHost(debUrl)
-                } else {
-                    actions.onInstall(app)
+                val spec = if (app.supports(hostArch)) app.resolveFor(hostArch) else null
+                when {
+                    spec?.archiveUrl != null ->
+                        pendingExternalInstall = app to DebUrlResolver.extractVendorHost(spec.archiveUrl)
+                    spec?.debUrl != null ->
+                        pendingExternalInstall = app to DebUrlResolver.extractVendorHost(spec.debUrl)
+                    spec?.npmPackage != null -> pendingExternalInstall = app to "registry.npmjs.org"
+                    else -> actions.onInstall(app)
                 }
             },
             onUninstall = { app ->

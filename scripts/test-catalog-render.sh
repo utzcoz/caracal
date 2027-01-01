@@ -26,6 +26,7 @@ set -euo pipefail
 #   --report <path>         JSON report path (default: build/catalog-render-report.json)
 #   --screenshots <dir>     App-only screenshot dir (default: build/catalog-render-screenshots)
 #   --adb-proxy             Relay HTTP/HTTPS traffic via host proxy over adb reverse
+#   --wipe-data             Boot shard emulators with ephemeral clean /data (-wipe-data)
 #   -h, --help              Show this help
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -45,6 +46,7 @@ NO_INSTALL_APK=0
 PRUNE_BELOW_MB=3500
 TIMEOUT_S=45
 ADB_PROXY=0
+WIPE_DATA=0
 REPORT_JSON="${ROOT}/build/catalog-render-report.json"
 SCREENSHOT_DIR="${ROOT}/build/catalog-render-screenshots"
 
@@ -67,7 +69,8 @@ while [[ $# -gt 0 ]]; do
     --report) REPORT_JSON="$2"; shift 2 ;;
     --screenshots) SCREENSHOT_DIR="$2"; shift 2 ;;
     --adb-proxy) ADB_PROXY=1; shift ;;
-    -h|--help) sed -n '3,30p' "$0"; exit 0 ;;
+    --wipe-data) WIPE_DATA=1; shift ;;
+    -h|--help) sed -n '3,31p' "$0"; exit 0 ;;
     *) echo "error: unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -145,6 +148,10 @@ if [[ "${SHARDS}" -gt 1 || "${#SHARD_SERIALS[@]}" -gt 1 ]]; then
       echo "error: --shards ${SHARDS} requires --avd <name> or --serials <s1,s2,...>" >&2
       exit 2
     fi
+    if [[ "${WIPE_DATA}" -eq 1 && "${SHARDS}" -gt 1 ]]; then
+      echo "error: --wipe-data cannot be used with --shards > 1 (concurrent -read-only shards cannot take an exclusive write lock on userdata-qemu.img)" >&2
+      exit 2
+    fi
     EMU_BIN="$(resolve_emulator_bin)"
     if [[ ! -x "${EMU_BIN}" ]]; then
       echo "error: emulator binary not found at ${EMU_BIN}" >&2
@@ -169,9 +176,12 @@ if [[ "${SHARDS}" -gt 1 || "${#SHARD_SERIALS[@]}" -gt 1 ]]; then
       s="emulator-${port}"
       emu_log="${ROOT}/build/emulator-${AVD_NAME}-shard-${i}.log"
       echo "Booting shard ${i} (${AVD_NAME}) on ${s} (log=${emu_log})..."
+      EMU_EXTRA_ARGS=()
+      [[ "${WIPE_DATA}" -eq 1 ]] && EMU_EXTRA_ARGS+=(-wipe-data)
       nohup "${EMU_BIN}" -avd "${AVD_NAME}" -port "${port}" -read-only \
         -memory "${SHARD_MEMORY_MB}" -cores "${SHARD_CORES}" -gpu host \
-        -no-snapshot-save -no-audio -no-boot-anim -no-window >"${emu_log}" 2>&1 &
+        -no-snapshot-save -no-audio -no-boot-anim -no-window \
+        "${EMU_EXTRA_ARGS[@]}" >"${emu_log}" 2>&1 &
       SHARD_SERIALS+=("${s}")
       BOOTED_SHARDS+=("${s}")
     done
@@ -610,15 +620,163 @@ def _sign_qq_url(raw_url):
         raise RuntimeError(f"QQ UrlSign response missing data.url: {data}")
     return signed
 
-def resolve_deb_url(deb_url):
+USER_AGENT = "Caracal/1.0"
+APT_FRAGMENT_PREFIX = "apt:"
+MAX_APT_INDEX_BYTES = 8 * 1024 * 1024
+
+def _normalize_npm_pkg_name(pkg_spec):
+    trimmed = pkg_spec.strip()
+    if trimmed.startswith("@"):
+        slash_idx = trimmed.find("/")
+        ver_idx = trimmed.find("@", slash_idx + 1) if slash_idx >= 0 else -1
+    else:
+        ver_idx = trimmed.find("@")
+    return trimmed[:ver_idx] if ver_idx > 0 else trimmed
+
+def _split_deb_epoch(ver):
+    if ":" in ver:
+        ep, rest = ver.split(":", 1)
+        try:
+            return int(ep), rest
+        except ValueError:
+            return 0, rest
+    return 0, ver
+
+def _split_deb_revision(ver):
+    if "-" in ver:
+        idx = ver.rfind("-")
+        return ver[:idx], ver[idx + 1:]
+    return ver, "0"
+
+def _deb_char_order(ch):
+    if ch == "~":
+        return -1
+    if ch.isalpha():
+        return ord(ch)
+    return ord(ch) + 256
+
+def _compare_deb_part(a, b):
+    i = j = 0
+    la, lb = len(a), len(b)
+    while i < la or j < lb:
+        while (i < la and not a[i].isdigit()) or (j < lb and not b[j].isdigit()):
+            wa = _deb_char_order(a[i]) if (i < la and not a[i].isdigit()) else 0
+            wb = _deb_char_order(b[j]) if (j < lb and not b[j].isdigit()) else 0
+            if wa != wb:
+                return -1 if wa < wb else 1
+            if i < la and not a[i].isdigit():
+                i += 1
+            if j < lb and not b[j].isdigit():
+                j += 1
+        while i < la and a[i] == "0":
+            i += 1
+        while j < lb and b[j] == "0":
+            j += 1
+        sa, sb = i, j
+        while i < la and a[i].isdigit():
+            i += 1
+        while j < lb and b[j].isdigit():
+            j += 1
+        lena, lenb = i - sa, j - sb
+        if lena != lenb:
+            return -1 if lena < lenb else 1
+        pa, pb = a[sa:i], b[sb:j]
+        if pa != pb:
+            return -1 if pa < pb else 1
+    return 0
+
+def _compare_deb_versions(a, b):
+    ea, ra = _split_deb_epoch(a.strip())
+    eb, rb = _split_deb_epoch(b.strip())
+    if ea != eb:
+        return -1 if ea < eb else 1
+    ua, va = _split_deb_revision(ra)
+    ub, vb = _split_deb_revision(rb)
+    uc = _compare_deb_part(ua, ub)
+    return uc if uc != 0 else _compare_deb_part(va, vb)
+
+def _extract_deb_from_apt_index(index_text, index_url, pkg_name):
+    dists_idx = index_url.find("/dists/")
+    if dists_idx >= 0:
+        repo_root = index_url[:dists_idx + 1]
+    else:
+        slash_idx = index_url.rfind("/")
+        repo_root = index_url[:slash_idx + 1] if slash_idx >= 0 else index_url
+    best_ver = ""
+    best_fn = ""
+    stanzas = []
+    cur = {}
+    for line in index_text.splitlines():
+        if not line.strip():
+            if cur:
+                stanzas.append(cur)
+                cur = {}
+        elif not line[0].isspace() and ":" in line:
+            k, v = line.split(":", 1)
+            cur[k.strip()] = v.strip()
+    if cur:
+        stanzas.append(cur)
+    for st in stanzas:
+        if st.get("Package") != pkg_name:
+            continue
+        ver = st.get("Version", "")
+        fn = st.get("Filename", "")
+        if not ver or not fn:
+            continue
+        if not best_fn or _compare_deb_versions(ver, best_ver) > 0:
+            best_ver = ver
+            best_fn = fn
+    if not best_fn:
+        return None
+    return urllib.parse.urljoin(repo_root, best_fn)
+
+JB_FRAGMENT_PREFIX = "jb:"
+
+def resolve_archive_url(archive_url):
+    base, frag = urllib.parse.urldefrag(archive_url)
+    if not (frag and frag.startswith(JB_FRAGMENT_PREFIX)):
+        return base
+    spec = frag[len(JB_FRAGMENT_PREFIX):].strip()
+    parts = spec.split(".")
+    if len(parts) != 2:
+        raise RuntimeError(f"Invalid JetBrains fragment '{frag}' in {archive_url}")
+    code, platform = parts[0].strip(), parts[1].strip()
+    last_err = None
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(base, headers={"User-Agent": USER_AGENT}, method="GET")
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                data = json.loads(resp.read(2 * 1024 * 1024).decode("utf-8"))
+            rels = data.get(code) or []
+            entry = ((rels[0].get("downloads") or {}).get(platform) or {}) if rels else {}
+            link = entry.get("link")
+            if not link or not link.startswith("https://"):
+                raise RuntimeError(f"No JetBrains HTTPS link for {spec} in {base}")
+            return link
+        except Exception as exc:
+            last_err = exc
+            if attempt < 2:
+                time.sleep(2)
+    raise last_err
+
+def _resolve_deb_url_once(deb_url):
     current = deb_url
     for _ in range(3):
         base, frag = urllib.parse.urldefrag(current)
         parsed = urllib.parse.urlsplit(base)
         if parsed.hostname and parsed.hostname.lower() == QQ_DL_HOST and "sign=" not in parsed.query:
             return _sign_qq_url(base)
-        req = urllib.request.Request(base, method="GET")
+        req = urllib.request.Request(base, headers={"User-Agent": USER_AGENT}, method="GET")
         with urllib.request.urlopen(req, timeout=20) as resp:
+            if frag and frag.startswith(APT_FRAGMENT_PREFIX):
+                pkg_name = frag[len(APT_FRAGMENT_PREFIX):].strip()
+                raw_index = resp.read(MAX_APT_INDEX_BYTES + 1)
+                if len(raw_index) > MAX_APT_INDEX_BYTES:
+                    raise RuntimeError(f"APT index exceeded {MAX_APT_INDEX_BYTES} bytes: {base}")
+                nxt = _extract_deb_from_apt_index(raw_index.decode("utf-8", "replace"), base, pkg_name)
+                if not nxt or not nxt.startswith(("https://", "http://")):
+                    raise RuntimeError(f"Package '{pkg_name}' not found in APT index {base}")
+                return nxt
             ctype = (resp.headers.get("Content-Type") or "").lower()
             head = resp.read(8)
             is_json = bool(frag) or "application/json" in ctype or "text/json" in ctype or head.lstrip().startswith(b"{")
@@ -641,6 +799,17 @@ def resolve_deb_url(deb_url):
             raise RuntimeError(f"No valid download URL in JSON metadata from {base}")
         current = nxt
     raise RuntimeError(f"Exceeded JSON resolution depth for {deb_url}")
+
+def resolve_deb_url(deb_url):
+    last_err = None
+    for attempt in range(3):
+        try:
+            return _resolve_deb_url_once(deb_url)
+        except Exception as exc:
+            last_err = exc
+            if attempt < 2:
+                time.sleep(2)
+    raise last_err
 
 only_ids = {x.strip() for x in only_ids_raw.split(",") if x.strip()} if only_ids_raw else None
 
@@ -910,9 +1079,26 @@ try:
     if not skip_install:
         run_guest("dpkg --audit >/dev/null 2>&1 || dpkg --configure -a", timeout=180)
         print("Updating APT package index inside rootfs...", flush=True)
-        rc_u, out_u = run_guest(f"apt-get update {apt_proxy_args}-o Acquire::Retries=3", timeout=300)
-        if rc_u != 0:
-            print(f"error: apt-get update failed (rc={rc_u}):\n{out_u[-1500:]}", file=sys.stderr)
+        for u_attempt in range(3):
+            refresh_app_network_window()
+            rc_u, out_u = run_guest(
+                f"apt-get update {apt_proxy_args}-o Acquire::Retries=5 -o Acquire::http::Timeout=30",
+                timeout=300,
+            )
+            rc_chk, _ = run_guest("apt-cache show curl >/dev/null 2>&1", timeout=30)
+            if rc_u == 0 and rc_chk == 0:
+                break
+            if u_attempt < 2:
+                print(
+                    f"  apt-get update incomplete (rc={rc_u}, curl_indexed={rc_chk == 0}); retrying...",
+                    flush=True,
+                )
+                time.sleep(3)
+        if rc_u != 0 or rc_chk != 0:
+            print(
+                f"error: apt-get update failed or missing Debian index (rc={rc_u}, curl_indexed={rc_chk == 0}):\n{out_u[-1500:]}",
+                file=sys.stderr,
+            )
             sys.exit(1)
         run_guest(
             f"dpkg --configure -a >/dev/null 2>&1 || true; "
@@ -933,8 +1119,19 @@ try:
         pkgs = list(ovr.get("packages") or app["packages"])
         exec_cmd = ovr.get("exec") or app["exec"]
         deb_url = ovr.get("debUrl")
+        archive_url = ovr.get("archiveUrl") or app.get("archiveUrl")
+        npm_pkg = ovr.get("npmPackage") or app.get("npmPackage")
+        npm_pkg_name = _normalize_npm_pkg_name(npm_pkg) if npm_pkg else None
 
         install_pkgs = list(pkgs)
+        if archive_url:
+            for extra in ("tar", "gzip", "ca-certificates"):
+                if extra not in install_pkgs:
+                    install_pkgs.append(extra)
+        if npm_pkg:
+            for extra in ("nodejs", "npm", "ca-certificates"):
+                if extra not in install_pkgs:
+                    install_pkgs.append(extra)
         if exec_cmd == "foot" or exec_cmd.startswith("foot "):
             for extra in ("foot", "foot-terminfo"):
                 if extra not in install_pkgs:
@@ -970,8 +1167,27 @@ try:
                 "libxcomposite1", "libxdamage1", "libxrandr2", "fonts-noto-cjk",
                 "xwayland",
             ],
+            "claude-desktop": [
+                "libasound2t64", "libgbm1", "libcups2t64", "libxkbcommon0",
+                "libxcomposite1", "libxdamage1", "libxrandr2", "fonts-noto-cjk",
+                "xwayland",
+            ],
+            "cursor": [
+                "libasound2t64", "libgbm1", "libcups2t64", "libxkbcommon0",
+                "libxcomposite1", "libxdamage1", "libxrandr2", "fonts-noto-cjk",
+                "xwayland",
+            ],
         }
+        JETBRAINS_EXTRA_OPT = [
+            "libx11-6", "libxext6", "libxcursor1", "libxrandr2", "libasound2t64",
+            "libnss3", "libgbm1", "libgtk-3-0t64", "libatk-bridge2.0-0t64", "libcups2t64",
+            "libxcomposite1", "libxdamage1", "libxkbcommon0", "libfuse2t64", "fonts-noto-cjk",
+        ]
         optional_pkgs = []
+        if archive_url:
+            for op in JETBRAINS_EXTRA_OPT:
+                if op not in optional_pkgs and op not in install_pkgs:
+                    optional_pkgs.append(op)
         for ep, elist in APP_EXTRA_OPT.items():
             if ep in install_pkgs:
                 for op in elist:
@@ -1001,21 +1217,56 @@ try:
                 f"dpkg-query -W -f='${{Status}}' {shlex.quote(p)} 2>/dev/null | grep -qx 'install ok installed'"
                 for p in install_pkgs
             )
-            if deb_url:
+            resolve_failed_err = ""
+            if archive_url:
+                try:
+                    resolved_archive_url = resolve_archive_url(archive_url)
+                except Exception as exc:
+                    resolve_failed_err = f"failed to resolve archiveUrl for {app_id}: {exc}"
+                    resolved_archive_url = ""
+                dest = f"/opt/caracal/{app_id}"
+                inst_step = (
+                    f"if [ ! -f {shlex.quote(dest + '/.caracal-installed')} ]; then "
+                    f"  apt-get install -y --no-install-recommends {apt_proxy_args}-o Acquire::Retries=3 -o Acquire::http::Timeout=30 curl ca-certificates tar gzip {pkgs_q}; "
+                    f"  rm -rf {shlex.quote(dest + '.tmp')}; mkdir -p {shlex.quote(dest + '.tmp')} /usr/local/bin; "
+                    f"  (curl -fsSL -L --retry 3 -A {shlex.quote(USER_AGENT)} {curl_proxy_args}{shlex.quote(resolved_archive_url)} | "
+                    f"   tar -xz --strip-components=1 -C {shlex.quote(dest + '.tmp')}) || (rm -rf {shlex.quote(dest + '.tmp')}; exit 1); "
+                    f"  rm -rf {shlex.quote(dest)}; mv {shlex.quote(dest + '.tmp')} {shlex.quote(dest)}; "
+                    f"  ln -sfn {shlex.quote(dest + '/bin/' + bin_name)} {shlex.quote('/usr/local/bin/' + bin_name)}; "
+                    f"  touch {shlex.quote(dest + '/.caracal-installed')}; "
+                    f"fi"
+                )
+            elif deb_url:
                 try:
                     resolved_deb_url = resolve_deb_url(deb_url)
                 except Exception as exc:
-                    print(f"  -> failed to resolve debUrl for {app_id}: {exc}", flush=True)
-                    resolved_deb_url = deb_url
+                    resolve_failed_err = f"failed to resolve debUrl for {app_id}: {exc}"
+                    resolved_deb_url = ""
                 deb_tmp = f"/tmp/caracal-{app_id}.deb"
                 inst_step = (
                     f"if ! ({dpkg_checks}); then "
-                    f"  apt-get install -y --no-install-recommends {apt_proxy_args}curl ca-certificates >/dev/null 2>&1 || true; "
-                    f"  if ! curl -fsSL -L --retry 3 {curl_proxy_args}-o {shlex.quote(deb_tmp)} {shlex.quote(resolved_deb_url)}; then "
+                    f"  apt-get install -y --no-install-recommends {apt_proxy_args}-o Acquire::Retries=3 -o Acquire::http::Timeout=30 curl ca-certificates; "
+                    f"  if ! curl -fsSL -L --retry 3 -A {shlex.quote(USER_AGENT)} {curl_proxy_args}-o {shlex.quote(deb_tmp)} {shlex.quote(resolved_deb_url)}; then "
                     f"    rm -f {shlex.quote(deb_tmp)}; exit 1; "
                     f"  fi; "
-                    f"  dpkg -i {shlex.quote(deb_tmp)} || apt-get install -f -y --no-install-recommends {apt_proxy_args} || (rm -f {shlex.quote(deb_tmp)}; exit 1); "
+                    f"  apt-get install -y --no-install-recommends {apt_proxy_args}-o Acquire::Retries=3 -o Acquire::http::Timeout=30 {shlex.quote(deb_tmp)} || (rm -f {shlex.quote(deb_tmp)}; exit 1); "
                     f"  rm -f {shlex.quote(deb_tmp)}; "
+                    f"fi"
+                )
+            elif npm_pkg:
+                npm_proxy_env = ""
+                if adb_proxy:
+                    npm_proxy_env = f"HTTP_PROXY={proxy_url} HTTPS_PROXY={proxy_url} "
+                npm_pkg_json = f"/usr/local/lib/node_modules/{npm_pkg_name}/package.json"
+                inst_step = (
+                    f"if ! ({dpkg_checks}); then "
+                    f"  apt-get install -y --no-install-recommends {apt_proxy_args}-o Acquire::Retries=3 -o Acquire::http::Timeout=30 {pkgs_q}; "
+                    f"fi; "
+                    f"if [ ! -f {shlex.quote(npm_pkg_json)} ]; then "
+                    f"  mkdir -p /usr/local/lib/node_modules /usr/local/bin; "
+                    f"  {npm_proxy_env}npm_config_cache=/tmp/caracal-npm-cache "
+                    f"    /usr/bin/npm install -g --prefix /usr/local --no-audit --no-fund --foreground-scripts -- {shlex.quote(npm_pkg)}; "
+                    f"  rm -rf /tmp/caracal-npm-cache; "
                     f"fi"
                 )
             else:
@@ -1048,28 +1299,41 @@ try:
                     "command -v plasmashell >/dev/null 2>&1 || "
                     "command -v kwin_wayland >/dev/null 2>&1"
                 )
+            final_pkg_checks = dpkg_checks
+            if archive_url:
+                final_pkg_checks = f"({dpkg_checks}) && [ -f {shlex.quote('/opt/caracal/' + app_id + '/.caracal-installed')} ]"
+            elif npm_pkg:
+                npm_pkg_json = f"/usr/local/lib/node_modules/{npm_pkg_name}/package.json"
+                final_pkg_checks = f"({dpkg_checks}) && [ -f {shlex.quote(npm_pkg_json)} ]"
             full_inst = (
                 f"set -e; {inst_step}{opt_step}; "
-                f"({dpkg_checks}); ({bin_check}); apt-get clean; echo '=== INSTALL_OK ==='"
+                f"({final_pkg_checks}); ({bin_check}); apt-get clean; echo '=== INSTALL_OK ==='"
             )
             print(f"[{i}/{total}] {app_id} ({quirk}) install...", flush=True)
             adb_shell(f"am force-stop {app_pkg}", timeout=15)
             rc_i = 1
-            for attempt in range(2):
-                ensure_adb_proxy()
-                refresh_app_network_window()
-                try:
-                    rc_i, install_out = run_guest(full_inst, timeout=1800)
-                except subprocess.TimeoutExpired:
-                    rc_i, install_out = 124, "INSTALL TIMEOUT after 1800s"
-                install_ok = rc_i == 0 and "=== INSTALL_OK ===" in install_out
-                is_transient = rc_i == 255 or any(m in install_out for m in TRANSIENT_MARKERS)
-                if install_ok or attempt == 1 or not is_transient:
-                    break
-                print(f"  -> transient network error on {app_id} (rc={rc_i}); retrying once...", flush=True)
-                time.sleep(2)
-            install_sec = time.monotonic() - t_inst
-            if not install_ok:
+            if resolve_failed_err:
+                install_ok = False
+                install_out = resolve_failed_err
+                install_err = resolve_failed_err
+                install_sec = time.monotonic() - t_inst
+            else:
+                inst_timeout = 3600 if (archive_url or deb_url or npm_pkg) else 1800
+                for attempt in range(2):
+                    ensure_adb_proxy()
+                    refresh_app_network_window()
+                    try:
+                        rc_i, install_out = run_guest(full_inst, timeout=inst_timeout)
+                    except subprocess.TimeoutExpired:
+                        rc_i, install_out = 124, f"INSTALL TIMEOUT after {inst_timeout}s"
+                    install_ok = rc_i == 0 and "=== INSTALL_OK ===" in install_out
+                    is_transient = rc_i == 255 or any(m in install_out for m in TRANSIENT_MARKERS)
+                    if install_ok or attempt == 1 or not is_transient:
+                        break
+                    print(f"  -> transient network error on {app_id} (rc={rc_i}); retrying once...", flush=True)
+                    time.sleep(2)
+                install_sec = time.monotonic() - t_inst
+            if not install_ok and not resolve_failed_err:
                 tail = [l.strip() for l in install_out.splitlines() if l.strip()][-4:]
                 install_err = f"install rc={rc_i}: " + " | ".join(tail)
                 run_guest(
@@ -1244,10 +1508,21 @@ try:
         }
         save_report()
 
-        if not skip_install and app_id not in KEEP_IDS and 0 <= free_mb < prune_below_mb:
-            prune_pkgs = " ".join(shlex.quote(p) for p in pkgs)
-            print(f"  -> free {free_mb}MB < {prune_below_mb}MB; pruning {app_id}", flush=True)
-            run_guest(f"apt-get purge -y {prune_pkgs} && apt-get autoremove --purge -y && apt-get clean", timeout=300)
+        if not skip_install and archive_url:
+            print(f"  -> pruning archive app {app_id} to free /data", flush=True)
+            run_guest(
+                f"rm -rf -- {shlex.quote('/opt/caracal/' + app_id)} {shlex.quote('/opt/caracal/' + app_id + '.tmp')} "
+                f"{shlex.quote('/usr/local/bin/' + bin_name)}",
+                timeout=120,
+            )
+        elif not skip_install and app_id not in KEEP_IDS and 0 <= free_mb < prune_below_mb:
+            if npm_pkg:
+                print(f"  -> free {free_mb}MB < {prune_below_mb}MB; pruning npm {app_id}", flush=True)
+                run_guest(f"/usr/bin/npm uninstall -g --prefix /usr/local -- {shlex.quote(npm_pkg_name)}", timeout=180)
+            else:
+                prune_pkgs = " ".join(shlex.quote(p) for p in pkgs)
+                print(f"  -> free {free_mb}MB < {prune_below_mb}MB; pruning {app_id}", flush=True)
+                run_guest(f"apt-get purge -y {prune_pkgs} && apt-get autoremove --purge -y && apt-get clean", timeout=300)
 
     save_report()
     print(f"\nReport written to {report_json} and {report_md}", flush=True)

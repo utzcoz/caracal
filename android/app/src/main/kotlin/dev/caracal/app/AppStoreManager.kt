@@ -129,23 +129,70 @@ class AppStoreManager(
 
     companion object {
         private const val TAG = "CaracalStore"
+        internal const val NPM_PKG_PREFIX = "npm:"
+        internal const val ARCHIVE_PKG_PREFIX = "archive:"
         internal const val GUEST_STAGE_DIR = "/tmp/store-install"
         internal const val GUEST_SESSION_DIR = "/run/caracal-host/session"
         internal const val GUEST_CAPS_DIR = "/run/caracal-host/caps"
         internal const val GUEST_XDG_DIR = "/run/user/1000"
+
+        internal fun normalizeNpmPackageName(pkgSpec: String): String {
+            val trimmed = pkgSpec.trim()
+            val versionIdx =
+                if (trimmed.startsWith("@")) {
+                    val slashIdx = trimmed.indexOf('/')
+                    if (slashIdx >= 0) trimmed.indexOf('@', startIndex = slashIdx + 1) else -1
+                } else {
+                    trimmed.indexOf('@')
+                }
+            return if (versionIdx > 0) trimmed.substring(0, versionIdx) else trimmed
+        }
+
+        internal fun detectInstalledNpmPackages(rootfs: File): Set<String> {
+            val nodeModulesDir = File(rootfs, "usr/local/lib/node_modules")
+            val entries = nodeModulesDir.listFiles() ?: return emptySet()
+            val installed = LinkedHashSet<String>()
+            for (entry in entries.filter { it.isDirectory && !it.name.startsWith(".") }) {
+                if (entry.name.startsWith("@")) {
+                    entry
+                        .listFiles()
+                        .orEmpty()
+                        .filter { it.isDirectory && File(it, "package.json").isFile }
+                        .forEach { sub -> installed.add("$NPM_PKG_PREFIX${entry.name}/${sub.name}") }
+                } else if (File(entry, "package.json").isFile) {
+                    installed.add("$NPM_PKG_PREFIX${entry.name}")
+                }
+            }
+            return installed
+        }
+
+        internal fun detectInstalledArchiveApps(rootfs: File): Set<String> {
+            val optDir = File(rootfs, StoreArchivePackages.OPT_CARACAL_REL)
+            val entries = optDir.listFiles() ?: return emptySet()
+            return entries
+                .filter { it.isDirectory && File(it, StoreArchivePackages.INSTALLED_MARKER).isFile }
+                .map { "$ARCHIVE_PKG_PREFIX${it.name}" }
+                .toCollection(LinkedHashSet())
+        }
 
         fun detectInstalledPackages(
             rootfs: File,
             hostArch: HostArchitecture = HostArchitecture.detect(),
         ): Set<String> {
             val statusFile = File(rootfs, "var/lib/dpkg/status")
-            if (!statusFile.isFile) return emptySet()
-            return try {
-                parseDpkgStatus(statusFile.readText(Charsets.UTF_8), hostArch)
-            } catch (e: IOException) {
-                Log.w(TAG, "Unable to read dpkg status: ${e.message}")
-                emptySet()
-            }
+            val dpkgPackages =
+                if (statusFile.isFile) {
+                    try {
+                        parseDpkgStatus(statusFile.readText(Charsets.UTF_8), hostArch)
+                    } catch (e: IOException) {
+                        Log.w(TAG, "Unable to read dpkg status: ${e.message}")
+                        emptySet()
+                    }
+                } else {
+                    emptySet()
+                }
+            val extraPackages = detectInstalledNpmPackages(rootfs) + detectInstalledArchiveApps(rootfs)
+            return if (extraPackages.isEmpty()) dpkgPackages else dpkgPackages + extraPackages
         }
 
         fun parseDpkgStatus(statusText: String, hostArch: HostArchitecture): Set<String> {
@@ -195,10 +242,12 @@ class AppStoreManager(
         ): Boolean {
             if (!app.supports(hostArch)) return false
             val spec = app.resolveFor(hostArch)
-            return if (spec.debUrl != null) {
-                spec.packages.firstOrNull()?.let { it in installedPackages } ?: false
-            } else {
-                spec.packages.isNotEmpty() && spec.packages.all { it in installedPackages }
+            return when {
+                spec.archiveUrl != null -> "$ARCHIVE_PKG_PREFIX${app.id}" in installedPackages
+                spec.npmPackage != null ->
+                    "$NPM_PKG_PREFIX${normalizeNpmPackageName(spec.npmPackage)}" in installedPackages
+                spec.debUrl != null -> spec.packages.firstOrNull()?.let { it in installedPackages } ?: false
+                else -> spec.packages.isNotEmpty() && spec.packages.all { it in installedPackages }
             }
         }
 
@@ -224,19 +273,19 @@ class AppStoreManager(
     }
 }
 
-private enum class TraceboxPersona {
+internal enum class TraceboxPersona {
     ADMIN,
     COMPOSITOR,
     USER,
 }
 
-private data class StoreEnvironment(
+internal data class StoreEnvironment(
     val appContext: Context,
     val backend: TraceboxBackend,
     val rootfsDir: File,
 )
 
-private data class ShellLaunchSpec(
+internal data class ShellLaunchSpec(
     val command: String,
     val binds: List<Pair<String, String>> = emptyList(),
     val extraEnv: Map<String, String> = emptyMap(),
@@ -405,7 +454,7 @@ private fun writeGuestThemeFile(context: Context, xdgDir: File) {
     }
 }
 
-private object StoreRuntime {
+internal object StoreRuntime {
     private const val OP_TIMEOUT_SECONDS = 1800L
     private const val FAILURE_TAIL_LINES = 12
     private const val COMPOSITOR_TIMEOUT_MS = 5_000L
@@ -952,6 +1001,95 @@ private object StoreProcessBuilder {
         }
 }
 
+private object StoreNpmPackages {
+    private val NPM_PKG_REGEX = Regex("^(@[a-z0-9._-]+/)?[a-z0-9._-]+(@[a-zA-Z0-9._-]+)?$")
+
+    fun install(
+        env: StoreEnvironment,
+        spec: CatalogManager.ResolvedAppSpec,
+        onOutput: (String) -> Unit,
+    ): StoreOpResult {
+        val npmPkg = requireNotNull(spec.npmPackage).trim()
+        val policy = EnterprisePolicyManager.readPolicy(env.appContext)
+        return when {
+            policy.disableExternalDeb ->
+                StoreOpResult(
+                    success = false,
+                    exitCode = -1,
+                    message = env.appContext.getString(R.string.store_op_external_deb_blocked),
+                )
+            !NPM_PKG_REGEX.matches(npmPkg) ->
+                StoreOpResult(
+                    success = false,
+                    exitCode = -1,
+                    message =
+                        env.appContext.getString(R.string.store_op_install_failed, "Invalid npm package"),
+                )
+            else -> runNpmInstallCommand(env, spec, npmPkg, onOutput)
+        }
+    }
+
+    fun uninstallPackage(
+        env: StoreEnvironment,
+        spec: CatalogManager.ResolvedAppSpec,
+        onOutput: (String) -> Unit,
+    ): StoreOpResult {
+        val cmd =
+            if (spec.npmPackage != null) {
+                val pkgName = AppStoreManager.normalizeNpmPackageName(spec.npmPackage)
+                "/usr/bin/npm uninstall -g --prefix /usr/local -- ${AppStoreManager.shellQuote(pkgName)}"
+            } else {
+                val pkgArgs = spec.packages.joinToString(" ") { AppStoreManager.shellQuote(it) }
+                "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get remove -y -- $pkgArgs"
+            }
+        onOutput("Removing ${spec.app.name} (${spec.hostArch.catalogArch})...")
+        val exitCode = StoreRuntime.runRootfsShell(env, ShellLaunchSpec(cmd), onOutput)
+        val msg =
+            if (exitCode == 0) {
+                env.appContext.getString(R.string.store_op_removed, spec.app.name)
+            } else {
+                env.appContext.getString(R.string.store_op_remove_failed, exitCode)
+            }
+        return StoreOpResult(success = exitCode == 0, exitCode = exitCode, message = msg)
+    }
+
+    private fun runNpmInstallCommand(
+        env: StoreEnvironment,
+        spec: CatalogManager.ResolvedAppSpec,
+        npmPkg: String,
+        onOutput: (String) -> Unit,
+    ): StoreOpResult {
+        val prereqs =
+            (spec.packages + listOf("nodejs", "npm", "ca-certificates") + resolveExtraRuntimePackages(spec))
+                .distinct()
+        val pkgArgs = prereqs.joinToString(" ") { AppStoreManager.shellQuote(it) }
+        val archOpt = AppStoreManager.shellQuote("APT::Architecture=${spec.hostArch.debianArch}")
+        val qNpm = AppStoreManager.shellQuote(npmPkg)
+        val cmd =
+            "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get update && " +
+                "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get install -y " +
+                "--no-install-recommends -o $archOpt -- $pkgArgs && " +
+                "mkdir -p /usr/local/lib/node_modules /usr/local/bin && " +
+                "npm_config_cache=/tmp/caracal-npm-cache " +
+                "/usr/bin/npm install -g --prefix /usr/local --no-audit --no-fund --foreground-scripts -- " +
+                "$qNpm && " +
+                "rm -rf /tmp/caracal-npm-cache"
+        onOutput("Installing ${spec.app.name} via npm ($npmPkg)...")
+        val exitCode = StoreRuntime.runRootfsShell(env, ShellLaunchSpec(cmd), onOutput)
+        val msg =
+            if (exitCode == 0) {
+                env.appContext.getString(
+                    R.string.store_op_installed,
+                    spec.app.name,
+                    spec.hostArch.catalogArch,
+                )
+            } else {
+                env.appContext.getString(R.string.store_op_install_exit_failed, exitCode)
+            }
+        return StoreOpResult(success = exitCode == 0, exitCode = exitCode, message = msg)
+    }
+}
+
 private object StorePackages {
     private const val CONNECT_TIMEOUT_MS = 20_000
     private const val READ_TIMEOUT_MS = 120_000
@@ -1075,25 +1213,13 @@ private object StorePackages {
             return it
         }
         return try {
-            if (spec.debUrl != null) {
-                val policy = EnterprisePolicyManager.readPolicy(env.appContext)
-                when {
-                    policy.disableExternalDeb ->
-                        StoreOpResult(
-                            success = false,
-                            exitCode = -1,
-                            message = env.appContext.getString(R.string.store_op_external_deb_blocked),
-                        )
-                    policy.requirePinnedDebSha256 && spec.debSha256.isNullOrBlank() ->
-                        StoreOpResult(
-                            success = false,
-                            exitCode = -1,
-                            message = env.appContext.getString(R.string.store_op_external_deb_unpinned),
-                        )
-                    else -> installFromDebUrl(env, spec, onOutput)
-                }
-            } else {
-                installViaApt(env, spec, onOutput)
+            when {
+                spec.archiveUrl != null ->
+                    recoverInterruptedDpkg(env, onOutput) ?: StoreArchivePackages.install(env, spec, onOutput)
+                spec.debUrl != null -> runExternalDebInstall(env, spec, onOutput)
+                spec.npmPackage != null ->
+                    recoverInterruptedDpkg(env, onOutput) ?: StoreNpmPackages.install(env, spec, onOutput)
+                else -> installViaApt(env, spec, onOutput)
             }
         } catch (e: IOException) {
             onOutput("Install error: ${e.message}")
@@ -1116,22 +1242,12 @@ private object StorePackages {
         env: StoreEnvironment,
         spec: CatalogManager.ResolvedAppSpec,
         onOutput: (String) -> Unit,
-    ): StoreOpResult {
-        recoverInterruptedDpkg(env, onOutput)?.let {
-            return it
+    ): StoreOpResult =
+        if (spec.archiveUrl != null) {
+            StoreArchivePackages.uninstall(env, spec, onOutput)
+        } else {
+            recoverInterruptedDpkg(env, onOutput) ?: StoreNpmPackages.uninstallPackage(env, spec, onOutput)
         }
-        val pkgArgs = spec.packages.joinToString(" ") { AppStoreManager.shellQuote(it) }
-        val cmd = "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get remove -y -- $pkgArgs"
-        onOutput("Removing ${spec.app.name} (${spec.hostArch.catalogArch})...")
-        val exitCode = StoreRuntime.runRootfsShell(env, ShellLaunchSpec(cmd), onOutput)
-        val msg =
-            if (exitCode == 0) {
-                env.appContext.getString(R.string.store_op_removed, spec.app.name)
-            } else {
-                env.appContext.getString(R.string.store_op_remove_failed, exitCode)
-            }
-        return StoreOpResult(success = exitCode == 0, exitCode = exitCode, message = msg)
-    }
 
     private fun installViaApt(
         env: StoreEnvironment,
@@ -1168,7 +1284,7 @@ private object StorePackages {
         return StoreOpResult(success = exitCode == 0, exitCode = exitCode, message = msg)
     }
 
-    private fun installFromDebUrl(
+    internal fun installFromDebUrl(
         env: StoreEnvironment,
         spec: CatalogManager.ResolvedAppSpec,
         onOutput: (String) -> Unit,
@@ -1228,5 +1344,28 @@ private object StorePackages {
             readTimeoutMs = READ_TIMEOUT_MS,
             expectedSha256 = expectedSha256,
         )
+    }
+}
+
+private fun runExternalDebInstall(
+    env: StoreEnvironment,
+    spec: CatalogManager.ResolvedAppSpec,
+    onOutput: (String) -> Unit,
+): StoreOpResult {
+    val policy = EnterprisePolicyManager.readPolicy(env.appContext)
+    return when {
+        policy.disableExternalDeb ->
+            StoreOpResult(
+                success = false,
+                exitCode = -1,
+                message = env.appContext.getString(R.string.store_op_external_deb_blocked),
+            )
+        policy.requirePinnedDebSha256 && spec.debSha256.isNullOrBlank() ->
+            StoreOpResult(
+                success = false,
+                exitCode = -1,
+                message = env.appContext.getString(R.string.store_op_external_deb_unpinned),
+            )
+        else -> StorePackages.installFromDebUrl(env, spec, onOutput)
     }
 }

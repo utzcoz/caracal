@@ -16,6 +16,44 @@ private val CHROMIUM_FAMILY_EXECUTABLES =
         "bytedance-lark-stable",
         "bytedance-lark",
         "qq",
+        "claude-desktop",
+        "cursor",
+    )
+
+private val HOLD_FOOT_CLI_EXECUTABLES = setOf("claude", "gemini", "codex", "grok", "opencode")
+
+private val JETBRAINS_EXECUTABLES =
+    setOf(
+        "idea",
+        "pycharm",
+        "webstorm",
+        "goland",
+        "clion",
+        "rustrover",
+        "rider",
+        "phpstorm",
+        "datagrip",
+        "rubymine",
+        "jetbrains-toolbox",
+    )
+
+private val JETBRAINS_EXTRA_PACKAGES =
+    listOf(
+        "libx11-6",
+        "libxext6",
+        "libxcursor1",
+        "libxrandr2",
+        "libasound2t64",
+        "libnss3",
+        "libgbm1",
+        "libgtk-3-0t64",
+        "libatk-bridge2.0-0t64",
+        "libcups2t64",
+        "libxcomposite1",
+        "libxdamage1",
+        "libxkbcommon0",
+        "libfuse2t64",
+        "fonts-noto-cjk",
     )
 
 private val CHROMIUM_QUIRK_PROFILES = setOf("chromium-ozone", "electron-ozone")
@@ -100,20 +138,34 @@ private fun buildEffectiveExecForApp(
                 omitNoZygote = basename in ZYGOTE_REQUIRED_EXECUTABLES,
                 preferX11 = usesSoftwareX11Fallback(trimmed, hasHardwareVulkanIcd, hasXwayland),
             )
-        trimmed.startsWith("foot -e ") &&
-            (trimmed.contains(" --version") ||
-                trimmed.contains(" -version") ||
-                trimmed.endsWith(" version") ||
-                trimmed.contains(" --help")) -> "foot --hold -e " + execWithArgs.removePrefix("foot -e ")
+        needsFootHold(trimmed) -> "foot --hold -e " + execWithArgs.removePrefix("foot -e ")
         basename in WINE_EXECUTABLES -> buildWineLaunchExec(execWithArgs)
         basename == "yakuake" -> buildYakuakeLaunchExec(execWithArgs)
         basename == "goldendict" ->
             "export GOLDENDICT_FORCE_WAYLAND=1 " +
                 "QTWEBENGINE_CHROMIUM_FLAGS=\"$QTWEBENGINE_CHROMIUM_FLAGS_DEFAULT " +
                 "--disable-gpu --disable-gpu-compositing\"; exec $execWithArgs"
+        basename == "jetbrains-toolbox" && !hasHardwareVulkanIcd && "--graphics-api" !in execWithArgs ->
+            "$execWithArgs --graphics-api Software"
         basename == "libreoffice" && "--nologo" !in trimmed -> "$execWithArgs --nologo"
         else -> execWithArgs
     }
+}
+
+private fun needsFootHold(trimmed: String): Boolean {
+    if (!trimmed.startsWith("foot -e ")) return false
+    val rest = trimmed.removePrefix("foot -e ").trim()
+    val cmdBin = execBasename(rest)
+    return trimmed.contains(" --version") ||
+        trimmed.contains(" -version") ||
+        trimmed.endsWith(" version") ||
+        trimmed.contains(" version ") ||
+        trimmed.contains(" --help") ||
+        trimmed.endsWith(" -V") ||
+        trimmed.contains(" -V ") ||
+        trimmed.endsWith(" -v") ||
+        trimmed.contains(" -v ") ||
+        cmdBin in HOLD_FOOT_CLI_EXECUTABLES
 }
 
 private fun buildWineLaunchExec(execWithArgs: String): String =
@@ -216,13 +268,26 @@ internal fun resolveQuirkLaunchEnv(
             put("GTK_IM_MODULE", "xim")
             put("DISPLAY", ":1")
             put("XDG_SESSION_TYPE", "x11")
+            put("_JAVA_AWT_WM_NONREPARENTING", "1")
         }
     }
+    JetBrainsLaunchHelper.applyEnv(exec, this)
     if (xwaylandPresent && "DISPLAY" !in this) {
         put("DISPLAY", ":1")
     }
     if (!hasHardwareVulkanIcd) {
         put("LIBGL_ALWAYS_SOFTWARE", "1")
+    }
+}
+
+private object JetBrainsLaunchHelper {
+    fun applyEnv(exec: String, env: MutableMap<String, String>) {
+        if (execBasename(exec) in JETBRAINS_EXECUTABLES) {
+            env["NO_AT_BRIDGE"] = "1"
+            env["QT_X11_NO_MITSHM"] = "1"
+            env["JETBRAINS_CLIENT_DISABLE_SANDBOX"] = "1"
+            env["_JAVA_OPTIONS"] = "-Dide.browser.jcef.sandbox.enable=false"
+        }
     }
 }
 
@@ -291,28 +356,57 @@ private val APP_EXTRA_PACKAGES =
                 "fonts-noto-cjk",
                 "xwayland",
             ),
+        "claude-desktop" to
+            listOf(
+                "libasound2t64",
+                "libgbm1",
+                "libcups2t64",
+                "libxkbcommon0",
+                "libxcomposite1",
+                "libxdamage1",
+                "libxrandr2",
+                "fonts-noto-cjk",
+                "xwayland",
+            ),
+        "cursor" to
+            listOf(
+                "libasound2t64",
+                "libgbm1",
+                "libcups2t64",
+                "libxkbcommon0",
+                "libxcomposite1",
+                "libxdamage1",
+                "libxrandr2",
+                "fonts-noto-cjk",
+                "xwayland",
+            ),
     )
 
 internal fun resolveExtraRuntimePackages(spec: CatalogManager.ResolvedAppSpec): List<String> {
     val extras = LinkedHashSet<String>()
     val existing = spec.packages.toSet()
+    val profile = spec.app.quirkProfile
+    if (spec.archiveUrl != null) {
+        extras.addAll(JETBRAINS_EXTRA_PACKAGES)
+    }
+    if (spec.npmPackage != null) {
+        extras.addAll(listOf("nodejs", "npm", "ca-certificates"))
+    }
     if (spec.exec == "foot" || spec.exec.startsWith("foot ")) {
-        if ("foot" !in existing) extras.add("foot")
-        if ("foot-terminfo" !in existing) extras.add("foot-terminfo")
+        extras.addAll(listOf("foot", "foot-terminfo"))
     }
-    if (spec.app.quirkProfile == "qt-wayland") {
-        if ("qt6-wayland" !in existing) extras.add("qt6-wayland")
-        if ("qtwayland5" !in existing) extras.add("qtwayland5")
+    if (profile == "qt-wayland") {
+        extras.addAll(listOf("qt6-wayland", "qtwayland5"))
     }
-    if (spec.app.quirkProfile in setOf("gtk-xwayland", "x11-xwayland", "gl-wayland")) {
-        if ("xwayland" !in existing) extras.add("xwayland")
+    if (profile in setOf("gtk-xwayland", "x11-xwayland", "gl-wayland")) {
+        extras.add("xwayland")
     }
+    addAppSpecificExtras(existing, extras)
+    return extras.filter { it !in existing }
+}
+
+private fun addAppSpecificExtras(existing: Set<String>, extras: MutableSet<String>) {
     for ((pkg, extraList) in APP_EXTRA_PACKAGES) {
-        if (pkg in existing) {
-            for (extra in extraList) {
-                if (extra !in existing) extras.add(extra)
-            }
-        }
+        if (pkg in existing) extras.addAll(extraList)
     }
-    return extras.toList()
 }

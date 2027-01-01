@@ -101,6 +101,8 @@
     <string name="store_detail_profile">Display Profile</string>
     <string name="store_log_empty">Package installation and update activity will appear here.</string>
     <string name="source_direct_pkg">Direct Package</string>
+    <string name="source_direct_archive">Direct Archive</string>
+    <string name="source_npm_registry">npm Registry</string>
     <string name="source_debian_repo">Debian Repository</string>
     <string name="cat_all">All</string>
     <string name="cat_installed">Installed</string>

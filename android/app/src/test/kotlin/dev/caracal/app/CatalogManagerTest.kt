@@ -29,7 +29,7 @@ class CatalogManagerTest {
         val rawJson = File(resolveCatalogDir(), "catalog.json").readBytes()
         val catalog = CatalogManager.parseCatalog(rawJson)
         assertEquals(2, catalog.version)
-        assertEquals(205, catalog.apps.size)
+        assertEquals(243, catalog.apps.size)
         assertTrue(catalog.apps.none { it.quirkProfile.startsWith("gtk") })
 
         val arm64Apps = catalog.compatibleApps(HostArchitecture.ARM64)
@@ -58,6 +58,87 @@ class CatalogManagerTest {
         val qq = catalog.apps.first { it.id == "qq" }
         assertTrue(qq.resolveFor(HostArchitecture.ARM64).debUrl.orEmpty().contains("armDownloadUrl.deb"))
         assertTrue(qq.resolveFor(HostArchitecture.X86_64).debUrl.orEmpty().contains("x64DownloadUrl.deb"))
+    }
+
+    @Test
+    fun resolvesAiDesktopAptIndicesAndAiCliNpmPackages() {
+        val rawJson = File(resolveCatalogDir(), "catalog.json").readBytes()
+        val catalog = CatalogManager.parseCatalog(rawJson)
+
+        val claudeDesktop = catalog.apps.first { it.id == "claude-desktop" }
+        assertTrue(
+            claudeDesktop
+                .resolveFor(HostArchitecture.ARM64)
+                .debUrl
+                .orEmpty()
+                .endsWith("binary-arm64/Packages#apt:claude-desktop"),
+        )
+        assertTrue(
+            claudeDesktop
+                .resolveFor(HostArchitecture.X86_64)
+                .debUrl
+                .orEmpty()
+                .endsWith("binary-amd64/Packages#apt:claude-desktop"),
+        )
+
+        val cursor = catalog.apps.first { it.id == "cursor" }
+        assertTrue(
+            cursor
+                .resolveFor(HostArchitecture.ARM64)
+                .debUrl
+                .orEmpty()
+                .endsWith("binary-arm64/Packages#apt:cursor"),
+        )
+        assertTrue(
+            cursor
+                .resolveFor(HostArchitecture.X86_64)
+                .debUrl
+                .orEmpty()
+                .endsWith("binary-amd64/Packages#apt:cursor"),
+        )
+
+        val expectedNpmClis =
+            mapOf(
+                "claude-code" to "@anthropic-ai/claude-code",
+                "gemini-cli" to "@google/gemini-cli",
+                "codex-cli" to "@openai/codex",
+                "grok-cli" to "@xai-official/grok",
+                "opencode" to "opencode-ai",
+            )
+        for ((appId, npmPkg) in expectedNpmClis) {
+            val app = catalog.apps.first { it.id == appId }
+            assertEquals(npmPkg, app.resolveFor(HostArchitecture.ARM64).npmPackage)
+            assertEquals(npmPkg, app.resolveFor(HostArchitecture.X86_64).npmPackage)
+        }
+    }
+
+    @Test
+    fun resolvesJetBrainsIdeArchiveUrlsPerArchitecture() {
+        val rawJson = File(resolveCatalogDir(), "catalog.json").readBytes()
+        val catalog = CatalogManager.parseCatalog(rawJson)
+        val expected =
+            mapOf(
+                "intellij-idea" to "IIU",
+                "pycharm" to "PCP",
+                "webstorm" to "WS",
+                "goland" to "GO",
+                "clion" to "CL",
+                "rustrover" to "RR",
+                "rider" to "RD",
+                "phpstorm" to "PS",
+                "datagrip" to "DG",
+                "rubymine" to "RM",
+                "jetbrains-toolbox" to "TBA",
+            )
+        for ((appId, code) in expected) {
+            val app = catalog.apps.first { it.id == appId }
+            assertTrue(
+                app.resolveFor(HostArchitecture.ARM64).archiveUrl.orEmpty().endsWith("#jb:$code.linuxARM64"),
+            )
+            assertTrue(
+                app.resolveFor(HostArchitecture.X86_64).archiveUrl.orEmpty().endsWith("#jb:$code.linux"),
+            )
+        }
     }
 
     @Test(expected = IllegalArgumentException::class)

@@ -18,6 +18,9 @@ object CatalogManager {
         val exec: String? = null,
         val debUrl: String? = null,
         val debSha256: String? = null,
+        val npmPackage: String? = null,
+        val archiveUrl: String? = null,
+        val archiveSha256: String? = null,
     )
 
     data class ResolvedAppSpec(
@@ -27,6 +30,9 @@ object CatalogManager {
         val exec: String,
         val debUrl: String?,
         val debSha256: String? = null,
+        val npmPackage: String? = null,
+        val archiveUrl: String? = null,
+        val archiveSha256: String? = null,
     )
 
     data class CatalogApp(
@@ -41,6 +47,9 @@ object CatalogManager {
         val quirkProfile: String = "",
         val architectures: Set<HostArchitecture> = setOf(HostArchitecture.ARM64, HostArchitecture.X86_64),
         val archOverrides: Map<HostArchitecture, ArchPackageSpec> = emptyMap(),
+        val npmPackage: String? = null,
+        val archiveUrl: String? = null,
+        val archiveSha256: String? = null,
     ) {
         fun supports(arch: HostArchitecture): Boolean = arch in architectures
 
@@ -56,6 +65,9 @@ object CatalogManager {
                 exec = resolvedExec,
                 debUrl = override?.debUrl?.takeIf { it.isNotBlank() },
                 debSha256 = override?.debSha256?.takeIf { it.isNotBlank() },
+                npmPackage = override?.npmPackage?.takeIf { it.isNotBlank() } ?: npmPackage,
+                archiveUrl = override?.archiveUrl?.takeIf { it.isNotBlank() } ?: archiveUrl,
+                archiveSha256 = override?.archiveSha256?.takeIf { it.isNotBlank() } ?: archiveSha256,
             )
         }
     }
@@ -151,6 +163,9 @@ object CatalogManager {
             quirkProfile = (obj["quirkProfile"] as? String).orEmpty(),
             architectures = parseArchitectures(obj["architectures"]),
             archOverrides = parseArchOverrides(obj["archOverrides"]),
+            npmPackage = (obj["npmPackage"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
+            archiveUrl = (obj["archiveUrl"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
+            archiveSha256 = (obj["archiveSha256"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
         )
     }
 
@@ -175,12 +190,18 @@ object CatalogManager {
                 val exec = (entry["exec"] as? String)?.takeIf { it.isNotBlank() }
                 val debUrl = (entry["debUrl"] as? String)?.takeIf { it.isNotBlank() }
                 val debSha256 = (entry["debSha256"] as? String)?.takeIf { it.isNotBlank() }
+                val npmPackage = (entry["npmPackage"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                val archiveUrl = (entry["archiveUrl"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                val archiveSha256 = (entry["archiveSha256"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
                 map[arch] =
                     ArchPackageSpec(
                         packages = packages,
                         exec = exec,
                         debUrl = debUrl,
                         debSha256 = debSha256,
+                        npmPackage = npmPackage,
+                        archiveUrl = archiveUrl,
+                        archiveSha256 = archiveSha256,
                     )
             }
         }

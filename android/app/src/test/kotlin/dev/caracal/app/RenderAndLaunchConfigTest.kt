@@ -475,4 +475,117 @@ class RenderAndLaunchConfigTest {
         assertTrue("fonts-noto-cjk" in qqExtras)
         assertTrue("xwayland" in qqExtras)
     }
+
+    @Test
+    fun resolveAiAndDevopsLaunchRewritesAndExtraPackages() {
+        val flags =
+            "--ozone-platform=wayland --no-sandbox --no-zygote --disable-gpu-sandbox --password-store=basic"
+        assertEquals(
+            "claude-desktop $flags",
+            resolveEffectiveLaunchExec("claude-desktop", quirkProfile = "electron-ozone"),
+        )
+        assertEquals(
+            "cursor $flags",
+            resolveEffectiveLaunchExec("cursor", quirkProfile = "electron-ozone"),
+        )
+        assertEquals(
+            "foot --hold -e kubectl version --client",
+            resolveEffectiveLaunchExec("foot -e kubectl version --client"),
+        )
+        assertEquals("foot --hold -e ssh -V", resolveEffectiveLaunchExec("foot -e ssh -V"))
+        assertEquals("foot --hold -e nginx -v", resolveEffectiveLaunchExec("foot -e nginx -v"))
+        assertEquals("foot --hold -e caddy version", resolveEffectiveLaunchExec("foot -e caddy version"))
+        assertEquals("foot --hold -e claude", resolveEffectiveLaunchExec("foot -e claude"))
+        assertEquals("foot --hold -e gemini", resolveEffectiveLaunchExec("foot -e gemini"))
+        assertEquals("foot --hold -e codex", resolveEffectiveLaunchExec("foot -e codex"))
+        assertEquals("foot --hold -e grok", resolveEffectiveLaunchExec("foot -e grok"))
+        assertEquals("foot --hold -e opencode", resolveEffectiveLaunchExec("foot -e opencode"))
+    }
+
+    @Test
+    fun resolveAiAndNpmExtraRuntimePackages() {
+        val claudeApp =
+            CatalogManager.CatalogApp(
+                id = "claude-desktop",
+                name = "Claude Desktop",
+                summary = "AI",
+                packageName = "claude-desktop",
+                version = "",
+                exec = "claude-desktop",
+                packages = listOf("claude-desktop"),
+                quirkProfile = "electron-ozone",
+            )
+        assertTrue(
+            "fonts-noto-cjk" in resolveExtraRuntimePackages(claudeApp.resolveFor(HostArchitecture.X86_64)),
+        )
+        assertTrue("xwayland" in resolveExtraRuntimePackages(claudeApp.resolveFor(HostArchitecture.X86_64)))
+
+        val cursorApp =
+            CatalogManager.CatalogApp(
+                id = "cursor",
+                name = "Cursor",
+                summary = "AI IDE",
+                packageName = "cursor",
+                version = "",
+                exec = "cursor",
+                packages = listOf("cursor"),
+                quirkProfile = "electron-ozone",
+            )
+        assertTrue(
+            "libasound2t64" in resolveExtraRuntimePackages(cursorApp.resolveFor(HostArchitecture.ARM64)),
+        )
+
+        val npmApp =
+            CatalogManager.CatalogApp(
+                id = "opencode",
+                name = "OpenCode",
+                summary = "AI CLI",
+                packageName = "",
+                version = "",
+                exec = "foot -e opencode",
+                packages = emptyList(),
+                quirkProfile = "wayland-native",
+                npmPackage = "opencode-ai",
+            )
+        val npmExtras = resolveExtraRuntimePackages(npmApp.resolveFor(HostArchitecture.ARM64))
+        assertTrue(npmExtras.containsAll(listOf("nodejs", "npm", "ca-certificates", "foot", "foot-terminfo")))
+    }
+
+    @Test
+    fun resolveJetBrainsLaunchEnvAndExtraRuntimePackages() {
+        assertEquals(
+            "jetbrains-toolbox --graphics-api Software",
+            resolveEffectiveLaunchExec("jetbrains-toolbox", hasHardwareVulkanIcd = false),
+        )
+        assertEquals(
+            "jetbrains-toolbox",
+            resolveEffectiveLaunchExec("jetbrains-toolbox", hasHardwareVulkanIcd = true),
+        )
+        val rootfs = Files.createTempDirectory("caracal-jb-env-").toFile()
+        try {
+            val env = resolveQuirkLaunchEnv("x11-xwayland", rootfs, exec = "idea")
+            assertEquals("1", env["_JAVA_AWT_WM_NONREPARENTING"])
+            assertEquals("1", env["NO_AT_BRIDGE"])
+            assertEquals("1", env["QT_X11_NO_MITSHM"])
+            assertEquals("1", env["JETBRAINS_CLIENT_DISABLE_SANDBOX"])
+            assertEquals("-Dide.browser.jcef.sandbox.enable=false", env["_JAVA_OPTIONS"])
+        } finally {
+            rootfs.deleteRecursively()
+        }
+
+        val jbApp =
+            CatalogManager.CatalogApp(
+                id = "intellij-idea",
+                name = "IntelliJ IDEA",
+                summary = "IDE",
+                packageName = "xwayland",
+                version = "",
+                exec = "idea",
+                packages = listOf("xwayland"),
+                quirkProfile = "x11-xwayland",
+                archiveUrl = "https://data.services.jetbrains.com/products/releases?code=IIU#jb:IIU.linux",
+            )
+        val extras = resolveExtraRuntimePackages(jbApp.resolveFor(HostArchitecture.X86_64))
+        assertTrue(extras.containsAll(listOf("libx11-6", "libasound2t64", "libnss3", "libfuse2t64")))
+    }
 }

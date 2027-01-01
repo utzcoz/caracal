@@ -118,7 +118,12 @@ internal fun localizedUpdateCount(count: Int): String =
 @Composable
 internal fun localizedPackageSourceLabel(spec: CatalogManager.ResolvedAppSpec): String =
     stringResource(
-        if (spec.debUrl != null) R.string.source_direct_pkg else R.string.source_debian_repo,
+        when {
+            spec.archiveUrl != null -> R.string.source_direct_archive
+            spec.npmPackage != null -> R.string.source_npm_registry
+            spec.debUrl != null -> R.string.source_direct_pkg
+            else -> R.string.source_debian_repo
+        },
     )
 
 @Composable

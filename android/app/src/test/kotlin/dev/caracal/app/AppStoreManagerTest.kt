@@ -200,4 +200,173 @@ class AppStoreManagerTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun debUrlResolverParsesAptPackagesIndexAndComparesDebianVersions() {
+        val cursorIndex =
+            """
+            Package: cursor-sandbox-apparmor
+            Version: 0.6.2
+            Filename: pool/stable/c/cu/cursor-sandbox-apparmor_0.6.2_all.deb
+            SHA256: 730425c5881a0220ccbb89f1b7d726c7ff8ebf3b2df4e8c30059836cb52f726b
+
+            Package: cursor-nightly
+            Version: 9.9.9
+            Filename: pool/stable/c/cu/cursor-nightly_9.9.9_amd64.deb
+            SHA256: 0138ad007aa25d7a9dade3253bc85082becba8f107648062f2eb7b2ce9fe237c
+
+            Package: cursor
+            Version: 3.9.0-1
+            Filename: pool/stable/c/cu/cursor_3.9.0_amd64.deb
+            SHA256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+            Package: cursor
+            Version: 3.37.9-1798656652
+            Filename: pool/stable/c/cu/cursor_3.37.9_amd64.deb
+            SHA256: E10463F346FA8145C68027CDB0C4033FECF523646C8984A617984E9EF7F69599
+            """
+                .trimIndent()
+        val indexUrl = "https://downloads.cursor.com/aptrepo/dists/stable/main/binary-amd64/Packages"
+        val resolved = AptPackagesResolver.extractDownload(cursorIndex, indexUrl, "cursor")
+        assertEquals(
+            "https://downloads.cursor.com/aptrepo/pool/stable/c/cu/cursor_3.37.9_amd64.deb",
+            resolved?.downloadUrl,
+        )
+        assertEquals("e10463f346fa8145c68027cdb0c4033fecf523646c8984a617984e9ef7f69599", resolved?.sha256)
+        assertEquals(null, AptPackagesResolver.extractDownload(cursorIndex, indexUrl, "missing"))
+
+        assertTrue(DebianVersionComparator.compare("20.12914.0", "1.17180.0") > 0)
+        assertTrue(DebianVersionComparator.compare("3.37.9-2", "3.9.0-1") > 0)
+        assertTrue(DebianVersionComparator.compare("1.0~rc1", "1.0") < 0)
+        assertTrue(DebianVersionComparator.compare("1:0.1", "9.9.9") > 0)
+        assertEquals(0, DebianVersionComparator.compare("2.0-1", "2.0-1"))
+    }
+
+    @Test
+    fun detectsAndMatchesInstalledNpmPackages() {
+        assertEquals(
+            "@anthropic-ai/claude-code",
+            AppStoreManager.normalizeNpmPackageName("@anthropic-ai/claude-code"),
+        )
+        assertEquals(
+            "@anthropic-ai/claude-code",
+            AppStoreManager.normalizeNpmPackageName("@anthropic-ai/claude-code@2.1.358"),
+        )
+        assertEquals("opencode-ai", AppStoreManager.normalizeNpmPackageName("opencode-ai@1.19.6"))
+        assertEquals("opencode-ai", AppStoreManager.normalizeNpmPackageName("opencode-ai"))
+
+        val rootfs = Files.createTempDirectory("caracal-npm-detect-").toFile()
+        try {
+            val claudeDir = rootfs.resolve("usr/local/lib/node_modules/@anthropic-ai/claude-code")
+            claudeDir.mkdirs()
+            claudeDir.resolve("package.json").writeText("{}")
+            val opencodeDir = rootfs.resolve("usr/local/lib/node_modules/opencode-ai")
+            opencodeDir.mkdirs()
+            opencodeDir.resolve("package.json").writeText("{}")
+            val emptyDir = rootfs.resolve("usr/local/lib/node_modules/incomplete-pkg")
+            emptyDir.mkdirs()
+
+            val detected = AppStoreManager.detectInstalledPackages(rootfs, HostArchitecture.ARM64)
+            assertEquals(setOf("npm:@anthropic-ai/claude-code", "npm:opencode-ai"), detected)
+
+            val claudeApp =
+                CatalogManager.CatalogApp(
+                    id = "claude-code",
+                    name = "Claude Code",
+                    summary = "AI CLI",
+                    packageName = "nodejs",
+                    version = "",
+                    exec = "foot -e claude",
+                    packages = listOf("nodejs", "npm", "ca-certificates"),
+                    npmPackage = "@anthropic-ai/claude-code",
+                )
+            val geminiApp =
+                CatalogManager.CatalogApp(
+                    id = "gemini-cli",
+                    name = "Gemini CLI",
+                    summary = "AI CLI",
+                    packageName = "nodejs",
+                    version = "",
+                    exec = "foot -e gemini",
+                    packages = listOf("nodejs", "npm", "ca-certificates"),
+                    npmPackage = "@google/gemini-cli",
+                )
+            assertTrue(AppStoreManager.isInstalled(claudeApp, detected, HostArchitecture.ARM64))
+            assertFalse(AppStoreManager.isInstalled(geminiApp, detected, HostArchitecture.ARM64))
+        } finally {
+            rootfs.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun archiveResolverParsesJetBrainsReleasesAndDetectsInstalledArchives() {
+        val json =
+            """
+            {
+              "IIU": [
+                {
+                  "version": "2026.3.2",
+                  "downloads": {
+                    "linux": {
+                      "link": "https://download.jetbrains.com/idea/idea-2026.3.2.tar.gz",
+                      "checksumLink": "https://download.jetbrains.com/idea/idea-2026.3.2.tar.gz.sha256"
+                    },
+                    "linuxARM64": {
+                      "link": "https://download.jetbrains.com/idea/idea-2026.3.2-aarch64.tar.gz",
+                      "checksumLink": "https://download.jetbrains.com/idea/idea-2026.3.2-aarch64.tar.gz.sha256"
+                    }
+                  }
+                }
+              ]
+            }
+            """
+                .trimIndent()
+        val x64 = ArchiveUrlResolver.extractJetBrainsDownload(json, "IIU.linux")
+        assertEquals("https://download.jetbrains.com/idea/idea-2026.3.2.tar.gz", x64?.downloadUrl)
+        assertEquals(
+            "https://download.jetbrains.com/idea/idea-2026.3.2.tar.gz.sha256",
+            x64?.checksumUrl,
+        )
+        val arm = ArchiveUrlResolver.extractJetBrainsDownload(json, "IIU.linuxARM64")
+        assertEquals("https://download.jetbrains.com/idea/idea-2026.3.2-aarch64.tar.gz", arm?.downloadUrl)
+        assertEquals(null, ArchiveUrlResolver.extractJetBrainsDownload(json, "IIU.invalid"))
+
+        val sha = "A".repeat(64)
+        assertEquals(sha.lowercase(), ArchiveUrlResolver.parseSha256Text("$sha  idea-2026.3.2.tar.gz\n"))
+        assertEquals(null, ArchiveUrlResolver.parseSha256Text("not-a-hash"))
+    }
+
+    @Test
+    fun detectsAndMatchesInstalledArchiveApps() {
+        val rootfs = Files.createTempDirectory("caracal-archive-detect-").toFile()
+        try {
+            val ideaDir = rootfs.resolve("opt/caracal/intellij-idea")
+            ideaDir.mkdirs()
+            ideaDir.resolve(".caracal-installed").writeText("")
+            val partialDir = rootfs.resolve("opt/caracal/pycharm.tmp")
+            partialDir.mkdirs()
+
+            val detected = AppStoreManager.detectInstalledPackages(rootfs, HostArchitecture.X86_64)
+            assertEquals(setOf("archive:intellij-idea"), detected)
+
+            val ideaApp =
+                CatalogManager.CatalogApp(
+                    id = "intellij-idea",
+                    name = "IntelliJ IDEA",
+                    summary = "IDE",
+                    packageName = "xwayland",
+                    version = "",
+                    exec = "idea",
+                    packages = listOf("xwayland"),
+                    quirkProfile = "x11-xwayland",
+                    archiveUrl =
+                        "https://data.services.jetbrains.com/products/releases?code=IIU#jb:IIU.linux",
+                )
+            val pycharmApp = ideaApp.copy(id = "pycharm", name = "PyCharm", exec = "pycharm")
+            assertTrue(AppStoreManager.isInstalled(ideaApp, detected, HostArchitecture.X86_64))
+            assertFalse(AppStoreManager.isInstalled(pycharmApp, detected, HostArchitecture.X86_64))
+        } finally {
+            rootfs.deleteRecursively()
+        }
+    }
 }

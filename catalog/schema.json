@@ -52,6 +52,19 @@
         "debSha256": {
           "type": "string",
           "pattern": "^[0-9a-fA-F]{64}$"
+        },
+        "npmPackage": {
+          "type": "string",
+          "pattern": "^(@[a-z0-9._-]+/)?[a-z0-9._-]+(@[a-zA-Z0-9._-]+)?$"
+        },
+        "archiveUrl": {
+          "type": "string",
+          "format": "uri",
+          "minLength": 1
+        },
+        "archiveSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{64}$"
         }
       }
     },
@@ -87,6 +100,19 @@
         "quirkProfile": {
           "type": "string",
           "minLength": 1
+        },
+        "npmPackage": {
+          "type": "string",
+          "pattern": "^(@[a-z0-9._-]+/)?[a-z0-9._-]+(@[a-zA-Z0-9._-]+)?$"
+        },
+        "archiveUrl": {
+          "type": "string",
+          "format": "uri",
+          "minLength": 1
+        },
+        "archiveSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{64}$"
         },
         "categories": {
           "type": "array",

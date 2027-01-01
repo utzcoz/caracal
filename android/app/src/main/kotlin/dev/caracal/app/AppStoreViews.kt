@@ -200,10 +200,11 @@ internal object AppStoreViews {
         val p = paletteFor(context)
         val spec = app.resolveFor(hostArch)
         val sourceLine =
-            if (spec.debUrl != null) {
-                "deb (${hostArch.catalogArch}): ${spec.packages.joinToString(", ")}"
-            } else {
-                "apt (${hostArch.debianArch}): ${spec.packages.joinToString(", ")}"
+            when {
+                spec.archiveUrl != null -> "archive (${hostArch.catalogArch}): ${spec.app.id}"
+                spec.npmPackage != null -> "npm: ${spec.npmPackage}"
+                spec.debUrl != null -> "deb (${hostArch.catalogArch}): ${spec.packages.joinToString(", ")}"
+                else -> "apt (${hostArch.debianArch}): ${spec.packages.joinToString(", ")}"
             }
         val summary =
             TextView(context).apply {

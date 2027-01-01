@@ -228,7 +228,7 @@ class ChineseLocalizationTest {
     @Config(sdk = [35], qualifiers = "zh-rCN")
     fun simplifiedChineseCatalogLicensesDnsAndMigrationLocalized() {
         val catalog = CatalogManager.loadVerifiedCatalog(context)
-        assertEquals(205, catalog.apps.size)
+        assertEquals(243, catalog.apps.size)
         for (app in catalog.apps) {
             val localized = localizedAppSummary(context, app)
             assertTrue("Missing zh-CN summary for ${app.id}", localized.isNotBlank())
@@ -261,7 +261,7 @@ class ChineseLocalizationTest {
     @Config(sdk = [35], qualifiers = "zh-rHK")
     fun hongKongCatalogAndLicensesUseRegionalTerms() {
         val catalog = CatalogManager.loadVerifiedCatalog(context)
-        assertEquals(205, catalog.apps.size)
+        assertEquals(243, catalog.apps.size)
         for (app in catalog.apps) {
             val localized = localizedAppSummary(context, app)
             assertTrue("Expected translated zh-HK summary for ${app.id}", localized != app.summary)
@@ -282,7 +282,7 @@ class ChineseLocalizationTest {
     @Config(sdk = [35], qualifiers = "zh-rTW")
     fun taiwanCatalogAndLicensesUseRegionalTerms() {
         val catalog = CatalogManager.loadVerifiedCatalog(context)
-        assertEquals(205, catalog.apps.size)
+        assertEquals(243, catalog.apps.size)
         for (app in catalog.apps) {
             val localized = localizedAppSummary(context, app)
             assertTrue("Expected translated zh-TW summary for ${app.id}", localized != app.summary)
