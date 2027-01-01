@@ -39,7 +39,7 @@ Caracal is a clean-room, open-source Linux desktop runtime for Android phones, t
 </p>
 
 <p align="center">
-  <sub>App-only preview on Android 17 Desktop (<code>x86_64</code>): Material 3 adaptive UI, 243 signed Debian 13 apps, native Linux launcher icons, simultaneous multi-window desktop apps (<strong>LibreOffice</strong>, <strong>KCalc</strong>, and a text editor), live dynamic window resizing, and freeform/fullscreen switching.</sub>
+  <sub>App-only preview on Android 17 Desktop (<code>x86_64</code>): Material 3 adaptive UI, 243 signed Debian 13 apps, simultaneous 2×2 AI coding agents &amp; Node.js/npm demo (<strong>Claude Code</strong>, <strong>Gemini CLI</strong>, <strong>OpenAI Codex</strong>, and a live local <code>npm start</code> server), and multi-window desktop apps (<strong>LibreOffice</strong>, <strong>KCalc</strong>, and <strong>Claude Code</strong>) with live dynamic resizing.</sub>
 </p>
 
 ---
@@ -61,10 +61,20 @@ Caracal is a clean-room, open-source Linux desktop runtime for Android phones, t
 | <img src="docs/assets/media/linux-terminal.webp" alt="Foot Terminal screenshot" width="420" /> | <img src="docs/assets/media/linux-gui-app.webp" alt="LibreOffice Wayland screenshot" width="420" /> |
 | Native Wayland + `wl_subcompositor` | Qt6/Wayland desktop suite on Pixel 8 `arm64` |
 
+| Claude Code (Wayland Terminal) | Gemini CLI (Wayland Terminal) |
+| :---: | :---: |
+| <img src="docs/assets/media/ai-claude-code.webp" alt="Claude Code CLI screenshot" width="420" /> | <img src="docs/assets/media/ai-gemini-cli.webp" alt="Gemini CLI screenshot" width="420" /> |
+| Installed via `npmPackage` (`npm Registry`) | Official Google coding agent in Foot Terminal |
+
+| OpenAI Codex CLI (Wayland Terminal) | Node.js &amp; npm Live App (`npm start`) |
+| :---: | :---: |
+| <img src="docs/assets/media/ai-codex-cli.webp" alt="OpenAI Codex CLI screenshot" width="420" /> | <img src="docs/assets/media/npm-app-demo.webp" alt="Node.js and npm live HTTP server demo screenshot" width="420" /> |
+| OpenAI terminal coding agent | `npm ls -g`, local `node:http` server &amp; `HTTP 200 OK` |
+
 | Apps Workspace — Adaptive Desktop | App Store — 243 Signed Apps |
 | :---: | :---: |
 | <img src="docs/assets/media/caracal-apps-desktop.webp" alt="Caracal Apps adaptive desktop screenshot" width="420" /> | <img src="docs/assets/media/caracal-app-store.webp" alt="Caracal App Store adaptive screenshot" width="420" /> |
-| Installed apps with Launch, Pin &amp; native launcher icons | ABI-aware catalog with KDE Plasma 6 &amp; Ed25519 verification |
+| 8 installed apps incl. `Claude Code` &amp; `Gemini CLI` | ABI-aware catalog (`242` on `x86_64`) &amp; Ed25519 check |
 
 <div align="center">
 
@@ -165,7 +175,7 @@ flowchart TD
 | :--- | :--- | :--- |
 | **Linux Host (`x86_64`)** | Pure-Rust workspace + prebuilt scripts | `cargo fmt`, `clippy -D warnings` (all targets & `#![no_std]` release), Rust unit tests (incl. `caracal-avf-agent` & `CARACAL_XKB_LAYOUT`), 15s 25-mode proto fuzzer, zero-`LD_PRELOAD` tracebox SysV IPC &amp; `SCM_CREDENTIALS`, compositor/audio, GPU `CRGS`/`CR3D` Vulkan 3D &amp; Venus vtest, V4L2, `check-licenses.sh --rust --elf --android-elf` (permissive crates, `NOTICE` sync, ELF deps &amp; 16 KB `PT_LOAD` alignment), Ed25519 catalog &amp; signed rootfs manifest verification |
 | **Android Static & Unit** | Gradle, Android Gradle Plugin, Jetpack Compose, Material 3, Android NDK (`targetSdk 37`) | Spotless (`ktfmt` 110-col), zero-baseline Detekt, `checkNoFullyQualifiedNames`, `:app:checkReleaseLicenses` (permissive license gate), all 7 module unit test suites + Robolectric UI/MDM/security/storage tests, zero Kotlin compiler warnings, zero Android Lint warnings (`lintDebug`, `lintVitalRelease`), R8-shrunk `arm64-v8a`, `x86_64` &amp; `universal` APKs |
-| **Real Hardware & Desktop Emulator** | **Pixel 8** (`arm64-v8a`, Android 17, `Mali-G715 MC7`, SELinux `Enforcing`) &amp; `x86_64` Android Desktop emulator | **6/6** final-APK showcase stages, **`OK (22 tests)`** instrumentation suite, live guest **Venus Vulkan 1.3** (`Virtio-GPU Venus (Mali-G715 MC7)`, `Mesa 25.0.0`) &amp; **Zink OpenGL 3.2 / GLES 2.0** over `venus.sock` (`test-gpu-venus-device.sh`: `venus_vtest=ready`, `execbuffer=vk_3d+ahb_sync`), **232/242 `x86_64` catalog apps** verified live on `Desktop_Preview` emulator shards via `scripts/test-catalog-render.sh` (204 prior + 28 newly added AI/DevOps/Toolbox apps: 20 DevOps CLIs, 5 AI coding CLIs, `Claude Desktop`, `Cursor`, `JetBrains Toolbox`; zero crashes, zero SELinux denials; `Claude Desktop` &amp; `Cursor` verified to initial Electron window/splash), **22/22** JetBrains release/checksum endpoints (`arm64` + `x86_64`) verified live via HTTP `HEAD` + `.sha256`, zero-copy `AHardwareBuffer` showcase, LiteRT upscaler, pressure &amp; performance suites |
+| **Real Hardware & Desktop Emulator** | **Pixel 8** (`arm64-v8a`, Android 17, `Mali-G715 MC7`, SELinux `Enforcing`) &amp; `x86_64` Android Desktop emulator | **6/6** final-APK showcase stages, **`OK (22 tests)`** instrumentation suite, **R8 `v0.5.0` release APK** smoke test (`versionCode=50099`, `167 ms` cold launch, zero crashes/ANRs/reflection errors), live guest **Venus Vulkan 1.3** (`Virtio-GPU Venus (Mali-G715 MC7)`, `Mesa 25.0.0`) &amp; **Zink OpenGL 3.2 / GLES 2.0** over `venus.sock` (`test-gpu-venus-device.sh`: `venus_vtest=ready`, `execbuffer=vk_3d+ahb_sync`, `selinux_avc_caracal=clean`), **232/242 `x86_64` catalog apps** verified live on `Desktop_Preview` emulator shards via `scripts/test-catalog-render.sh` (204 prior + 28 newly added AI/DevOps/Toolbox apps: 20 DevOps CLIs, 5 AI coding CLIs, `Claude Desktop`, `Cursor`, `JetBrains Toolbox`; zero crashes, zero SELinux denials; `Claude Desktop` &amp; `Cursor` verified to initial Electron window/splash), **22/22** JetBrains release/checksum endpoints (`arm64` + `x86_64`) verified live via HTTP `HEAD` + `.sha256`, zero-copy `AHardwareBuffer` showcase, LiteRT upscaler, pressure &amp; performance suites |
 
 ---
 
