@@ -25,7 +25,11 @@ const PR_SET_SECCOMP: libc::c_int = 22;
 const OFF_NR: u32 = 0;
 const OFF_ARGS_0: u32 = 16;
 const OFF_ARGS_1: u32 = 16 + 8;
+#[cfg(any(target_arch = "aarch64", test))]
+const OFF_ARGS_1_HI: u32 = OFF_ARGS_1 + 4;
 const OFF_ARGS_2: u32 = 16 + 2 * 8;
+#[cfg(any(target_arch = "aarch64", test))]
+const OFF_ARGS_2_HI: u32 = OFF_ARGS_2 + 4;
 const OFF_ARGS_3: u32 = 16 + 3 * 8;
 
 const NETLINK_AUDIT: u32 = 9;
@@ -65,6 +69,15 @@ const SYS_STATX: u32 = 332;
 #[cfg(target_arch = "aarch64")]
 const SYS_STATX: u32 = 291;
 
+// Identical syscall number on both x86_64 and aarch64.
+const SYS_IO_URING_SETUP: u32 = 425;
+
+// Android 6.1 arm64 kernels often use VA_BITS=39 (TASK_SIZE = 0x80_0000_0000).
+// Node 24 / V8's kEmptyBackingStoreBuffer sits above 0x80_0000_0000, causing
+// write(fd, ptr, 0) to return -EFAULT instead of 0.
+#[cfg(any(target_arch = "aarch64", test))]
+pub(crate) const ARM64_VA39_HIGH_PTR_HI32: u32 = 0x80;
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct SockFilter {
@@ -92,6 +105,9 @@ enum SpecialRule {
     SocketAndroid,
     SocketHost,
     XattrEopnotsupp,
+    IoUringEnosys,
+    #[cfg(any(target_arch = "aarch64", test))]
+    WriteZeroLenHighPtr,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,7 +216,7 @@ fn emit_bst(
     rules: &[(u32, RuleKind)],
     allow_lbl: usize,
     trace_lbl: usize,
-    special_lbls: &[Option<usize>; 10],
+    special_lbls: &[Option<usize>; 12],
 ) {
     if rules.is_empty() {
         b.ret(SECCOMP_RET_ALLOW);
@@ -383,6 +399,17 @@ fn collect_rules(
     // Trap only the 6 virtual V4L2 ioctl commands on all platforms, and also
     // reject VFAT/MSDOS ioctl probes (used by Wine) with ENOTTY on Android.
     if android_restrictions {
+        // Android SELinux denies io_uring anon_inode creation; returning ENOSYS
+        // lets Node 24 / Electron / Tokio fall back cleanly without AVC noise.
+        rules.push((
+            SYS_IO_URING_SETUP,
+            RuleKind::Special(SpecialRule::IoUringEnosys),
+        ));
+        #[cfg(target_arch = "aarch64")]
+        rules.push((
+            libc::SYS_write as u32,
+            RuleKind::Special(SpecialRule::WriteZeroLenHighPtr),
+        ));
         // Android app_data_file does not expose Linux fscaps/ACLs and leaks host
         // security.selinux labels; returning EOPNOTSUPP in BPF avoids trapping
         // every llistxattr/lgetxattr call (e.g. ~62% of traps in `ls -la`).
@@ -444,7 +471,7 @@ fn build_seccomp_filter_inner(
     let mut b = BpfBuilder::new();
     let trace_lbl = b.new_label();
     let allow_lbl = b.new_label();
-    let mut special_lbls = [None; 10];
+    let mut special_lbls = [None; 12];
     for &(_, kind) in &rules {
         if let RuleKind::Special(sp) = kind {
             special_lbls[sp as usize] = Some(b.new_label());
@@ -629,6 +656,28 @@ fn build_seccomp_filter_inner(
         b.ret(SECCOMP_RET_ERRNO | (libc::EOPNOTSUPP as u32));
     }
 
+    if let Some(lbl) = special_lbls[SpecialRule::IoUringEnosys as usize] {
+        b.bind(lbl);
+        b.ret(SECCOMP_RET_ERRNO | (libc::ENOSYS as u32));
+    }
+
+    // Zero-cost fast path: only trap write(fd, buf, 0) when buf >= 0x80_0000_0000.
+    #[cfg(any(target_arch = "aarch64", test))]
+    if let Some(lbl) = special_lbls[SpecialRule::WriteZeroLenHighPtr as usize] {
+        b.bind(lbl);
+        b.ld_abs(OFF_ARGS_2);
+        b.jmp(BPF_JEQ, 0, Target::Next, Target::Label(allow_lbl));
+        b.ld_abs(OFF_ARGS_2_HI);
+        b.jmp(BPF_JEQ, 0, Target::Next, Target::Label(allow_lbl));
+        b.ld_abs(OFF_ARGS_1_HI);
+        b.jmp(
+            BPF_JGE,
+            ARM64_VA39_HIGH_PTR_HI32,
+            Target::Label(trace_lbl),
+            Target::Label(allow_lbl),
+        );
+    }
+
     b.bind(trace_lbl);
     b.ret(SECCOMP_RET_TRACE);
     b.bind(allow_lbl);
@@ -680,7 +729,9 @@ mod tests {
                         OFF_NR => nr,
                         OFF_ARGS_0 => args[0] as u32,
                         OFF_ARGS_1 => args[1] as u32,
+                        OFF_ARGS_1_HI => (args[1] >> 32) as u32,
                         OFF_ARGS_2 => args[2] as u32,
+                        OFF_ARGS_2_HI => (args[2] >> 32) as u32,
                         OFF_ARGS_3 => args[3] as u32,
                         other => panic!("unexpected BPF offset {other}"),
                     };
@@ -803,6 +854,17 @@ mod tests {
             }
             RuleKind::Special(SpecialRule::XattrEopnotsupp) => {
                 SECCOMP_RET_ERRNO | (libc::EOPNOTSUPP as u32)
+            }
+            RuleKind::Special(SpecialRule::IoUringEnosys) => {
+                SECCOMP_RET_ERRNO | (libc::ENOSYS as u32)
+            }
+            #[cfg(any(target_arch = "aarch64", test))]
+            RuleKind::Special(SpecialRule::WriteZeroLenHighPtr) => {
+                if args[2] == 0 && (args[1] >> 32) as u32 >= ARM64_VA39_HIGH_PTR_HI32 {
+                    SECCOMP_RET_TRACE
+                } else {
+                    SECCOMP_RET_ALLOW
+                }
             }
         }
     }
@@ -1259,5 +1321,64 @@ mod tests {
                 SECCOMP_RET_ALLOW
             );
         }
+    }
+
+    #[test]
+    fn android_blocks_io_uring_setup_with_enosys() {
+        let host = build_seccomp_filter_inner(false, false, false);
+        assert_eq!(
+            eval_bpf(&host, SYS_IO_URING_SETUP, [0; 6]),
+            SECCOMP_RET_ALLOW
+        );
+        let android = build_seccomp_filter_inner(true, true, true);
+        assert_eq!(
+            eval_bpf(&android, SYS_IO_URING_SETUP, [0; 6]),
+            SECCOMP_RET_ERRNO | (libc::ENOSYS as u32)
+        );
+    }
+
+    #[test]
+    fn write_zero_len_high_ptr_bpf_rule() {
+        let mut b = BpfBuilder::new();
+        let trace_lbl = b.new_label();
+        let allow_lbl = b.new_label();
+        b.ld_abs(OFF_ARGS_2);
+        b.jmp(BPF_JEQ, 0, Target::Next, Target::Label(allow_lbl));
+        b.ld_abs(OFF_ARGS_2_HI);
+        b.jmp(BPF_JEQ, 0, Target::Next, Target::Label(allow_lbl));
+        b.ld_abs(OFF_ARGS_1_HI);
+        b.jmp(
+            BPF_JGE,
+            ARM64_VA39_HIGH_PTR_HI32,
+            Target::Label(trace_lbl),
+            Target::Label(allow_lbl),
+        );
+        b.bind(trace_lbl);
+        b.ret(SECCOMP_RET_TRACE);
+        b.bind(allow_lbl);
+        b.ret(SECCOMP_RET_ALLOW);
+        let filter = b.finalize();
+
+        let nr = libc::SYS_write as u32;
+        assert_eq!(
+            eval_bpf(&filter, nr, [2, 0x0000_0080_0000_0000, 1, 0, 0, 0]),
+            SECCOMP_RET_ALLOW
+        );
+        assert_eq!(
+            eval_bpf(&filter, nr, [2, 0x0000_ffff_0000_0000, 1u64 << 32, 0, 0, 0]),
+            SECCOMP_RET_ALLOW
+        );
+        assert_eq!(
+            eval_bpf(&filter, nr, [2, 0x0000_007f_ffff_ffff, 0, 0, 0, 0]),
+            SECCOMP_RET_ALLOW
+        );
+        assert_eq!(
+            eval_bpf(&filter, nr, [2, 0x0000_0080_0000_0000, 0, 0, 0, 0]),
+            SECCOMP_RET_TRACE
+        );
+        assert_eq!(
+            eval_bpf(&filter, nr, [2, 0x0000_ffff_0000_1234, 0, 0, 0, 0]),
+            SECCOMP_RET_TRACE
+        );
     }
 }

@@ -58,6 +58,7 @@ pub const IPC_PRIVATE: i32 = 0;
 pub const IPC_CREAT: i32 = 0o1000;
 pub const IPC_EXCL: i32 = 0o2000;
 pub const IPC_NOWAIT: i32 = 0o4000;
+pub const SEM_UNDO: i32 = 0x1000;
 pub const IPC_RMID: i32 = 0;
 pub const IPC_SET: i32 = 1;
 pub const IPC_STAT: i32 = 2;
@@ -314,6 +315,7 @@ struct IpcInner {
     attachments: HashMap<(libc::pid_t, u64), (i32, usize)>,
     sem: HashMap<i32, SemEntry>,
     sem_key_to_id: HashMap<i32, i32>,
+    sem_undo: HashMap<(libc::pid_t, i32, u16), i32>,
 }
 
 pub struct SysvIpcManager {
@@ -661,6 +663,7 @@ impl SysvIpcManager {
     pub fn try_apply_semops(
         &self,
         pid: libc::pid_t,
+        tgid: libc::pid_t,
         paths: &PathCtx,
         semid: i32,
         sops: &[LinuxSembuf],
@@ -686,15 +689,29 @@ impl SysvIpcManager {
             }
         }
         let short_pid = pid as u16;
+        let mut undo_deltas: Vec<(u16, i32)> = Vec::new();
         for op in sops {
             let idx = op.sem_num as usize;
             let cur = st.vals[idx].load(Ordering::Relaxed);
             st.vals[idx].store(cur + i32::from(op.sem_op), Ordering::Relaxed);
             st.pids[idx].store(short_pid, Ordering::Relaxed);
+            if op.sem_op != 0 && (i32::from(op.sem_flg) & SEM_UNDO) != 0 {
+                undo_deltas.push((op.sem_num, -i32::from(op.sem_op)));
+            }
         }
         st.otime.store(unix_now_secs(), Ordering::Relaxed);
         st.wait_seq.fetch_add(1, Ordering::Release);
         drop(_guard);
+        if !undo_deltas.is_empty() {
+            let mut inner = self.lock();
+            for (sem_num, adj) in undo_deltas {
+                let entry = inner.sem_undo.entry((tgid, semid, sem_num)).or_insert(0);
+                *entry = entry.saturating_add(adj);
+                if *entry == 0 {
+                    inner.sem_undo.remove(&(tgid, semid, sem_num));
+                }
+            }
+        }
         unsafe {
             let _ = libc::syscall(
                 libc::SYS_futex,
@@ -724,6 +741,7 @@ impl SysvIpcManager {
         let cmd = cmd_raw & !IPC_64;
         if cmd == IPC_RMID {
             let mut inner = self.lock();
+            inner.sem_undo.retain(|&(_, id, _), _| id != semid);
             if let Some(entry) = inner.sem.remove(&semid) {
                 unlink_bytes(&entry.host_path);
                 if let Some(ref kp) = entry.key_path {
@@ -757,6 +775,10 @@ impl SysvIpcManager {
                     st.pids[semnum as usize].store(pid as u16, Ordering::Relaxed);
                     st.ctime.store(unix_now_secs(), Ordering::Relaxed);
                     st.wait_seq.fetch_add(1, Ordering::Release);
+                    drop(_guard);
+                    self.lock()
+                        .sem_undo
+                        .retain(|&(_, id, num), _| !(id == semid && i32::from(num) == semnum));
                     0
                 }
             }
@@ -805,6 +827,8 @@ impl SysvIpcManager {
                 }
                 st.ctime.store(unix_now_secs(), Ordering::Relaxed);
                 st.wait_seq.fetch_add(1, Ordering::Release);
+                drop(_guard);
+                self.lock().sem_undo.retain(|&(_, id, _), _| id != semid);
                 0
             }
             IPC_STAT => {
@@ -962,12 +986,64 @@ impl SysvIpcManager {
                 }
             }
         }
+        let undo_items: Vec<(i32, u16, i32)> = {
+            let keys: Vec<(libc::pid_t, i32, u16)> = inner
+                .sem_undo
+                .keys()
+                .copied()
+                .filter(|&(t, _, _)| t == tgid)
+                .collect();
+            keys.into_iter()
+                .filter_map(|k| inner.sem_undo.remove(&k).map(|adj| (k.1, k.2, adj)))
+                .collect()
+        };
+        apply_sem_undo_entries(&inner, &undo_items);
+    }
+}
+
+fn apply_sem_undo_entries(inner: &IpcInner, entries: &[(i32, u16, i32)]) {
+    for &(semid, sem_num, adj) in entries {
+        if adj == 0 {
+            continue;
+        }
+        let Some(entry) = inner.sem.get(&semid) else {
+            continue;
+        };
+        let st = unsafe { &*entry.state };
+        let idx = sem_num as usize;
+        if idx >= st.nsems as usize {
+            continue;
+        }
+        let _guard = FutexGuard::acquire(&st.lock);
+        let cur = st.vals[idx].load(Ordering::Relaxed);
+        let next = cur.saturating_add(adj).max(0);
+        st.vals[idx].store(next, Ordering::Relaxed);
+        st.otime.store(unix_now_secs(), Ordering::Relaxed);
+        st.wait_seq.fetch_add(1, Ordering::Release);
+        drop(_guard);
+        unsafe {
+            let _ = libc::syscall(
+                libc::SYS_futex,
+                (&st.wait_seq as *const AtomicU32).cast::<u32>(),
+                libc::FUTEX_WAKE,
+                i32::MAX,
+                ptr::null::<libc::timespec>(),
+                ptr::null::<u32>(),
+                0 as libc::c_int,
+            );
+        }
     }
 }
 
 impl Drop for SysvIpcManager {
     fn drop(&mut self) {
         let inner = self.inner.get_mut().unwrap_or_else(|e| e.into_inner());
+        let remaining_undo: Vec<(i32, u16, i32)> = inner
+            .sem_undo
+            .drain()
+            .map(|((_, semid, sem_num), adj)| (semid, sem_num, adj))
+            .collect();
+        apply_sem_undo_entries(inner, &remaining_undo);
         for (_, entry) in inner.shm.drain() {
             if entry.owned_by_us && entry.rmid {
                 unlink_bytes(&entry.host_path);
@@ -1635,7 +1711,10 @@ mod tests {
             sem_op: -1,
             sem_flg: 0,
         }];
-        assert_eq!(mgr.try_apply_semops(pid, &paths, semid, &dec), Ok(true));
+        assert_eq!(
+            mgr.try_apply_semops(pid, pid, &paths, semid, &dec),
+            Ok(true)
+        );
         let mut ds_after = LinuxSemid64Ds::default();
         assert_eq!(
             mgr.semctl(
@@ -1652,7 +1731,32 @@ mod tests {
         );
         assert!(ds_after.sem_otime > 0);
         assert!(ds_after.sem_ctime > 0);
-        assert_eq!(mgr.try_apply_semops(pid, &paths, semid, &dec), Ok(false));
+        assert_eq!(
+            mgr.try_apply_semops(pid, pid, &paths, semid, &dec),
+            Ok(false)
+        );
+        assert_eq!(
+            mgr.semctl(pid, &paths, semid, 0, CMD_SETVAL, 1, 1000, 1000),
+            0
+        );
+        let dec_undo = [LinuxSembuf {
+            sem_num: 0,
+            sem_op: -1,
+            sem_flg: SEM_UNDO as i16,
+        }];
+        assert_eq!(
+            mgr.try_apply_semops(pid, pid, &paths, semid, &dec_undo),
+            Ok(true)
+        );
+        assert_eq!(
+            mgr.semctl(pid, &paths, semid, 0, CMD_GETVAL, 0, 1000, 1000),
+            0
+        );
+        mgr.on_process_exit(pid);
+        assert_eq!(
+            mgr.semctl(pid, &paths, semid, 0, CMD_GETVAL, 0, 1000, 1000),
+            1
+        );
         assert_eq!(
             mgr.semctl(pid, &paths, semid, 0, IPC_RMID, 0, 1000, 1000),
             0

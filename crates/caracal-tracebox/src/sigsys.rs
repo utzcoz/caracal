@@ -498,6 +498,7 @@ pub fn handle_sigsys(
 
         const SYS_FACCESSAT2_NUM: u64 = 439;
         const SYS_FCHMODAT2_NUM: u64 = 452;
+        const SYS_RENAMEAT2_NUM: u64 = 276;
         match nr {
             SYS_FACCESSAT2_NUM | SYS_FCHMODAT2_NUM => {
                 if regs_get_arg(&cr, 3) != 0 {
@@ -521,6 +522,38 @@ pub fn handle_sigsys(
                 regs_set_arg(&mut cr, 1, path);
                 regs_set_arg(&mut cr, 2, mode);
                 regs_set_arg(&mut cr, 3, 0);
+                let _ = regs_set(ps.pid, &cr);
+                return false;
+            }
+            nr if nr == libc::SYS_accept as u64 => {
+                let fd = regs_get_arg(&cr, 0);
+                let addr = regs_get_arg(&cr, 1);
+                let addrlen = regs_get_arg(&cr, 2);
+                ps.saved_regs = cr;
+                ps.pend = Pend::SigsysEnter;
+                regs_rewind_syscall(&mut cr);
+                regs_set_nr(&mut cr, libc::SYS_accept4 as u64);
+                regs_set_arg(&mut cr, 0, fd);
+                regs_set_arg(&mut cr, 1, addr);
+                regs_set_arg(&mut cr, 2, addrlen);
+                regs_set_arg(&mut cr, 3, 0);
+                let _ = regs_set(ps.pid, &cr);
+                return true;
+            }
+            nr if nr == libc::SYS_renameat as u64 => {
+                let olddirfd = regs_get_arg(&cr, 0);
+                let oldpath = ps.orig_arg_or(1, regs_get_arg(&cr, 1));
+                let newdirfd = regs_get_arg(&cr, 2);
+                let newpath = ps.orig_arg_or(3, regs_get_arg(&cr, 3));
+                ps.clear_pending_rewrite();
+                ps.sigsys_restore_regs = Some(cr);
+                regs_rewind_syscall(&mut cr);
+                regs_set_nr(&mut cr, SYS_RENAMEAT2_NUM);
+                regs_set_arg(&mut cr, 0, olddirfd);
+                regs_set_arg(&mut cr, 1, oldpath);
+                regs_set_arg(&mut cr, 2, newdirfd);
+                regs_set_arg(&mut cr, 3, newpath);
+                regs_set_arg(&mut cr, 4, 0);
                 let _ = regs_set(ps.pid, &cr);
                 return false;
             }

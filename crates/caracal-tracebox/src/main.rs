@@ -422,6 +422,8 @@ fn is_android_selinux_blocked_stat_norm_path(norm: &[u8]) -> bool {
         || norm.starts_with(b"/dev/usb/")
         || norm == b"/dev/block"
         || norm.starts_with(b"/dev/block/")
+        || norm == b"/dev/dri"
+        || norm.starts_with(b"/dev/dri/")
         || norm.starts_with(b"/sys/block/zram")
         || norm.starts_with(b"/sys/devices/virtual/block/zram")
         || norm.starts_with(b"/sys/block/dm-")
@@ -446,6 +448,8 @@ fn is_android_selinux_blocked_stat_norm_path(norm: &[u8]) -> bool {
         || norm.starts_with(b"/sys/bus/pci/")
         || norm == b"/sys/bus/usb"
         || norm.starts_with(b"/sys/bus/usb/")
+        || norm == b"/sys/class/drm"
+        || norm.starts_with(b"/sys/class/drm/")
         || norm == b"/sys/class/net"
         || norm.starts_with(b"/sys/class/net/")
         || norm == b"/sys/class/tty"
@@ -563,6 +567,8 @@ fn is_android_selinux_blocked_static_path(norm_path: &[u8]) -> bool {
             | b"/proc/sys/kernel/cap_last_cap"
             | b"/proc/sys/kernel/core_pattern"
             | b"/proc/sys/kernel/osrelease"
+            | b"/proc/sys/kernel/overflowuid"
+            | b"/proc/sys/kernel/overflowgid"
             | b"/sys/bus"
             | b"/sys/class"
             | b"/proc/self/root"
@@ -2471,7 +2477,8 @@ fn handle_sysv_syscall(
             };
             let try_res = {
                 let paths = cfg.lock_paths();
-                cfg.sysv_ipc.try_apply_semops(ps.pid, &paths, semid, &sops)
+                cfg.sysv_ipc
+                    .try_apply_semops(ps.pid, ps.tgid, &paths, semid, &sops)
             };
             match try_res {
                 Ok(true) => return finish_imm(ps, cr, 0),
@@ -2559,6 +2566,17 @@ fn handle_seccomp_stop_inner(
             | Pend::MprotectAnonFinalEnter
             | Pend::MprotectAnonFinalExit
     ) {
+        return;
+    }
+
+    // Node 24 / V8 on 39-bit ARM64 Android kernels passes an EmptyBackingStoreBuffer
+    // pointer >= 0x80_0000_0000 with count == 0, which the kernel rejects with -EFAULT.
+    // Rewriting buf to NULL makes write(fd, NULL, 0) return 0 cleanly.
+    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+    if nr == libc::SYS_write && regs_get_arg(&cr, 2) == 0 && regs_get_arg(&cr, 1) >= 0x80_0000_0000
+    {
+        regs_set_arg(&mut cr, 1, 0);
+        let _ = regs_set(ps.pid, &cr);
         return;
     }
 
@@ -4384,7 +4402,7 @@ fn handle_syscall_exit(cfg: &RunnerCfg, ps: &mut ProcState) -> bool {
             let try_res = {
                 let paths = cfg.lock_paths();
                 cfg.sysv_ipc
-                    .try_apply_semops(ps.pid, &paths, ws.semid, &ws.sops)
+                    .try_apply_semops(ps.pid, ps.tgid, &paths, ws.semid, &ws.sops)
             };
             match try_res {
                 Ok(true) => {
@@ -5953,6 +5971,20 @@ mod tests {
             b"/proc/sys/kernel/osrelease"
         ));
         assert!(is_android_selinux_blocked_static_path(
+            b"/proc/sys/kernel/overflowuid"
+        ));
+        assert!(is_android_selinux_blocked_static_path(
+            b"/proc/sys/kernel/overflowgid"
+        ));
+        assert!(is_android_selinux_blocked_stat_norm_path(b"/dev/dri"));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/dev/dri/renderD128"
+        ));
+        assert!(is_android_selinux_blocked_static_path(b"/dev/dri"));
+        assert!(is_android_selinux_blocked_static_path(
+            b"/dev/dri/renderD128"
+        ));
+        assert!(is_android_selinux_blocked_static_path(
             b"/proc/sys/kernel/arch"
         ));
         assert!(is_android_selinux_blocked_stat_norm_path(
@@ -6047,6 +6079,11 @@ mod tests {
         assert!(is_android_selinux_blocked_stat_norm_path(
             b"/proc/1234/net/tcp"
         ));
+        assert!(is_android_selinux_blocked_stat_norm_path(b"/sys/class/drm"));
+        assert!(is_android_selinux_blocked_stat_norm_path(
+            b"/sys/class/drm/card0"
+        ));
+        assert!(is_android_selinux_blocked_static_path(b"/sys/class/drm"));
         assert!(is_android_selinux_blocked_stat_norm_path(b"/sys/class/net"));
         assert!(is_android_selinux_blocked_stat_norm_path(
             b"/sys/class/net/lo"
