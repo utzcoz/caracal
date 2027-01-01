@@ -1532,6 +1532,17 @@ impl Drop for WindowState {
     }
 }
 
+fn scale_xwayland_dimensions(w: u32, h: u32, scale_fixed16: u32) -> (u32, u32) {
+    if scale_fixed16 <= 65_536 {
+        return (w.max(1), h.max(1));
+    }
+    let sw = ((u64::from(w) * u64::from(scale_fixed16) + 32_768) / 65_536)
+        .clamp(1, u64::from(u32::MAX)) as u32;
+    let sh = ((u64::from(h) * u64::from(scale_fixed16) + 32_768) / 65_536)
+        .clamp(1, u64::from(u32::MAX)) as u32;
+    (sw, sh)
+}
+
 fn is_surface_presentable(
     has_xdg_toplevel: bool,
     has_xdg_surface: bool,
@@ -3123,7 +3134,14 @@ impl CompState {
                             .filter(|w| w.is_xwayland_surface && w.xdg_toplevel.is_none())
                             .map(|w| w.surface.id().protocol_id());
                         if let Some(sid) = xw_surface_id {
-                            self.xwayland.configure_window_size(sid, r.width, r.height);
+                            let scale_q16 = if r.scale_fixed16 > 0 {
+                                r.scale_fixed16
+                            } else {
+                                self.display_metrics.scale_fixed16
+                            };
+                            let (xw_w, xw_h) =
+                                scale_xwayland_dimensions(r.width, r.height, scale_q16);
+                            self.xwayland.configure_window_size(sid, xw_w, xw_h);
                         } else {
                             self.send_toplevel_configure(win_id, r.width as i32, r.height as i32);
                         }
@@ -6010,6 +6028,15 @@ mod tests {
                 y1: 180,
             }
         );
+    }
+
+    #[test]
+    fn scale_xwayland_dimensions_converts_logical_to_physical() {
+        assert_eq!(scale_xwayland_dimensions(800, 600, 0), (800, 600));
+        assert_eq!(scale_xwayland_dimensions(800, 600, 65_536), (800, 600));
+        // 393x726 at 2.75x (180_224) -> 1081x1997
+        assert_eq!(scale_xwayland_dimensions(393, 726, 180_224), (1081, 1997));
+        assert_eq!(scale_xwayland_dimensions(0, 0, 131_072), (1, 1));
     }
 
     #[test]
