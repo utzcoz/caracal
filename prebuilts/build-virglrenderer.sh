@@ -230,8 +230,44 @@ static inline int property_get(const char *key, char *value, const char *default
 #endif
 EOF
 
+        # 1. Static MIT libdrm (KMS/vendor backends disabled; core drm headers + libdrm.a only).
+        LIBDRM_TAR="libdrm-${LIBDRM_VERSION}.tar.xz"
+        fetch_and_unpack \
+            "https://dri.freedesktop.org/libdrm/${LIBDRM_TAR}" \
+            "${LIBDRM_TAR}" \
+            "${LIBDRM_SHA256}" \
+            "libdrm-${LIBDRM_VERSION}"
+        LIBDRM_BUILD="${WORK_DIR}/build-libdrm"
+        rm -rf "${LIBDRM_BUILD}"
+        meson setup "${LIBDRM_BUILD}" "${WORK_DIR}/libdrm-${LIBDRM_VERSION}" \
+            --cross-file "${CROSS_FILE}" \
+            --default-library=static \
+            --buildtype=release \
+            --prefix="${SYSROOT}" \
+            --libdir=lib \
+            -Dintel=disabled \
+            -Dradeon=disabled \
+            -Damdgpu=disabled \
+            -Dnouveau=disabled \
+            -Dvmwgfx=disabled \
+            -Domap=disabled \
+            -Dexynos=disabled \
+            -Dfreedreno=disabled \
+            -Dtegra=disabled \
+            -Dvc4=disabled \
+            -Detnaviv=disabled \
+            -Dcairo-tests=disabled \
+            -Dman-pages=disabled \
+            -Dvalgrind=disabled \
+            -Dinstall-test-programs=false \
+            -Dudev=false \
+            -Dtests=false
+        ninja -C "${LIBDRM_BUILD}"
+        ninja -C "${LIBDRM_BUILD}" install
+
         # Minimal NDK AHardwareBuffer DMA-BUF shim implementing the subset of gbm/minigbm used
-        # by virglrenderer Venus (vkr_physical_device.c + vkr_device_memory.c).
+        # by virglrenderer Venus (vkr_physical_device.c + vkr_device_memory.c). Built after
+        # libdrm so <drm_fourcc.h> is available in the sysroot include directory.
         mkdir -p "${SYSROOT}/include/minigbm" "${SYSROOT}/lib"
         cat > "${SYSROOT}/include/gbm.h" <<'EOF'
 #ifndef CARACAL_AHB_GBM_H
@@ -463,7 +499,7 @@ union gbm_bo_handle gbm_bo_get_handle_for_plane(struct gbm_bo *bo, int plane) {
 }
 EOF
         "${TOOLCHAIN}/bin/${TRIPLE}${ANDROID_API}-clang" -O2 -fPIC \
-            -I"${SYSROOT}/include" -I"${WORK_DIR}/libdrm-${LIBDRM_VERSION}/include/drm" \
+            -I"${SYSROOT}/include" -I"${SYSROOT}/include/libdrm" \
             -c "${WORK_DIR}/ahb_gbm.c" -o "${WORK_DIR}/ahb_gbm.o"
         "${TOOLCHAIN}/bin/llvm-ar" rcs "${SYSROOT}/lib/libcaracal_ahb_gbm.a" "${WORK_DIR}/ahb_gbm.o"
         cat > "${SYSROOT}/lib/pkgconfig/gbm.pc" <<EOF
@@ -473,41 +509,6 @@ Version: 24.0.0
 Cflags: -I${SYSROOT}/include -I${SYSROOT}/include/libdrm -DMINIGBM=1 -DMINIGBM_HAS_GBM_BO_GET_MAP_INFO=1
 Libs: -L${SYSROOT}/lib -lcaracal_ahb_gbm -landroid
 EOF
-
-        # 1. Static MIT libdrm (KMS/vendor backends disabled; core drm headers + libdrm.a only).
-        LIBDRM_TAR="libdrm-${LIBDRM_VERSION}.tar.xz"
-        fetch_and_unpack \
-            "https://dri.freedesktop.org/libdrm/${LIBDRM_TAR}" \
-            "${LIBDRM_TAR}" \
-            "${LIBDRM_SHA256}" \
-            "libdrm-${LIBDRM_VERSION}"
-        LIBDRM_BUILD="${WORK_DIR}/build-libdrm"
-        rm -rf "${LIBDRM_BUILD}"
-        meson setup "${LIBDRM_BUILD}" "${WORK_DIR}/libdrm-${LIBDRM_VERSION}" \
-            --cross-file "${CROSS_FILE}" \
-            --default-library=static \
-            --buildtype=release \
-            --prefix="${SYSROOT}" \
-            --libdir=lib \
-            -Dintel=disabled \
-            -Dradeon=disabled \
-            -Damdgpu=disabled \
-            -Dnouveau=disabled \
-            -Dvmwgfx=disabled \
-            -Domap=disabled \
-            -Dexynos=disabled \
-            -Dfreedreno=disabled \
-            -Dtegra=disabled \
-            -Dvc4=disabled \
-            -Detnaviv=disabled \
-            -Dcairo-tests=disabled \
-            -Dman-pages=disabled \
-            -Dvalgrind=disabled \
-            -Dinstall-test-programs=false \
-            -Dudev=false \
-            -Dtests=false
-        ninja -C "${LIBDRM_BUILD}"
-        ninja -C "${LIBDRM_BUILD}" install
 
         # 2. Static MIT libepoxy (EGL enabled, GLX/X11 disabled).
         LIBEPOXY_TAR="libepoxy-${LIBEPOXY_VERSION}.tar.gz"
