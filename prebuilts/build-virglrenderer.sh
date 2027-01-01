@@ -551,6 +551,34 @@ else
     SRC_DIR="${WORK_DIR}/virglrenderer-${VIRGL_VERSION}"
 fi
 
+# virglrenderer 1.1.1 destroys dev->object_mutex before calling vkr_device_object_destroy(),
+# which locks that mutex. Android Bionic Fortify aborts with AbortOnDestroyedMutex (SIGABRT)
+# whenever a Vulkan/Zink client exits with live objects.
+python3 - "${SRC_DIR}/src/venus/vkr_device.c" <<'PY'
+import sys
+path = sys.argv[1]
+src = open(path, "r", encoding="utf-8").read()
+old = """   mtx_destroy(&dev->object_mutex);
+
+   if (!list_is_empty(&dev->objects)) {
+      list_for_each_entry_safe (struct vkr_object, obj, &dev->objects, track_head)
+         vkr_device_object_destroy(ctx, dev, obj);
+   }"""
+new = """   if (!list_is_empty(&dev->objects)) {
+      list_for_each_entry_safe (struct vkr_object, obj, &dev->objects, track_head)
+         vkr_device_object_destroy(ctx, dev, obj);
+   }
+
+   mtx_destroy(&dev->object_mutex);"""
+if new in src:
+    print("vkr_device.c object_mutex patch already applied")
+elif old in src:
+    open(path, "w", encoding="utf-8").write(src.replace(old, new, 1))
+    print("Patched vkr_device.c to destroy object_mutex after object teardown")
+else:
+    raise SystemExit(f"error: failed to locate object_mutex teardown block in {path}")
+PY
+
 BUILD_DIR="${WORK_DIR}/build-virglrenderer"
 rm -rf "${BUILD_DIR}"
 echo "Configuring virglrenderer Venus vtest server (${TARGET})..."
