@@ -31,8 +31,18 @@ class DebInstallerActivity : Activity() {
             finish()
             return
         }
-        val displayName = resolveDisplayName(uri)
-        showConfirmationDialog(uri, displayName)
+        if (uri.scheme == "file") {
+            showConfirmationDialog(uri, uri.lastPathSegment ?: DEFAULT_DEB_NAME)
+        } else {
+            executor.execute {
+                val displayName = resolveDisplayName(uri)
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        showConfirmationDialog(uri, displayName)
+                    }
+                }
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -57,48 +67,49 @@ class DebInstallerActivity : Activity() {
     }
 
     private fun startInstall(uri: Uri, displayName: String) {
-        val rootfs = File(filesDir, "rootfs")
-        val lowStorage = StoragePreflight.lowStorageResult(this, rootfs)
-        val blockMessage =
-            when {
-                isBlockedByOrgPolicy(EnterprisePolicyManager.readPolicy(this)) ->
-                    getString(R.string.store_op_external_deb_blocked)
-                !File(rootfs, "usr/bin/dpkg").isFile -> getString(R.string.store_op_not_ready)
-                lowStorage != null -> lowStorage.message
-                else -> null
-            }
-        if (blockMessage != null) {
-            Toast.makeText(this, blockMessage, Toast.LENGTH_LONG).show()
+        if (isBlockedByOrgPolicy(EnterprisePolicyManager.readPolicy(this))) {
+            Toast.makeText(this, R.string.store_op_external_deb_blocked, Toast.LENGTH_LONG).show()
             finish()
             return
         }
         executor.execute {
-            var staged: File? = null
-            val message =
-                try {
-                    staged = stageDebFile(uri, displayName)
-                    val exitCode = runDpkg(staged)
-                    if (exitCode == 0) {
-                        getString(R.string.deb_installed, displayName)
-                    } else {
-                        getString(R.string.deb_failed_code, exitCode)
-                    }
-                } catch (e: IOException) {
-                    Log.w(TAG, "DEB install IO failure: ${e.message}")
-                    getString(R.string.deb_failed_io, e.message.orEmpty())
-                } catch (e: SecurityException) {
-                    Log.w(TAG, "DEB install permission denied: ${e.message}")
-                    getString(R.string.deb_failed_denied, e.message.orEmpty())
-                } catch (e: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    getString(R.string.deb_interrupted)
-                } finally {
-                    staged?.delete()
+            val rootfs = File(filesDir, "rootfs")
+            val lowStorage = StoragePreflight.lowStorageResult(this, rootfs)
+            val preflightError =
+                when {
+                    !File(rootfs, "usr/bin/dpkg").isFile -> getString(R.string.store_op_not_ready)
+                    lowStorage != null -> lowStorage.message
+                    else -> null
                 }
+            val message = preflightError ?: executeStagedInstall(uri, displayName)
             runOnUiThread {
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show()
                 finish()
             }
+        }
+    }
+
+    private fun executeStagedInstall(uri: Uri, displayName: String): String {
+        var staged: File? = null
+        return try {
+            staged = stageDebFile(uri, displayName)
+            val exitCode = runDpkg(staged)
+            if (exitCode == 0) {
+                getString(R.string.deb_installed, displayName)
+            } else {
+                getString(R.string.deb_failed_code, exitCode)
+            }
+        } catch (e: IOException) {
+            Log.w(TAG, "DEB install IO failure: ${e.message}")
+            getString(R.string.deb_failed_io, e.message.orEmpty())
+        } catch (e: SecurityException) {
+            Log.w(TAG, "DEB install permission denied: ${e.message}")
+            getString(R.string.deb_failed_denied, e.message.orEmpty())
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            getString(R.string.deb_interrupted)
+        } finally {
+            staged?.delete()
         }
     }
 

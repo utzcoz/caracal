@@ -347,11 +347,12 @@ internal object MainStoreOps {
         storeManager: AppStoreManager,
         hostArch: HostArchitecture,
         op: ((String) -> Unit) -> StoreOpResult,
-        onLog: (String) -> Unit,
+        onLogBatch: (List<String>) -> Unit,
         onDone: (StoreOpSnapshot) -> Unit,
     ) {
+        val logBatcher = UiLogBatcher.forMainLooper(deliver = onLogBatch)
         executor.execute {
-            val result = op { line -> activity.runOnUiThread { onLog(line) } }
+            val result = op { line -> logBatcher.enqueue(line) }
             val snap =
                 StoreOpSnapshot(
                     result = result,
@@ -359,6 +360,7 @@ internal object MainStoreOps {
                     debianVersion = storeManager.readDebianVersion(),
                     schemaVersion = storeManager.readSchemaVersion(),
                 )
+            logBatcher.flushNow()
             activity.runOnUiThread { onDone(snap) }
         }
     }
@@ -367,11 +369,12 @@ internal object MainStoreOps {
         activity: ComponentActivity,
         executor: ExecutorService,
         storeManager: AppStoreManager,
-        onLog: (String) -> Unit,
+        onLogBatch: (List<String>) -> Unit,
         onDone: (SystemUpdateInfo) -> Unit,
     ) {
+        val logBatcher = UiLogBatcher.forMainLooper(deliver = onLogBatch)
         executor.execute {
-            val baseInfo = storeManager.checkSystemUpdates { line -> activity.runOnUiThread { onLog(line) } }
+            val baseInfo = storeManager.checkSystemUpdates { line -> logBatcher.enqueue(line) }
             val appUpdate = AppUpdateChecker.checkPolicyUpdate(activity.applicationContext)
             val info =
                 if (appUpdate != null) {
@@ -384,6 +387,7 @@ internal object MainStoreOps {
                 } else {
                     baseInfo
                 }
+            logBatcher.flushNow()
             activity.runOnUiThread { onDone(info) }
         }
     }
@@ -438,6 +442,10 @@ internal object MainStoreOps {
     ) {
         val rootfs = File(activity.filesDir, "rootfs")
         val ctx = activity.applicationContext
+        val progressCoalescer =
+            UiProgressCoalescer.forMainLooper<Pair<Long, Long>> { (done, total) ->
+                onProgress(done, total)
+            }
         executor.execute {
             val result =
                 if (BundledMesaPackInstaller.isBundled(ctx, hostArch)) {
@@ -445,9 +453,10 @@ internal object MainStoreOps {
                 } else {
                     val url = MesaPackDownloader.defaultManifestUrl(hostArch)
                     MesaPackDownloader.downloadAndInstall(ctx, url, rootfs, mirrorSelection) { done, total ->
-                        activity.runOnUiThread { onProgress(done, total) }
+                        progressCoalescer.submit(done to total)
                     }
                 }
+            progressCoalescer.flushNow()
             activity.runOnUiThread { onDone(result) }
         }
     }
@@ -497,6 +506,7 @@ internal data class MainSubsystemCallbackHost(
     val isBusy: () -> Boolean,
     val onOperationChanged: (ActiveAppOperation?) -> Unit,
     val onMesaStatus: (MesaPackStatus) -> Unit,
+    val mesaPackBundled: Boolean = false,
     val onImportMesaPack: () -> Unit,
     val onExportWorkspace: () -> Unit,
     val onRestoreWorkspace: () -> Unit,
@@ -516,6 +526,7 @@ internal fun buildMainSubsystemCallbacks(host: MainSubsystemCallbackHost): Subsy
                     host.executor,
                     host.hostArch,
                     host.mirrorSelection,
+                    host.mesaPackBundled,
                     host.onOperationChanged,
                     host.onMesaStatus,
                     host.onMessage,
@@ -583,15 +594,18 @@ private fun startAppUpdateInstallFlow(
         )
     host.onOperationChanged(baseOp)
     val ctx = host.activity.applicationContext
+    val progressCoalescer =
+        UiProgressCoalescer.forMainLooper<Pair<Long, Long>> { (done, total) ->
+            host.onOperationChanged(
+                baseOp.copy(detail = "${formatBytesMb(done)} / ${formatBytesMb(total)}"),
+            )
+        }
     host.executor.execute {
         val result =
             AppUpdateChecker.downloadVerifiedApk(ctx, artifact) { done, total ->
-                host.activity.runOnUiThread {
-                    host.onOperationChanged(
-                        baseOp.copy(detail = "${formatBytesMb(done)} / ${formatBytesMb(total)}"),
-                    )
-                }
+                progressCoalescer.submit(done to total)
             }
+        progressCoalescer.flushNow()
         host.activity.runOnUiThread {
             host.onOperationChanged(null)
             result.fold(
@@ -710,12 +724,13 @@ internal fun startMesaDownloadFlow(
     executor: ExecutorService,
     hostArch: HostArchitecture,
     mirrorSelection: DebianMirrorSelection,
+    mesaPackBundled: Boolean,
     onOperationChanged: (ActiveAppOperation?) -> Unit,
     onStatus: (MesaPackStatus) -> Unit,
     onMessage: (String) -> Unit,
 ) {
     val opMsg =
-        if (BundledMesaPackInstaller.isBundled(activity.applicationContext, hostArch)) {
+        if (mesaPackBundled) {
             R.string.settings_mesa_installing
         } else {
             R.string.settings_mesa_downloading

@@ -273,9 +273,10 @@ class MainActivity : ComponentActivity() {
 
         if (hasAutostartIntent(intent)) {
             screenMode = ScreenMode.AUTOSTART
-            runAutostartFlow(this, backend, executor) { line ->
+            val autostartBatcher = UiLogBatcher.forMainLooper { lines -> autostartLogLines.addAll(lines) }
+            runAutostartFlow(this, backend, executor, autostartBatcher) { line ->
                 Log.i(TAG, line)
-                runOnUiThread { autostartLogLines.add(line) }
+                autostartBatcher.enqueue(line)
             }
         } else {
             val rootfs = File(filesDir, "rootfs")
@@ -330,12 +331,18 @@ class MainActivity : ComponentActivity() {
                 storeManager = storeManager,
                 hostArch = hostArch,
                 runOp = { label, appId, btn, op -> runStoreOp(label, appId, btn, op = op) },
-                onPin = { app -> enqueueSnackbar(pinAppShortcut(this, app)) },
+                onPin = { app ->
+                    executor.execute {
+                        val msg = pinAppShortcut(this, app)
+                        runOnUiThread { enqueueSnackbar(msg) }
+                    }
+                },
             )
 
-        val installedAppCount = compatibleApps.count {
-            AppStoreManager.isInstalled(it, installedPackages, hostArch)
-        }
+        val installedAppCount =
+            remember(compatibleApps, installedPackages, hostArch) {
+                compatibleApps.count { AppStoreManager.isInstalled(it, installedPackages, hostArch) }
+            }
         val hasUpdates = (updateInfo?.upgradableCount ?: 0) > 0
 
         when (screenMode) {
@@ -507,6 +514,7 @@ class MainActivity : ComponentActivity() {
                                             isBusy = { activeOperation != null },
                                             onOperationChanged = { activeOperation = it },
                                             onMesaStatus = { mesaPackStatus = it },
+                                            mesaPackBundled = mesaPackStatus.bundledAvailable,
                                             onImportMesaPack = {
                                                 runCatching {
                                                     mesaPackPickerLauncher.launch(
@@ -652,13 +660,11 @@ class MainActivity : ComponentActivity() {
             storeManager,
             hostArch,
             op,
-            onLog = { line ->
-                storeLogLines.add(line)
-                if (storeLogLines.size > MAX_LOG_LINES) storeLogLines.removeAt(0)
-                line
-                    .trim()
-                    .takeIf { it.isNotEmpty() }
-                    ?.let { activeOperation = activeOperation?.copy(detail = it) }
+            onLogBatch = { lines ->
+                UiLogBatcher.appendBounded(storeLogLines, lines, MAX_LOG_LINES)
+                UiLogBatcher.latestNonBlank(lines)?.let {
+                    activeOperation = activeOperation?.copy(detail = it)
+                }
             },
         ) { snap ->
             activeOperation = null
@@ -677,10 +683,7 @@ class MainActivity : ComponentActivity() {
             this,
             executor,
             storeManager,
-            onLog = { line ->
-                storeLogLines.add(line)
-                if (storeLogLines.size > MAX_LOG_LINES) storeLogLines.removeAt(0)
-            },
+            onLogBatch = { lines -> UiLogBatcher.appendBounded(storeLogLines, lines, MAX_LOG_LINES) },
         ) { info ->
             isCheckingUpdates = false
             updateInfo = info
@@ -736,11 +739,13 @@ private fun runSetupAsync(
     onProgress: (Float, String) -> Unit,
     onDone: (Result<Unit>) -> Unit,
 ) {
+    val coalescer = UiProgressCoalescer.forMainLooper<Pair<Float, String>> { (p, m) -> onProgress(p, m) }
     executor.execute {
         val result =
             executeSetupPipeline(activity, hostArch, mirrorSelection) { p, m ->
-                activity.runOnUiThread { onProgress(p, m) }
+                coalescer.submit(p to m)
             }
+        coalescer.flushNow()
         activity.runOnUiThread { onDone(result) }
     }
 }
@@ -764,6 +769,7 @@ private fun runAutostartFlow(
     activity: ComponentActivity,
     backend: TraceboxBackend,
     executor: ExecutorService,
+    logBatcher: UiLogBatcher,
     appendLog: (String) -> Unit,
 ) {
     val caps = backend.probeCapabilities()
@@ -771,6 +777,7 @@ private fun runAutostartFlow(
         "probe: available=${caps.available} abi=${caps.abi} " +
             "pageSize=${caps.pageSizeBytes} landlockAbi=${caps.landlockAbi} note=${caps.note}",
     )
+    logBatcher.flushNow()
     dispatchAutostartIntent(
         activity = activity,
         backend = backend,

@@ -68,8 +68,11 @@ internal fun AppsScreen(
     actions: AppActionCallbacks,
     modifier: Modifier = Modifier,
 ) {
-    val installedApps = compatibleApps.filter { AppStoreManager.isInstalled(it, installedPackages, hostArch) }
-    val starterApps = selectStarterApps(compatibleApps)
+    val installedApps =
+        remember(compatibleApps, installedPackages, hostArch) {
+            compatibleApps.filter { AppStoreManager.isInstalled(it, installedPackages, hostArch) }
+        }
+    val starterApps = remember(compatibleApps) { selectStarterApps(compatibleApps) }
     val isBusy = activeOperation != null
     var pendingUninstall by remember { mutableStateOf<CatalogManager.CatalogApp?>(null) }
 

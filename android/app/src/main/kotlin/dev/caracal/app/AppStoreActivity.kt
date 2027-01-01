@@ -32,6 +32,17 @@ class AppStoreActivity : Activity() {
     private var selectedCategory: String = CATEGORY_ALL
     private var searchQuery: String = ""
     private var isBusy: Boolean = false
+    private val bufferedLogLines = ArrayDeque<String>()
+    private val logBatcher =
+        UiLogBatcher.forMainLooper(maxPending = MAX_LOG_LINES) { batch ->
+            bufferedLogLines.addAll(batch)
+            while (bufferedLogLines.size > MAX_LOG_LINES) {
+                bufferedLogLines.removeFirst()
+            }
+            if (::logView.isInitialized) {
+                logView.text = bufferedLogLines.joinToString("\n")
+            }
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -226,29 +237,31 @@ class AppStoreActivity : Activity() {
         )
 
     private fun pinShortcut(app: CatalogManager.CatalogApp) {
-        val launchIntent = AppStoreManager.buildShortcutLaunchIntent(this, app.id)
-        val icon = LinuxAppIconResolver.loadAdaptiveIcon(File(filesDir, "rootfs"), app)
-        val pinned =
-            ShortcutHelper.pinAppShortcut(
-                context = this,
-                shortcutId = "caracal-app-${app.id}",
-                label = app.name,
-                launchIntent = launchIntent,
-                icon = icon,
-            )
-        val msg =
-            if (pinned) {
-                getString(R.string.msg_shortcut_added, app.name)
-            } else {
-                getString(R.string.msg_shortcut_unsupported)
-            }
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-        appendLog(msg)
+        executor.execute {
+            val launchIntent = AppStoreManager.buildShortcutLaunchIntent(this, app.id)
+            val icon = LinuxAppIconResolver.loadAdaptiveIcon(File(filesDir, "rootfs"), app)
+            val pinned =
+                ShortcutHelper.pinAppShortcut(
+                    context = this,
+                    shortcutId = "caracal-app-${app.id}",
+                    label = app.name,
+                    launchIntent = launchIntent,
+                    icon = icon,
+                )
+            val msg =
+                if (pinned) {
+                    getString(R.string.msg_shortcut_added, app.name)
+                } else {
+                    getString(R.string.msg_shortcut_unsupported)
+                }
+            appendLog(msg)
+            runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() }
+        }
     }
 
     private fun appendLog(line: String) {
         Log.i(TAG, line)
-        runOnUiThread { logView.append("$line\n") }
+        logBatcher.enqueue(line)
     }
 
     companion object {
@@ -276,6 +289,7 @@ class AppStoreActivity : Activity() {
         private const val EMPTY_PAD_H = 8
         private const val EMPTY_PAD_V = 24
         private const val LOG_PANEL_HEIGHT = 240
+        private const val MAX_LOG_LINES = 200
 
         private fun filterApps(
             context: Context,

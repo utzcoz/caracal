@@ -31,6 +31,7 @@ object ResumableChunkedDownloader {
     private const val HTTP_OK = 200
     private const val HTTP_PARTIAL = 206
     private const val HTTP_RANGE_NOT_SATISFIABLE = 416
+    private const val PROGRESS_THROTTLE_NS = 100_000_000L
 
     fun downloadVerified(
         spec: ChunkedDownloadSpec,
@@ -177,6 +178,7 @@ object ResumableChunkedDownloader {
             FileOutputStream(partFile, append).use { output ->
                 val buf = ByteArray(IO_BUF_BYTES)
                 var total = startOffset
+                var lastProgressNs = 0L
                 while (true) {
                     val n = input.read(buf)
                     if (n <= 0) break
@@ -185,6 +187,13 @@ object ResumableChunkedDownloader {
                         throw IOException("Artifact exceeds max size ${spec.maxBytes} bytes")
                     }
                     output.write(buf, 0, n)
+                    val nowNs = System.nanoTime()
+                    if (nowNs - lastProgressNs >= PROGRESS_THROTTLE_NS) {
+                        lastProgressNs = nowNs
+                        onProgress(total, expectedTotal)
+                    }
+                }
+                if (total > startOffset) {
                     onProgress(total, expectedTotal)
                 }
             }
