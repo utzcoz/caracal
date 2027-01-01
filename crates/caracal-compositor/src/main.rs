@@ -2240,6 +2240,24 @@ impl CompState {
         win.initial_configure_sent = true;
     }
 
+    fn leave_pointer_surface(&mut self, serial: u32, target_id: u64) {
+        if let Some((prev_cid, prev_surf)) = self
+            .windows
+            .get(&target_id)
+            .map(|w| (w.client_id.clone(), w.surface.clone()))
+        {
+            for ptr in &self.pointers {
+                if ptr.client_id == prev_cid {
+                    ptr.resource.leave(serial, &prev_surf);
+                    if ptr.resource.version() >= 5 {
+                        ptr.resource.frame();
+                    }
+                }
+            }
+            self.release_pointer_constraints_for_surface(&prev_surf.id());
+        }
+    }
+
     fn set_focus(&mut self, target: Option<u64>) {
         if self.focused_win == target && self.input_ready_sent_for_focus {
             return;
@@ -2272,14 +2290,9 @@ impl CompState {
                             kb.resource.leave(serial, &surf);
                         }
                     }
-                    for ptr in &self.pointers {
-                        if ptr.client_id == cid {
-                            ptr.resource.leave(serial, &surf);
-                            if ptr.resource.version() >= 5 {
-                                ptr.resource.frame();
-                            }
-                        }
-                    }
+                }
+                if self.ptr_entered {
+                    self.leave_pointer_surface(serial, self.ptr_target_win.unwrap_or(prev_id));
                 }
             }
         }
@@ -2287,6 +2300,7 @@ impl CompState {
         self.focused_win = target;
         self.input_ready_sent_for_focus = false;
         self.ptr_entered = false;
+        self.ptr_target_win = None;
 
         if let Some(win_id) = target {
             if let Some(win) = self.windows.get(&win_id) {
@@ -2315,6 +2329,7 @@ impl CompState {
                         self.ptr_entered = true;
                     }
                 }
+                self.ptr_target_win = self.ptr_entered.then_some(win_id);
                 if let Some(sel) = self.clipboard.current_selection.as_ref() {
                     for dev in &self.clipboard.devices {
                         if dev.client_id == cid {
@@ -3341,19 +3356,16 @@ impl CompState {
                     let serial = self.next_serial();
                     if self.ptr_entered {
                         if let Some(prev_id) = self.ptr_target_win {
-                            if let Some(prev_surf) =
-                                self.windows.get(&prev_id).map(|w| w.surface.clone())
-                            {
-                                for ptr in &self.pointers {
-                                    if ptr.client_id == cid {
-                                        ptr.resource.leave(serial, &prev_surf);
-                                    }
-                                }
-                            }
+                            self.leave_pointer_surface(serial, prev_id);
                         }
                     }
+                    let target_cid = self
+                        .windows
+                        .get(&target_id)
+                        .map(|w| w.client_id.clone())
+                        .unwrap_or_else(|| cid.clone());
                     for ptr in &self.pointers {
-                        if ptr.client_id == cid {
+                        if ptr.client_id == target_cid {
                             ptr.resource.enter(
                                 serial,
                                 &target_surf,
@@ -3407,19 +3419,7 @@ impl CompState {
             INPUT_PTR_LEAVE => {
                 if self.ptr_entered {
                     let serial = self.next_serial();
-                    let leave_surf = self
-                        .ptr_target_win
-                        .and_then(|id| self.windows.get(&id).map(|w| w.surface.clone()))
-                        .unwrap_or_else(|| surf.clone());
-                    for ptr in &self.pointers {
-                        if ptr.client_id == cid {
-                            ptr.resource.leave(serial, &leave_surf);
-                            if ptr.resource.version() >= 5 {
-                                ptr.resource.frame();
-                            }
-                        }
-                    }
-                    self.release_pointer_constraints_for_surface(&leave_surf.id());
+                    self.leave_pointer_surface(serial, self.ptr_target_win.unwrap_or(win_id));
                     self.ptr_entered = false;
                     self.ptr_target_win = None;
                 }
@@ -3447,8 +3447,18 @@ impl CompState {
                 }
                 if !self.ptr_entered || self.ptr_target_win != Some(target_id) {
                     let enter_serial = self.next_serial();
+                    if self.ptr_entered {
+                        if let Some(prev_id) = self.ptr_target_win {
+                            self.leave_pointer_surface(enter_serial, prev_id);
+                        }
+                    }
+                    let target_cid = self
+                        .windows
+                        .get(&target_id)
+                        .map(|w| w.client_id.clone())
+                        .unwrap_or_else(|| cid.clone());
                     for ptr in &self.pointers {
-                        if ptr.client_id == cid {
+                        if ptr.client_id == target_cid {
                             ptr.resource.enter(
                                 enter_serial,
                                 &target_surf,
