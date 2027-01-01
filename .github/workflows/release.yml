@@ -27,6 +27,8 @@ jobs:
         run: cargo clippy --release -p caracal-loader -- -D warnings
       - name: Lint caracal-host with Clippy
         run: cargo clippy -p caracal-host --all-targets -- -D warnings
+      - name: Lint caracal-shim release lib with Clippy
+        run: cargo clippy --release -p caracal-shim --lib -- -D warnings
       - name: Run Rust unit tests
         run: cargo test -p caracal-proto -p caracal-tracebox -p caracal-shim -p caracal-host -p caracal-gpu -p caracal-compositor -p caracal-avf-agent
       - name: Build host binaries
@@ -43,6 +45,10 @@ jobs:
         run: ./build/host/test_gpu_host
       - name: Check shell script syntax
         run: bash -n prebuilts/*.sh scripts/*.sh
+      - name: Run Python tooling self-tests
+        run: |
+          python3 scripts/prune-split-apk-assets.py --self-test
+          python3 prebuilts/generate-rootfs-manifest.py --self-test
       - name: Run V4L2 bridge test (via tracebox)
         run: |
           V4L2_DIR="$(mktemp -d)"
@@ -54,18 +60,6 @@ jobs:
         run: ./catalog/verify-catalog.sh
       - name: Verify signed rootfs manifest
         run: ./prebuilts/verify-rootfs-manifest.sh
-      - name: Download Mesa amd64 pack
-        uses: actions/download-artifact@v4
-        with:
-          name: mesa-pack-amd64
-          path: prebuilts/out/mesa-amd64
-      - name: Download Mesa arm64 pack
-        uses: actions/download-artifact@v4
-        with:
-          name: mesa-pack-arm64
-          path: prebuilts/out/mesa-arm64
-      - name: Stage Mesa GPU packs for APK bundling
-        run: ./prebuilts/stage-apk-gpu-packs.sh
 
   build-mesa:
     name: Build Mesa 25.0.0 (${{ matrix.arch }})
@@ -249,6 +243,10 @@ jobs:
         run: |
           gradle :app:assembleRelease --no-daemon
       - name: Stage, verify signatures, and checksum release artifacts
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           mkdir -p release-dist
