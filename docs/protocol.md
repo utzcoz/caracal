@@ -1,19 +1,19 @@
 # Caracal Wire Protocol (`v1`)
 
-The canonical wire protocol definitions live in [`crates/caracal-proto/src/lib.rs`](../crates/caracal-proto/src/lib.rs) with compile-time layout assertions and Kotlin mirrors in `android/core-protocol/src/main/kotlin/dev/caracal/protocol/CaracalProto.kt`. All host-guest IPC uses `AF_UNIX` `SOCK_STREAM` sockets under `0700` directories (`context.filesDir/run`, bind-mounted at `/run/caracal-host`) with `0600` socket modes.
+Wire structs live in [`crates/caracal-proto/src/lib.rs`](../crates/caracal-proto/src/lib.rs) with compile-time layout assertions and Kotlin mirrors in `android/core-protocol/src/main/kotlin/dev/caracal/protocol/CaracalProto.kt`. All IPC uses `AF_UNIX` `SOCK_STREAM` sockets under `0700` directories (`context.filesDir/run`, bind-mounted at `/run/caracal-host`) with `0600` socket modes.
 
-## Common rules
+## Common Rules
 
-- **Authentication:** Every accepted connection checks `SO_PEERCRED` (`caracal_proto::check_peercred(fd, expected_uid)`). Connections from any UID other than the host UID are rejected with `-EACCES` and closed immediately.
-- **Byte order and alignment:** Fixed-size `#[repr(C)]` little-endian structs (`PROTO_VERSION = 1`) with compile-time `size_of::<T>()` assertions.
-- **Envelope:** Framed control/RPC planes start with `MsgHdr` (16 bytes: `magic: u32`, `version: u16`, `msg_type: u16`, `payload_len: u32`, `flags: u32`) followed by `payload_len` bytes. Hard caps reject oversized frames before allocation.
-- **File descriptors:** Passed strictly via `SCM_RIGHTS` (`recv_with_fds` / `send_with_fds`) with an explicit expected count per message type. Unexpected or excess fds are closed and treated as protocol errors.
-- **Trust boundary:** Host parsers treat guest peers as lower-trust input; all wire planes are exercised by the 25-mode `caracal-fuzz-proto` harness and cross-UID `SO_PEERCRED` regression tests (see [docs/security.md](security.md)).
-- **Socket partitioning:** `ctrl.sock`, `input.sock`, `present.sock`, and `audio_*.sock` live under `/run/caracal-host/session/` (session processes only); `camera.sock`, `usb.sock`, `portal.sock`, `gpu.sock`, `venus.sock`, and `elevate.sock` live under `/run/caracal-host/caps/` and are bind-mounted individually per app sandbox (`gpu.sock`, `venus.sock` when available, and `portal.sock` by default; `camera.sock`, `usb.sock`, and `elevate.sock` policy-controlled).
+- **Auth:** Every `accept()` calls `caracal_proto::check_peercred(fd, expected_uid)`. Mismatched UIDs fail with `-EACCES` and close immediately.
+- **Layout:** Fixed `#[repr(C)]` little-endian structs (`PROTO_VERSION = 1`) with `size_of::<T>()` assertions.
+- **Framing:** Control/RPC planes start with a 16-byte `MsgHdr` (`magic: u32`, `version: u16`, `msg_type: u16`, `payload_len: u32`, `flags: u32`). Payload caps are enforced before allocation.
+- **FDs:** Transferred via `SCM_RIGHTS` (`recv_with_fds` / `send_with_fds`) with exact per-message counts; excess fds are closed as protocol errors.
+- **Validation:** Host parsers treat guest input as lower trust; all planes are covered by the 25-mode `caracal-fuzz-proto` harness and cross-UID `SO_PEERCRED` tests (see [docs/security.md](security.md)).
+- **Socket split:** `session/` holds `ctrl.sock`, `input.sock`, `present.sock`, and `audio_*.sock` (session processes only). `caps/` holds `gpu.sock`, `venus.sock`, `portal.sock` (default per-app), and policy-controlled `camera.sock`, `usb.sock`, and `elevate.sock`.
 
 ## Planes
 
-### Plane Topology & Socket Partitioning
+### Topology
 
 ```mermaid
 flowchart TD
@@ -149,29 +149,50 @@ sequenceDiagram
     Host->>Guest: BindMountReq (24 B, ADD / REMOVE, optional READONLY)
 ```
 
-### Plane Reference
+### Plane Summary
 
-| Plane | Socket path | Magic | Guest peer | Structs, framing & payload | Limits / timeouts |
+| Plane | Socket | Magic | Guest peer | Summary | Limits |
 | --- | --- | --- | --- | --- | --- |
-| Control | `session/ctrl.sock` | `CRCW` (`0x5743_5243`) | `caracal-compositor` | `MsgHdr` (16 B) + `CtrlWindowCreate` (152 B), `CtrlWindowResize` (24 B), `CtrlWindowId` (8 B), `CtrlDisplayMetrics` (24 B), `CtrlClipboardHdr` (16 B), `CtrlImeCommitHdr` (16 B, reused by `IME_PREEDIT` with `IME_PREEDIT_HAS_CURSOR`), `CtrlImeDeleteSurrounding` (16 B), `CtrlCursorShape` (16 B), `CtrlWindowIconHdr` (16 B), `CtrlDndDropHdr` (24 B), `CtrlPointerLock` (16 B); opcodes `CTRL_WINDOW_CREATE` (1), `DESTROY` (2), `TITLE` (3), `RESIZE` (4), `ACTIVATE` (5), `DISPLAY_METRICS` (6), `EXEC_COMMAND` (7), `CLIPBOARD_SET` (8), `IME_COMMIT` (9), `IME_PREEDIT` (10), `IME_DELETE_SURROUNDING` (11), `CURSOR_SHAPE` (12), `WINDOW_ICON` (13), `DND_DROP` (14), `DND_OUT` (15), `POINTER_LOCK` (16). | `CTRL_MAX_EXEC_BYTES` = 16 KiB; `CTRL_MAX_CLIP_BYTES` = 2 MiB; `CTRL_MAX_CURSOR_DIM` = 256 px; `CTRL_MAX_ICON_DIM` = 128 px (`CTRL_MAX_ICON_BYTES` = 65552 B); MIME <= 256 B; dims `<= 16384 px`. |
-| Input | `session/input.sock` | `CRNP` (`0x504E_5243`) | `caracal-compositor` | Fixed 36-byte `InputMsg`: `INPUT_KEY` (1, `INPUT_KEY_HAS_MODS` + XKB modifier bits `SHIFT`/`LOCK`/`CTRL`/`ALT`/`NUM`/`SUPER`), `INPUT_PTR_MOTION` (2), `INPUT_PTR_BUTTON` (3, incl. `INPUT_BTN_TAP`), `INPUT_PTR_AXIS` (4, `INPUT_AXIS_FIXED256`, `INPUT_AXIS_DEFER_FRAME`), `INPUT_TOUCH_*` (5..9), `INPUT_PINCH_*` (10..12), `INPUT_PTR_LEAVE` (13), `INPUT_TABLET_PROXIMITY_IN` (14), `INPUT_TABLET_PROXIMITY_OUT` (15), `INPUT_TABLET_DOWN` (16), `INPUT_TABLET_UP` (17), `INPUT_TABLET_MOTION` (18), `INPUT_TABLET_BUTTON` (19), `INPUT_PTR_REL_MOTION` (20). Single-byte `INPUT_READY` (`1`) ack back to host. | Fixed 36 B records; non-blocking separation from `ctrl.sock`. |
-| Present | `session/present.sock` | `CRDB` (`0x4244_5243`) / `CRTR` (`0x5254_5243`) | `caracal-compositor` | Client sends `PresentHello` (16 B, explicit `window_token`, optional `PRESENT_HELLO_SWAPCHAIN`). Host replies with `PresentMeta` (28 B, `PRESENT_FMT_SWAPCHAIN` count=3 with optional `PRESENT_FMT_BGRA_PASSTHROUGH` / `PRESENT_FMT_SLOT_DAMAGE` / `PRESENT_FMT_AHB_ZERO_COPY` flags, or `PRESENT_FMT_RGBA8888` count=1) + `SCM_RIGHTS` fds. Swapchain exchanges 4 B `PresentFrame` (`'F'`, slot, flags incl. `PRESENT_FRAME_HAS_FENCE`/`SETTLED`/`BGRA`/`OPAQUE`/`HAS_DAMAGE`/`GPU_RES` + optional acquire fence via non-blocking fd recv and 32 B `PresentDamage` or `PresentGpuRef` in the 64 B slot trailer, with resize generation tagging on zero-copy slots) and 4 B `PresentRelease` (`'R'`, slot, flags + optional release fence or `PRESENT_REL_UNUSABLE`). `MEMFD` uses 64 B `PresentTrailer` (`CRTR`) + 1 B `PRESENT_ACK`. | 1..3 fds max; `CRTR` 3-phase bounded lock (`1024` spins, `16` `sched_yield()`, `250 us` sleep, `100 ms` deadline). |
-| Audio out / in | `session/audio_out.sock`, `session/audio_in.sock` | Raw PCM | `caracal-audio-fwd` | Unframed interleaved `s16le`, `AUDIO_RATE` = 48 kHz, `AUDIO_CHANNELS` = 2 (`AUDIO_BYTES_PER_FRAME` = 4 B) between PulseAudio pipe FIFOs and `crates/caracal-host/src/audio_aaudio.rs` (`AAudio`). | Fixed sample rate; 64 KiB ring buffer (~341 ms); idle suspend releases mic. |
-| Camera | `caps/camera.sock` | `CRCM` (`0x4D43_5243`) | `caracal-tracebox` (`v4l2.rs`) | Client sends 20-byte `CameraReq` (even width `160..1920`, even height `120..1080`, `CAMERA_FMT_YUYV`/`NV12`/`I420`). Host streams tightly packed raw frames (~30 fps) until EOF. | Defaults `640x480 YUYV`; `CameraSessionGuard` closes `Camera2` immediately on EOF. |
-| USB / Block | `caps/usb.sock` | `CRUS` (`0x5355_5243`) / `CRBK` (`0x4B42_5243`) | Guest USB clients | `UsbReq` (32 B) / `UsbResp` (24 B) (`USB_OP_LIST`..`USB_OP_BULK_IO` 1..5, with host `on_usb_request` callback routing and request payload forwarding for `OPEN` (2), `CLOSE` (3), `CONTROL` (4), and `BULK_IO` (5)) and `UsbBlkReq` (24 B) (`UBLK_OP_INFO`..`UBLK_OP_WRITE` 1..3) with `SCM_RIGHTS` fd handoff where applicable. | `USB_BLK_MAX_IO_BYTES` = 1 MiB per RPC chunk. |
-| GPU | `caps/gpu.sock` & `caps/venus.sock` | `CRGS` (`0x5347_5243`) / `CR3D` (`0x4433_5243`) / `vtest` | `caracal-gpu-probe` / Mesa | 64-byte `GpuReq` / 32-byte `GpuResp`: `GPU_OP_PING` (1), `GET_PARAM` (2, incl. `GPU_PARAM_EXECBUFFER_CAPS` = 5 returning `GPU_EXEC_CAP_AHB_SYNC` / `VK_CLEAR` / `VK_BLIT` / `VK_GRAPHICS` / `VK_COMPUTE` / `VENUS_VTEST`), `GET_CAPS` (3, reporting `turnip=kgsl_ready\|disabled`, `execbuffer=vk_3d+ahb_sync\|ahb_sync`, and `venus_vtest=ready\|unavailable`), `CONTEXT_INIT` (4), `RESOURCE_CREATE_3D` (5), `RESOURCE_CREATE_BLOB` (6), `RESOURCE_UNREF` (7), `RESOURCE_INFO` (8), `EXPORT_BLOB` (9), `IMPORT_FD` (10), `EXECBUFFER` (11, accepting `CR3D` batches with `Cr3dBatchHdr` 16 B, `Cr3dCmdHdr` 8 B, `CLEAR` 36 B, `BLIT` 44 B, `CREATE_SHADER` 12 B + SPIR-V, `DESTROY_SHADER` 4 B, `DRAW` 116 B, `DISPATCH_COMPUTE` 40 B; non-`CR3D` fast-paths `ahb_sync`), `TRANSFER_TO_HOST` (12), `TRANSFER_FROM_HOST` (13), `WAIT` (14), `EXPORT_AHB` (15), `IMPORT_AHB` (16). Flags: `GPU_FLAG_EXPORT_TOKEN` (1), `GPU_FLAG_RELEASE_TOKEN` (2), `GPU_FLAG_DAMAGE_RECT` (4), `GPU_FLAG_RETURN_FENCE` (8), plus `CARACAL_DMABUF_MOD_VENDOR` modifier token, persistent mmap scatter-gather transfers, and async unlock fences. Passes dma-buf/memfd, `AHardwareBuffer`, and `sync_file` fds via `SCM_RIGHTS`. `caps/venus.sock` (`0600`) serves MIT-only `virglrenderer 1.1.1` Venus `vtest` backed by Android NDK `AHardwareBuffer` DMA-BUF allocation (`__EGL_VENDOR_LIBRARY_DIRS`, `VN_DEBUG=vtest`, `VN_PERF=no_fence_feedback,no_event_feedback,no_query_feedback`, `VTEST_SOCKET_NAME`). | `GPU_MAX_PAYLOAD` = 16 MiB; `CR3D_MAX_CMDS` = 256; `CR3D_MAX_SHADER_BYTES` = 256 KiB; `CR3D_MAX_VERTICES` = 65,536; `CR3D_MAX_DISPATCH_DIM` = 65,535; status codes `GPU_STATUS_OK`..`GPU_STATUS_ERR_UNSUPPORTED` (0..3). |
-| Late binds | `CARACAL_LATE_BINDS_SOCK` | `CRLB` (`0x424C_5243`) | `libcaracal_tracebox.so` (`late_binds.rs`) | 24-byte `BindMountReq` (`BIND_OP_ADD` = 1, `BIND_OP_REMOVE` = 2, `BIND_FLAG_READONLY` = 1) followed by host and guest path bytes. | Paths absolute, no NUL bytes, max 4096 B; read-only targets return `-EROFS` on writes. |
-| Portal | `caps/portal.sock` | `CRPT` (`0x5450_5243`) | `caracal-xdg-portal` (`org.freedesktop.portal.Desktop`), `caracal-notify`, `caracal-secret`, `caracal-open-url`, `caracal-print`, `caracal-open-file`, `caracal-save-file` | 16-byte `PortalHdr` (`PORTAL_OP_NOTIFY`..`PORTAL_OP_SAVE_FILE` 1..10; `PORTAL_OP_OPEN_FILE` = 9, `PORTAL_OP_SAVE_FILE` = 10, `PORTAL_OP_MAX` = 10) followed by UTF-8/binary payload. | Payload `<= CTRL_MAX_CLIP_BYTES` (2 MiB); `OPEN_URL` accepts `http://`/`https://` only. |
-| Elevation | `caps/elevate.sock` | `CREV` (`0x5645_5243`) | `caracal-sudo` (`/usr/local/bin/sudo`) | 16-byte `ElevateReqHdr` + length-prefixed `cwd`, `argv`, and `env` + exactly 3 `SCM_RIGHTS` fds (`[0, 1, 2]`), replying with 16-byte `ElevateResp` (`status`, child `exit_code`). Host spawns `caracal-tracebox -0 --landlock-profile admin` with sanitized env, forwards `SIGINT`/`SIGTERM`/`SIGHUP`, and kills orphaned child on disconnect. | `ELEVATE_MAX_PAYLOAD` = 64 KiB, `ELEVATE_MAX_ARGS` = 256, `ELEVATE_MAX_ENVS` = 256; `0600` + `SO_PEERCRED`. |
+| Control | `session/ctrl.sock` | `CRCW` (`0x5743_5243`) | `caracal-compositor` | `MsgHdr` (16 B) + window, display, clipboard, IME, cursor, icon, DnD, pointer-lock msgs (opcodes 1..16). | Exec `16 KiB`; clip `2 MiB`; cursor `256 px`; icon `128 px` (`65552 B`); MIME `256 B`; dims `<= 16384 px`. |
+| Input | `session/input.sock` | `CRNP` (`0x504E_5243`) | `caracal-compositor` | Fixed 36 B `InputMsg` records (opcodes 1..20) + 1 B `INPUT_READY` (`1`) ack. | Separate non-blocking socket from `ctrl.sock`. |
+| Present | `session/present.sock` | `CRDB` (`0x4244_5243`) / `CRTR` (`0x5254_5243`) | `caracal-compositor` | 3-slot swapchain (`PresentHello` -> `PresentMeta` + fds -> `PresentFrame`/`PresentRelease`) or `MEMFD` + `CRTR` fallback. | 1..3 fds; `CRTR` lock: `1024` spins, `16` yields, `250 us` sleep, `100 ms` deadline. |
+| Audio | `session/audio_out.sock`, `audio_in.sock` | Raw PCM | `caracal-audio-fwd` | Interleaved `s16le`, `48 kHz`, 2 channels (`AUDIO_BYTES_PER_FRAME` = 4 B) to/from `AAudio`. | 64 KiB ring buffer (~341 ms); idle mic suspend. |
+| Camera | `caps/camera.sock` | `CRCM` (`0x4D43_5243`) | `caracal-tracebox` (`v4l2.rs`) | 20 B `CameraReq` (even `160..1920` x `120..1080`, `YUYV`/`NV12`/`I420`); raw frame stream (~30 fps). | Default `640x480 YUYV`; `CameraSessionGuard` closes `Camera2` on EOF. |
+| USB / Block | `caps/usb.sock` | `CRUS` (`0x5355_5243`) / `CRBK` (`0x4B42_5243`) | Guest USB clients | `UsbReq` (32 B) / `UsbResp` (24 B, ops 1..5) and `UsbBlkReq` (24 B, ops 1..3) + optional `SCM_RIGHTS`. | `USB_BLK_MAX_IO_BYTES` = 1 MiB per RPC chunk. |
+| GPU | `caps/gpu.sock`, `caps/venus.sock` | `CRGS` (`0x5347_5243`) / `CR3D` (`0x4433_5243`) / `vtest` | `caracal-gpu-probe` / Mesa | 64 B `GpuReq` / 32 B `GpuResp` (ops 1..16) + `CR3D` Vulkan batches; `venus.sock` runs `virglrenderer` `vtest`. | `GPU_MAX_PAYLOAD` = 16 MiB; `CR3D_MAX_CMDS` = 256; shader `256 KiB`; verts `65,536`; dispatch `65,535`. |
+| Late binds | `CARACAL_LATE_BINDS_SOCK` | `CRLB` (`0x424C_5243`) | `libcaracal_tracebox.so` | 24 B `BindMountReq` (`BIND_OP_ADD`=1, `REMOVE`=2, `BIND_FLAG_READONLY`=1) + host/guest paths. | Absolute paths, no NUL, max 4096 B; `:ro` returns `-EROFS`. |
+| Portal | `caps/portal.sock` | `CRPT` (`0x5450_5243`) | `caracal-xdg-portal` & CLI helpers | 16 B `PortalHdr` (`PORTAL_OP_NOTIFY`..`SAVE_FILE`, 1..10; `OPEN_FILE`=9, `SAVE_FILE`=10) + payload. | Payload `<= 2 MiB`; `OPEN_URL` allows `http://`/`https://` only. |
+| Elevation | `caps/elevate.sock` | `CREV` (`0x5645_5243`) | `caracal-sudo` (`/usr/local/bin/sudo`) | 16 B `ElevateReqHdr` + `cwd`/`argv`/`env` + 3 `SCM_RIGHTS` fds (`[0, 1, 2]`); 16 B `ElevateResp`. | Payload `64 KiB`, `256` args, `256` envs; `0600` + `SO_PEERCRED`. |
 
-## Differences from ad-hoc protocols
+### Detailed Structs & Opcodes
 
-1. **Explicit window binding on `present.sock`:** Clients send a 64-bit host-issued `window_token` inside `PresentHello` on connect instead of relying on connection arrival ordering, preventing mis-paired surfaces during rapid window opens or crashes.
-2. **Socket directory split:** `session/` and `caps/` directories separate privileged session control/input/presentation planes from per-capability bridge planes.
-3. **Versioned, statically asserted headers everywhere:** Every framed struct enforces compile-time `size_of::<T>()` assertions and runtime `magic`/`version`/`payload_len` validation before allocation.
+- **Control (`CRCW`):**
+  - Structs: `CtrlWindowCreate` (152 B), `CtrlWindowResize` (24 B), `CtrlWindowId` (8 B), `CtrlDisplayMetrics` (24 B), `CtrlClipboardHdr` (16 B), `CtrlImeCommitHdr` (16 B, reused by `IME_PREEDIT` with `IME_PREEDIT_HAS_CURSOR`), `CtrlImeDeleteSurrounding` (16 B), `CtrlCursorShape` (16 B), `CtrlWindowIconHdr` (16 B), `CtrlDndDropHdr` (24 B), `CtrlPointerLock` (16 B).
+  - Opcodes: `CREATE` (1), `DESTROY` (2), `TITLE` (3), `RESIZE` (4), `ACTIVATE` (5), `DISPLAY_METRICS` (6), `EXEC_COMMAND` (7), `CLIPBOARD_SET` (8), `IME_COMMIT` (9), `IME_PREEDIT` (10), `IME_DELETE_SURROUNDING` (11), `CURSOR_SHAPE` (12), `WINDOW_ICON` (13), `DND_DROP` (14), `DND_OUT` (15), `POINTER_LOCK` (16).
+- **Input (`CRNP`):**
+  - `INPUT_KEY` (1, `INPUT_KEY_HAS_MODS` + `SHIFT`/`LOCK`/`CTRL`/`ALT`/`NUM`/`SUPER`), `INPUT_PTR_MOTION` (2), `INPUT_PTR_BUTTON` (3, incl. `INPUT_BTN_TAP`), `INPUT_PTR_AXIS` (4, `INPUT_AXIS_FIXED256`, `INPUT_AXIS_DEFER_FRAME`), `INPUT_PTR_LEAVE` (13), `INPUT_PTR_REL_MOTION` (20).
+  - `INPUT_TOUCH_*` (5..9), `INPUT_PINCH_*` (10..12), `INPUT_TABLET_PROXIMITY_IN`/`OUT` (14..15), `INPUT_TABLET_DOWN`/`UP`/`MOTION`/`BUTTON` (16..19).
+- **Present (`CRDB` / `CRTR`):**
+  - `PresentHello` (16 B, explicit `window_token`, optional `PRESENT_HELLO_SWAPCHAIN`).
+  - `PresentMeta` (28 B): `PRESENT_FMT_SWAPCHAIN` (count=3; optional `BGRA_PASSTHROUGH`/`SLOT_DAMAGE`/`AHB_ZERO_COPY`) or `PRESENT_FMT_RGBA8888` (count=1).
+  - `PresentFrame` (4 B: `'F'`, slot, flags `HAS_FENCE`/`SETTLED`/`BGRA`/`OPAQUE`/`HAS_DAMAGE`/`GPU_RES`), optional acquire fence, and 32 B `PresentDamage`/`PresentGpuRef` in the 64 B slot trailer (resize generation tags on zero-copy slots).
+  - `PresentRelease` (4 B: `'R'`, slot, flags + optional release fence or `PRESENT_REL_UNUSABLE`). `MEMFD` uses 64 B `PresentTrailer` (`CRTR`) + 1 B `PRESENT_ACK`.
+- **USB / Block (`CRUS` / `CRBK`):** `USB_OP_LIST`..`BULK_IO` (1..5); `OPEN` (2), `CLOSE` (3), `CONTROL` (4), and `BULK_IO` (5) forward payloads to `on_usb_request`. Block ops: `UBLK_OP_INFO`..`WRITE` (1..3).
+- **GPU (`CRGS` / `CR3D`):**
+  - Opcodes 1..10: `PING` (1), `GET_PARAM` (2, `GPU_PARAM_EXECBUFFER_CAPS`=5 returning `AHB_SYNC`/`VK_CLEAR`/`VK_BLIT`/`VK_GRAPHICS`/`VK_COMPUTE`/`VENUS_VTEST`), `GET_CAPS` (3, reports `turnip=kgsl_ready|disabled`, `execbuffer=vk_3d+ahb_sync|ahb_sync`, `venus_vtest=ready|unavailable`), `CONTEXT_INIT` (4), `RESOURCE_CREATE_3D` (5), `RESOURCE_CREATE_BLOB` (6), `RESOURCE_UNREF` (7), `RESOURCE_INFO` (8), `EXPORT_BLOB` (9), `IMPORT_FD` (10).
+  - Opcodes 11..16: `EXECBUFFER` (11), `TRANSFER_TO_HOST` (12), `TRANSFER_FROM_HOST` (13), `WAIT` (14), `EXPORT_AHB` (15), `IMPORT_AHB` (16).
+  - `CR3D` structs: `Cr3dBatchHdr` (16 B), `Cr3dCmdHdr` (8 B), `CLEAR` (36 B), `BLIT` (44 B), `CREATE_SHADER` (12 B + SPIR-V), `DESTROY_SHADER` (4 B), `DRAW` (116 B), `DISPATCH_COMPUTE` (40 B).
+  - Flags & statuses: `EXPORT_TOKEN` (1), `RELEASE_TOKEN` (2), `DAMAGE_RECT` (4), `RETURN_FENCE` (8), `CARACAL_DMABUF_MOD_VENDOR`; `GPU_STATUS_OK`..`ERR_UNSUPPORTED` (0..3).
+- **Elevation (`CREV`):** Spawns `caracal-tracebox -0 --landlock-profile admin` with sanitized env, forwards `SIGINT`/`SIGTERM`/`SIGHUP`, and kills orphaned children on disconnect.
 
-## Versioning policy
+## Design Differences
 
-- Additive message types or optional flags stay within `PROTO_VERSION = 1` (ignored only when explicitly marked optional).
-- Breaking struct layout changes bump `PROTO_VERSION` and fail the connection handshake loudly rather than mis-parsing.
-- `caracal-compositor --version-json` reports `protoVersion`, `minProtoVersion`, `maxProtoVersion`, and `abi` for pre-flight compatibility checks on startup.
+1. **Explicit `window_token` on `present.sock`:** Avoids mis-paired surfaces during rapid opens or crashes.
+2. **Directory split (`session/` vs `caps/`):** Isolates control/input/present planes from per-app capability bridges.
+3. **Static header assertions:** Every framed struct enforces compile-time `size_of::<T>()` and runtime `magic`/`version`/`payload_len` checks before allocation.
+
+## Versioning Policy
+
+- Additive messages or optional flags stay within `PROTO_VERSION = 1` (ignored only when marked optional).
+- Breaking struct changes bump `PROTO_VERSION` and fail the handshake explicitly.
+- `caracal-compositor --version-json` reports `protoVersion`, `minProtoVersion`, `maxProtoVersion`, and `abi` on startup.

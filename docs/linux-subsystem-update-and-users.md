@@ -1,16 +1,14 @@
 # Caracal Linux Subsystem Update & User Architecture
 
-This document defines how Caracal packages, updates, maintains, and isolates its Debian Linux userspace across Android APK updates, independent `apt` upgrades, major Debian base releases, and non-root desktop user execution under `caracal-tracebox` from Android 14 (`untrusted_app`).
-
-It builds directly on [architecture.md](architecture.md) and [security.md](security.md).
+This document defines how Caracal packages, updates, isolates, and runs its Debian userspace across APK upgrades, independent `apt` updates, major Debian releases, and non-root `caracal` (`uid=1000`) sessions under `caracal-tracebox`. It builds on [architecture.md](architecture.md) and [security.md](security.md).
 
 ---
 
 ## 1. Rootfs Packaging Strategy
 
-### 1.1 Three-Layer Separation Model
+### 1.1 Three-Layer Ownership Model
 
-Caracal separates the Linux filesystem into three logical ownership layers so that Android APK updates, Debian APT upgrades, and user data never overwrite each other.
+Separating the filesystem into three layers keeps APK updates, Debian APT upgrades, and user data from overwriting each other.
 
 ```mermaid
 flowchart TD
@@ -50,38 +48,36 @@ flowchart TD
     style Layer3 fill:#042F2E,stroke:#14B8A6,stroke-width:2px,color:#CCFBF1
 ```
 
-| Layer | Ownership & Path Scope | Source of Truth | Mutated By |
+| Layer | Path Scope | Source of Truth | Mutated By |
 | --- | --- | --- | --- |
-| **Base OS Image** | Initial Debian 13 (`trixie/slim`) tree (`/usr`, `/bin`, `/lib*`, `/etc`, `/var/lib/dpkg`) | Signed remote `rootfs-manifest.json` (CDN / OCI mirror) | Extracted once on first-run or side-by-side major OS upgrade; thereafter owned by Debian `dpkg`/`apt`. |
-| **Caracal Runtime Layer** | `/usr/local/bin/caracal-*`, `/usr/local/bin/{apt,apt-get,dpkg,apt-cache,sudo}`, `/usr/local/lib/caracal/mesa/*`, `/usr/local/libexec/caracal-*`, `/etc/apt/apt.conf.d/99caracal-*`, `/etc/dpkg/dpkg.cfg.d/99caracal-*`, `/etc/dbus-1/session-local.conf`, `/etc/pulse/caracal.pa`, `/usr/sbin/policy-rc.d`, `/etc/caracal/*` | APK `assets/guest-overlay/`, `assets/guest-bins/<arch>/`, and `assets/mesa/<arch>/mesa-pack.tgz` (plus optional custom packs) | `SubsystemMigrator` and `BundledMesaPackInstaller` on APK startup (preserving user-installed custom Mesa packs); **never** owned by upstream Debian packages. Stale `/usr/local/lib/libcaracal_shim.so` is removed on migration. |
-| **User Data & APT State** | `/home/caracal/**`, `/var/lib/dpkg/**`, `/var/lib/apt/**`, user-installed packages under `/usr` and `/etc` | Local device state | User apps, `AppStoreManager`, `DebInstallerActivity`, `apt` / `dpkg`. **Never** deleted or overwritten by APK updates. |
+| **Base OS Image** | Initial Debian 13 (`trixie/slim`) tree (`/usr`, `/bin`, `/lib*`, `/etc`, `/var/lib/dpkg`) | Signed remote `rootfs-manifest.json` | Extracted once on first-run or OS slot upgrade; owned by `dpkg`/`apt` thereafter. |
+| **Caracal Runtime Layer** | `/usr/local/bin/caracal-*`, `{apt,apt-get,dpkg,apt-cache,sudo}`, `/usr/local/lib/caracal/mesa/*`, `/usr/local/libexec/caracal-*`, `/etc/apt/apt.conf.d/99caracal-*`, `/etc/dpkg/dpkg.cfg.d/99caracal-*`, `/etc/dbus-1/session-local.conf`, `/etc/pulse/caracal.pa`, `/usr/sbin/policy-rc.d`, `/etc/caracal/*` | APK `assets/guest-overlay/`, `guest-bins/<arch>/`, `mesa/<arch>/mesa-pack.tgz` | `SubsystemMigrator` and `BundledMesaPackInstaller` on startup (preserves custom Mesa packs; deletes stale `libcaracal_shim.so`). |
+| **User Data & APT State** | `/home/caracal/**`, `/var/lib/dpkg/**`, `/var/lib/apt/**`, user packages in `/usr` and `/etc` | Local device state | User apps, `AppStoreManager`, `DebInstallerActivity`, `apt`/`dpkg`. Never overwritten by APK updates. |
 
-> **Path Standardization:** All build scripts (`prebuilts/build-rootfs.sh`, `prebuilts/build-mesa.sh`, `scripts/build-guest-arm64.sh`) and `RootfsProvisioner.kt` install Caracal-managed artifacts strictly under `/usr/local/{bin,lib,libexec}` (and `/usr/local/lib/caracal/mesa`) so Debian Policy guarantees upstream packages never overwrite or conflict with Caracal binaries.
+> **Path rule:** All Caracal-managed artifacts install under `/usr/local/{bin,lib,libexec}` (and `/usr/local/lib/caracal/mesa`) so Debian packages never conflict with them.
 
 ### 1.2 APK-Bundled Assets vs. On-Demand Signed Packs
 
-| Packaging Mechanism | Pros | Cons / Constraints | Caracal Decision |
+| Mechanism | Pros | Trade-offs | Decision |
 | --- | --- | --- | --- |
-| **APK-bundled `assets/guest-bins/<arch>`, `assets/guest-overlay/` & `assets/mesa/<arch>/mesa-pack.tgz`** | Zero network requirement during APK updates and first-run GPU enablement; host (`libcaracal_host.so`, `libcaracal_tracebox.so`, `libcaracal_loader.so`, `libcaracal_gpu.so`, `libcaracal_virgl_{server,render_server}.so`), static `musl` guest helpers (`caracal-compositor`, `caracal-audio-fwd`, `caracal-xdg-portal`, `caracal-sudo`), and MIT-only Mesa `25.0.0` (`~10 MB` `arm64`, pruned per ABI split by `scripts/prune-split-apk-assets.py`) are always protocol-locked and auto-synced offline on startup by `BundledMesaPackInstaller`. | Slightly larger APK (~10 MB compressed Mesa pack per ABI split). | **Use for Core Runtime Layer & Bundled Mesa GPU Pack** in per-ABI (`arm64-v8a`, `x86_64`) and `universal` APKs. |
-| **On-demand signed CDN / OCI Rootfs & Custom Mesa Packs** | Keeps APKs free of full rootfs images; allows pinning refreshed Debian security snapshots without re-uploading binaries; supports optional custom Mesa pack downloads via `MesaPackDownloader`. | Requires network during first-run initialization; demands strict cryptographic verification, resumable download handling, and mirror failover. | **Use for Base OS Image** (`debian-13-trixie-slim`, ~30 MB) and **Optional Custom Mesa Overrides**, verified via Ed25519-signed manifest + SHA-256 digests. |
+| **APK-bundled runtime & Mesa pack** | Zero network needed for APK updates or first-run GPU; host libs, static `musl` helpers, and MIT-only Mesa `25.0.0` (~10 MB compressed per ABI split, pruned by `prune-split-apk-assets.py`) stay protocol-locked. | Adds ~10 MB per ABI split APK. | **Use for Core Runtime Layer and bundled Mesa pack** in per-ABI and `universal` APKs. |
+| **On-demand signed CDN / OCI packs** | Keeps base OS out of APKs; refreshes Debian snapshots without re-uploading binaries; allows optional custom Mesa overrides. | Needs network on first run plus strict signing, resume, and mirror failover. | **Use for Base OS Image** (`debian-13-trixie-slim`, ~30 MB) and optional custom Mesa overrides. |
 
-#### APK Packaging Layout
-
-- **Direct distribution (GitHub Releases / F-Droid, `.apk`):** Publishes R8-shrunk, resource-shrunk per-ABI splits (`arm64-v8a`, `x86_64`) alongside a `universal` APK (`dev.caracal.app`), all verified for 16 KB `PT_LOAD` ELF alignment (`scripts/check-licenses.sh --android-elf`).
+- **Direct distribution (GitHub Releases / F-Droid):** Publishes R8-shrunk per-ABI splits (`arm64-v8a`, `x86_64`) and a `universal` APK (`dev.caracal.app`), all checked for 16 KB `PT_LOAD` alignment (`scripts/check-licenses.sh --android-elf`).
 
 ### 1.3 Cryptographic Verification & Atomic Extraction
 
-1. **Pinned Ed25519 Root Key:** The APK bundles a pinned X.509 DER Ed25519 public key (`assets/rootfs/rootfs-pubkey.ed25519`), verified via the shared `Ed25519SignatureVerifier` in `:core-protocol` (JCA `Ed25519` with a pure-Kotlin RFC 8032 fallback).
-2. **Signed Manifest Fetch:** On first-run (or major OS upgrade), Caracal fetches `rootfs-manifest.json` and detached raw 64-byte base64 signature `rootfs-manifest.sig` (falling back to the APK-bundled pinned manifest offline if cache is present). Verification fails closed (`SecurityException`) before parsing JSON.
-3. **Chunked / Resumable Tarball Verification:** Large downloads write to `files/downloads/<artifact>.part` using HTTP `Range` resume when supported. Each 4 MiB chunk (if `chunkSha256` is populated) and the complete archive are checked against their pinned SHA-256 digest before extraction begins.
-4. **Atomic Staging & Android `app_data_file` Compliance:**
-   - `RootfsProvisioner.extractTarGz` / `extractTarZst` extracts into a sibling staging directory `files/rootfs-slots/<slot-id>.staging` — never directly over a live `files/rootfs`.
-   - **Hardlink-to-relative-symlink conversion:** Tar entries with `typeflag == '1'` are converted to relative symlinks via `Os.symlink(computeRelativePath(name, target), outFile)` so Android SELinux `app_data_file` never raises `EACCES` on `link(2)`.
-   - **Special nodes skipped:** Device nodes (`'3'`, `'4'`, `'6'`) and `dev/*` entries are skipped (`caracal-tracebox` bind-mounts `/dev` safely).
-   - **Executable & owner bits:** Every extracted regular file enforces owner read/write `(mode & 0o777) | 0o600`, and runtime binaries/scripts enforce `0o755`.
-   - **Commit:** After applying the Caracal Runtime Layer and writing `/etc/caracal/runtime-manifest.json` + `/etc/caracal/schema-version`, the staging directory is fsynced and atomically renamed to `files/rootfs-slots/<slot-id>`, and the active pointer (`files/rootfs` symlink or `files/rootfs-state.json`) is flipped atomically.
+1. **Pinned Ed25519 key:** The APK bundles `assets/rootfs/rootfs-pubkey.ed25519`, checked via `Ed25519SignatureVerifier` in `:core-protocol` (JCA `Ed25519` with pure-Kotlin RFC 8032 fallback).
+2. **Signed manifest fetch:** First-run fetches `rootfs-manifest.json` and detached base64 `rootfs-manifest.sig` (falling back to the bundled manifest offline). Verification fails closed before JSON parsing.
+3. **Resumable archive verification:** Downloads stream to `files/downloads/<artifact>.part` with HTTP `Range` resume, checking 4 MiB `chunkSha256` entries (when set) and the full SHA-256 digest before extracting.
+4. **Atomic staging & `app_data_file` compliance:**
+   - Extracts into `files/rootfs-slots/<slot-id>.staging`, never over a live `files/rootfs`.
+   - Converts hardlinks (`typeflag == '1'`) to relative symlinks via `Os.symlink` so `app_data_file` never fails with `EACCES` on `link(2)`.
+   - Skips device nodes (`'3'`, `'4'`, `'6'`) and `dev/*` (`caracal-tracebox` bind-mounts `/dev`).
+   - Ensures `(mode & 0o777) | 0o600` on regular files and `0o755` on runtime binaries.
+   - Applies the runtime layer, writes `/etc/caracal/runtime-manifest.json` and `schema-version`, fsyncs, renames into place, and flips `files/rootfs` atomically.
 
-### 1.4 Manifest Schema & On-Disk Stamp Layout
+### 1.4 Manifest Schema & On-Disk Layout
 
 #### Remote / Bundled `rootfs-manifest.json` (signed by `rootfs-manifest.sig`)
 
@@ -147,32 +143,32 @@ flowchart TD
 }
 ```
 
-#### On-Disk Directory & Stamp Layout
+#### On-Disk Directory Layout
 
 ```text
 context.filesDir/
 ├── rootfs -> rootfs-slots/debian-13           # Atomic symlink to active OS slot
 ├── rootfs-state.json                          # Host-side state (activeSlot, pendingUpgrade, lastMigratedApkCode)
-├── home/                                      # Optional externalized persistent /home store for slot swaps
+├── home/                                      # Externalized persistent /home store for slot swaps
 │   └── caracal/
 ├── rootfs-slots/
 │   └── debian-13/
 │       ├── etc/caracal/
 │       │   ├── schema-version                 # Single integer, e.g. "18\n"
-│       │   ├── runtime-manifest.json          # Exact inventory + SHA-256 of every Caracal-managed file
-│       │   └── resolv.conf.manual             # Optional user opt-out sentinel for dynamic DNS
+│       │   ├── runtime-manifest.json          # Inventory + SHA-256 of Caracal-managed files
+│       │   └── resolv.conf.manual             # Opt-out sentinel for dynamic DNS
 │       ├── home/caracal/                      # User home (or bind-mounted from filesDir/home/caracal)
-│       ├── usr/local/bin/caracal-*            # Caracal runtime binaries, caracal-sudo & portal helpers
-│       └── usr/local/lib/caracal/mesa/        # Optional Mesa Zink/Venus ICDs & libs
-├── runtime-backup/<prevApkVersionCode>/       # Small backup of prior Caracal-managed files for rollback
+│       ├── usr/local/bin/caracal-*            # Runtime binaries, caracal-sudo & portal helpers
+│       └── usr/local/lib/caracal/mesa/        # Mesa Zink/Venus ICDs & libs
+├── runtime-backup/<prevApkVersionCode>/       # Rollback snapshot of prior managed files
 ├── run/
-│   ├── .migration.lock                        # Exclusive flock() during subsystem migration
-│   ├── resolv.conf                            # Host-refreshed DNS file bind-mounted at /etc/resolv.conf
-│   ├── proc/                                  # 0755 synthetic /proc telemetry (bind-mounted at /run/caracal-host/proc:ro)
+│   ├── .migration.lock                        # Exclusive flock() during migration
+│   ├── resolv.conf                            # Host DNS file bound at /etc/resolv.conf:ro
+│   ├── proc/                                  # 0755 synthetic /proc telemetry (bound at /run/caracal-host/proc:ro)
 │   ├── session/                               # 0700 (ctrl, input, present, audio_out, audio_in)
-│   ├── caps/                                  # 0700 (camera, usb, portal, gpu, elevate)
-│   └── xdg/                                   # 0700 bind-mounted at /run/user/1000
-└── secrets.enc                                # AndroidKeyStore AES-256-GCM encrypted secrets
+│   ├── caps/                                  # 0700 (camera, usb, portal, gpu, venus, elevate)
+│   └── xdg/                                   # 0700 bound at /run/user/1000
+└── secrets.enc                                # AndroidKeyStore AES-256-GCM secrets
 ```
 
 #### Guest Stamp `/etc/caracal/runtime-manifest.json`
@@ -211,20 +207,20 @@ context.filesDir/
 }
 ```
 
-`/etc/caracal/schema-version` stores a single decimal integer (currently `18`, evolved from the initial user migration schema `2`) representing structural rootfs migrations (such as user account creation, `/root` -> `/home/caracal` migration, XDG path updates, fontconfig/KDE palette sync, portal helpers, `caracal-xdg-portal` D-Bus service, `--password-store=basic` Chromium defaults, `kactivitymanagerd` startup in `caracal-kde-session`, APT hook installation, zero-`LD_PRELOAD` cleanup, `caracal-sudo` elevation, and side-by-side OS slots with externalized `files/home/caracal`).
+`/etc/caracal/schema-version` holds a single integer (currently `18`). It tracks structural rootfs migrations: `caracal` user creation, `/root` -> `/home/caracal`, XDG paths, fontconfig/KDE palette, portal helpers, `caracal-xdg-portal` D-Bus service, Chromium `--password-store=basic`, `kactivitymanagerd`, APT hooks, zero-`LD_PRELOAD` cleanup, `caracal-sudo`, and externalized `files/home/caracal` slots.
 
 ---
 
-## 2. Updating the Linux Subsystem When the Android APK Updates
+## 2. Updating the Linux Subsystem on APK Updates
 
-### 2.1 Versioned Migration Trigger & Pipeline
+### 2.1 Migration Trigger & Pipeline
 
-On every cold launch of `MainActivity` (and before `CaracalHostService` starts the compositor), `SubsystemMigrator.ensureUpToDate(context)` checks whether a migration is needed. Migration runs automatically when **any** of the following hold on an initialized rootfs:
+On every cold launch (and before `CaracalHostService` starts the compositor), `SubsystemMigrator.ensureUpToDate(context)` runs a migration if any of these hold:
 
-1. `BuildConfig.VERSION_CODE != runtimeManifest.apkVersionCode` (APK updated or downgraded).
-2. `CURRENT_SCHEMA_VERSION > readInt("/etc/caracal/schema-version")` (new structural migration required).
+1. `BuildConfig.VERSION_CODE != runtimeManifest.apkVersionCode`.
+2. `CURRENT_SCHEMA_VERSION > readInt("/etc/caracal/schema-version")`.
 3. `bundledRuntimeDigest != runtimeManifest.runtimeDigest` (rebuilt dev/CI APK with same `versionCode`).
-4. `/etc/caracal/runtime-manifest.json` or `/usr/local/bin/caracal-compositor` is missing or corrupted (self-healing).
+4. `/etc/caracal/runtime-manifest.json` or `/usr/local/bin/caracal-compositor` is missing or unreadable.
 
 ```mermaid
 flowchart TD
@@ -249,7 +245,7 @@ flowchart TD
 
     classDef host fill:#1E3A5F,stroke:#60A5FA,stroke-width:1.5px,color:#F8FAFC
     classDef rust fill:#7C2D12,stroke:#FB923C,stroke-width:1.5px,color:#FFF7ED
-    classDef ok fill:#14532D,stroke:#4ADE80,stroke-width:1.5px,color:#F0FDF4
+    classDef ok fill:#14532D,stroke:#4ADE80,stroke-width:1.5px,color:#F0FDFA
     classDef accent fill:#78350F,stroke:#FBBF24,stroke-width:1.5px,color:#FFFBEB
     classDef admin fill:#7F1D1D,stroke:#F87171,stroke-width:1.5px,color:#FEF2F2
     classDef decision fill:#334155,stroke:#94A3B8,stroke-width:1.5px,color:#F8FAFC
@@ -262,59 +258,46 @@ flowchart TD
     class Rollback,RecoverUI admin
 ```
 
-### 2.2 Surgical, Atomic Upgrade of Caracal-Managed Files
+### 2.2 Atomic Upgrade of Managed Files
 
-To guarantee zero collateral damage to user files or Debian packages:
-
-- **Strict Ownership Boundary:** `SubsystemMigrator` ONLY writes paths declared in the APK's bundled `runtime-inventory.json`:
+- **Ownership boundary:** `SubsystemMigrator` writes only paths listed in the bundled `runtime-inventory.json`:
   - `/usr/local/bin/caracal-{compositor,audio-fwd,gpu-probe,apt,sudo,notify,open-url,open-file,save-file,print,secret,xdg-portal,kde-session,setup-chinese}`
   - `/usr/share/dbus-1/services/org.freedesktop.portal.Desktop.service`
   - `/usr/local/bin/sudo` and symlinks `/usr/local/bin/{apt,apt-get,dpkg,apt-cache}`
-  - `/usr/local/lib/caracal/mesa/*` (if bundled/updated); stale `/usr/local/lib/libcaracal_shim.so` is pruned automatically on migration
+  - `/usr/local/lib/caracal/mesa/*` (stale `/usr/local/lib/libcaracal_shim.so` is removed on migration)
   - `/usr/local/libexec/caracal-post-dpkg`
-  - `/etc/apt/apt.conf.d/99caracal-rootless`, `/etc/apt/apt.conf.d/99caracal-post-hooks`, `/etc/apt/preferences.d/99caracal-pins`
+  - `/etc/apt/apt.conf.d/99caracal-{rootless,post-hooks}`, `/etc/apt/preferences.d/99caracal-pins`
   - `/etc/dpkg/dpkg.cfg.d/99caracal-rootless`, `/etc/chromium.d/99-caracal`
   - `/etc/fonts/conf.d/64-caracal-cjk.conf`, `/etc/xdg/kdeglobals`
-  - `/etc/pulse/caracal.pa`, `/usr/sbin/policy-rc.d`, `/etc/profile.d/{caracal-env.sh,caracal-kde.sh,caracal-locale.sh}`
+  - `/etc/pulse/caracal.pa`, `/usr/sbin/policy-rc.d`, `/etc/profile.d/caracal-{env,kde,locale}.sh`
   - `/etc/caracal/{runtime-manifest.json,schema-version}`
-- **Atomic File Swap (No In-Place Truncation):**
-  1. Write new bytes to `<dest>.caracal-new.<pid>` inside the same parent directory (same filesystem/mount).
-  2. Apply exact POSIX mode (`0755` for executables/`.so`, `0644` for configs) and `fsync(fd)`.
-  3. Call `Os.rename(tmpPath, destPath)` so any concurrent reader sees either the complete old inode or the complete new inode — never a truncated binary (`ETXTBSY`/`SIGBUS`).
-  4. For symlinks, create `<dest>.caracal-new.<pid>` via `Os.symlink(target, tmp)` and `Os.rename` over `<dest>`.
-- **Manifest-Tracked Obsolete File Pruning:**
-  - Compute `obsolete = oldManifest.managedFiles.paths - newManifest.managedFiles.paths`.
-  - For each path in `obsolete`:
-    - If `type == "file"`, hash the file on disk and delete it **only** if its SHA-256 matches `oldManifest` (or if it lives strictly under `/usr/local/lib/caracal/` or `/etc/caracal/`). If the user customized an obsolete config file, preserve it by renaming to `<path>.caracal-preserved` rather than deleting user edits.
-    - If `type == "symlink"`, unlink only if `readlink` matches `oldManifest.target`.
-- **Untouched Zones:** `SubsystemMigrator` never deletes or rewrites `/home/**`, `/var/lib/dpkg/**`, `/var/lib/apt/**`, or any upstream Debian-owned file under `/usr/bin` or `/usr/lib`.
+- **Atomic swap:** Writes to `<dest>.caracal-new.<pid>`, sets exact mode (`0755` or `0644`), calls `fsync(fd)`, and `rename()`s over `<dest>` (same for symlinks via `Os.symlink` + `Os.rename`).
+- **Obsolete pruning:** Compares old vs. new manifests. Unlinks removed symlinks only if `readlink` matches, and deletes removed files only if SHA-256 matches (or they live under `/usr/local/lib/caracal/` or `/etc/caracal/`). Customized obsolete configs are renamed to `<path>.caracal-preserved`.
+- **Untouched paths:** Never deletes or rewrites `/home/**`, `/var/lib/dpkg/**`, `/var/lib/apt/**`, or Debian-owned files in `/usr/bin` or `/usr/lib`.
 
-### 2.3 Protocol & ABI Compatibility Checks, Safe Restart, and Rollback
+### 2.3 Protocol Checks, Safe Restart & Rollback
 
-Host native libraries (`libcaracal_host.so`, `libcaracal_tracebox.so`, `libcaracal_loader.so`, `libcaracal_gpu.so`) are replaced automatically by Android's `PackageManager` during an APK update, while guest binaries inside `files/rootfs/` persist across APK updates until migrated. Without explicit version gating, an upgraded host could attempt to speak a newer `caracal-proto` version to an older guest compositor or shim.
+Android updates host `.so` libs automatically, while guest binaries stay in `files/rootfs/` until migrated.
 
-- **Compile-Time & Runtime Version Contract:**
-  - `crates/caracal-proto/src/lib.rs` defines `PROTO_VERSION: u16 = 1` across all wire planes (`CRCW`, `CRNP`, `CRDB`, `CRCM`, `CRUS`/`CRBK`, `CRGS`, `CRLB`, `CRPT`, `CREV`).
-  - `caracal-compositor --version-json` returns:
-    ```json
-    {"component":"caracal-compositor","protoVersion":1,"minProtoVersion":1,"maxProtoVersion":1,"abi":"arm64","buildCommit":"<git-sha>"}
-    ```
-  - `MsgHdr.version` checks on framed planes immediately detect any mismatch (`EPROTONOSUPPORT`), rejecting stale guest binaries cleanly so `SubsystemMigrator` can self-heal instead of crashing with malformed framing.
-- **Safe Session Shutdown, Locking & Verification Sequence:**
-  1. `SubsystemMigrator.migrateIfNeeded` synchronizes in-process and acquires an exclusive `FileChannel.lock()` on `files/run/.migration.lock`, then re-checks `schemaVersion`, `apkVersionCode`, runtime presence, and `runtimeDigest` (SHA-256 of sorted `guest-overlay/` and `guest-bins/<arch>/` assets).
-  2. Before mutating any file, `MainSubsystemActions.runMigrationAsync` invokes `onBeforeMutate` to stop the compositor (`AppStoreManager.stopCompositor`) and `CaracalHostService`.
-  3. Snapshot all existing managed paths into `files/runtime-backup/<prevVersionCode>/`.
-  4. Apply staged updates and schema migrations, remove stale `/usr/local/lib/libcaracal_shim.so`, and write `etc/caracal/runtime-manifest.json` including `runtimeDigest` and `protoVersion`.
-  5. Run `verifyPostMigration` (`caracal-compositor --version-json` via `TraceboxBackend.runCommand`, parsing JSON safely alongside merged stderr) to assert `component == "caracal-compositor"`, `protoVersion` compatibility with `CaracalProto.PROTO_VERSION`, and matching `abi` against `HostArchitecture.detect()`.
-  6. Retain `files/runtime-backup/<prevVersionCode>/` until the first successful compositor `ctrl.sock` connection after upgrade, then prune it.
-  7. **Failure Rollback:** If staging, schema migration, or post-migration verification fails, restore every backed-up file and manifest from `files/runtime-backup/<prevVersionCode>/` via atomic `rename()`, release `.migration.lock`, and present a non-destructive recovery prompt ("Runtime update rolled back — Retry / Open Diagnostics"). User data in `/home/caracal` is never endangered.
+- **Version contract:** `PROTO_VERSION: u16 = 1` applies across `CRCW`, `CRNP`, `CRDB`, `CRCM`, `CRUS`/`CRBK`, `CRGS`, `CRLB`, `CRPT`, and `CREV`. `caracal-compositor --version-json` reports:
+  ```json
+  {"component":"caracal-compositor","protoVersion":1,"minProtoVersion":1,"maxProtoVersion":1,"abi":"arm64","buildCommit":"<git-sha>"}
+  ```
+- **Sequence:**
+  1. Acquire exclusive `FileChannel.lock()` on `files/run/.migration.lock` and re-check `schemaVersion`, `apkVersionCode`, and `runtimeDigest`.
+  2. Stop the compositor and `CaracalHostService` via `onBeforeMutate`.
+  3. Snapshot existing managed files to `files/runtime-backup/<prevVersionCode>/`.
+  4. Apply staged updates and schema migrations, remove stale `libcaracal_shim.so`, and write `runtime-manifest.json`.
+  5. Run `caracal-compositor --version-json` via `TraceboxBackend.runCommand` to verify `component`, `protoVersion`, and `abi`.
+  6. Keep `runtime-backup/<prevVersionCode>/` until the first successful `ctrl.sock` connection, then prune it.
+  7. On failure, restore the backup atomically, release the lock, and show a recovery prompt without touching `/home/caracal`.
 
-### 2.4 Major Debian Base Upgrades (e.g., Debian 13 `trixie` -> Debian 14 `forky`)
+### 2.4 Major Debian Base Upgrades (`trixie` -> `forky`)
 
-| Approach | How It Works | Trade-Offs | Caracal Policy |
+| Approach | How It Works | Trade-offs | Policy |
 | --- | --- | --- | --- |
-| **Side-by-Side Rootfs Slot with `/home` Preservation** | Keep `/home` persistent outside the OS slot (`files/home/caracal` bind-mounted at `/home/caracal`). Export `apt-mark showmanual` package list. Download & extract new Debian 14 rootfs into `files/rootfs-slots/debian-14.staging`, apply Caracal Runtime Layer, verify boot, flip `files/rootfs` symlink to `debian-14`, and offer 1-tap reinstall of previously installed catalog/manual packages. | Requires temporary free disk space (~150 MB base + installed packages during transition); completely eliminates broken mid-upgrade `dpkg`/`glibc` half-states; instant rollback by flipping `files/rootfs` back to `debian-13` until the user deletes the old slot. | **Default Consumer Upgrade Path** (prompted in Settings when a new Debian base is supported, never forced automatically). |
-| **In-Place `apt full-upgrade`** | User edits `/etc/apt/sources.list.d/debian.sources` from `trixie` to `forky` and runs `apt update && apt full-upgrade`. | Saves disk space and keeps custom `/etc` tweaks; higher risk of maintainer-script failures, `usrmerge`/library transitions, or interrupted upgrades on battery/Doze. | **Supported for Advanced Users** (with pre-upgrade warning and automatic `dpkg` recovery guard, not the default GUI button). |
+| **Side-by-side slot** | Externalizes `/home` to `files/home/caracal`, saves `apt-mark showmanual`, extracts new base into `files/rootfs-slots/debian-14.staging`, verifies boot, flips `files/rootfs`, and offers 1-tap reinstall. | Needs ~150 MB+ temp disk space; avoids half-broken `dpkg` states; instant rollback by flipping the symlink back. | **Default path** (prompted in Settings, never forced). |
+| **In-place `apt full-upgrade`** | User switches `debian.sources` from `trixie` to `forky` and runs `apt update && apt full-upgrade`. | Uses less disk and preserves `/etc` tweaks; higher risk of interrupted maintainer scripts. | **Advanced users only** (shows pre-upgrade warning and recovery guard). |
 
 ```mermaid
 flowchart LR
@@ -334,7 +317,7 @@ flowchart LR
 
     classDef rust fill:#7C2D12,stroke:#FB923C,stroke-width:1.5px,color:#FFF7ED
     classDef guest fill:#115E59,stroke:#2DD4BF,stroke-width:1.5px,color:#F0FDFA
-    classDef ok fill:#14532D,stroke:#4ADE80,stroke-width:1.5px,color:#F0FDF4
+    classDef ok fill:#14532D,stroke:#4ADE80,stroke-width:1.5px,color:#F0FDFA
     classDef accent fill:#78350F,stroke:#FBBF24,stroke-width:1.5px,color:#FFFBEB
 
     class Home,PkgList guest
@@ -347,18 +330,13 @@ flowchart LR
 
 ---
 
-## 3. APT Updates (`apt update` / `apt upgrade`) Without Updating the Android APK
+## 3. APT Updates Without Updating the APK
 
-Users must be able to receive Debian security patches and package updates (`apt update`, `apt upgrade`, `apt full-upgrade`, and App Store installs) continuously without waiting for a Caracal APK release.
-
-### 3.1 Rootless `dpkg` & `apt` Configuration
-
-Caracal configures APT and `dpkg` under `/etc/apt/apt.conf.d/` and `/etc/dpkg/dpkg.cfg.d/` so both GUI-triggered commands (`AppStoreManager`) and interactive terminal commands (`sudo apt upgrade`) succeed reliably inside unprivileged `caracal-tracebox`.
+### 3.1 Rootless `dpkg` & `apt` Config
 
 #### `/etc/apt/apt.conf.d/99caracal-rootless`
 
 ```apt
-// Caracal rootless APT configuration under caracal-tracebox.
 // Do not drop privileges to _apt inside a single-UID Android untrusted_app sandbox.
 APT::Sandbox::User "root";
 
@@ -398,13 +376,11 @@ force-confold
 exit 101
 ```
 
-#### Wrapper Consistency (`/usr/local/bin/caracal-apt`)
+Putting `DPkg::Lock::Timeout "120"` in `99caracal-rootless` ensures direct `/usr/bin/apt-get` calls behave the same as `/usr/local/bin/caracal-apt`.
 
-Moving `DPkg::Lock::Timeout "120"` into `/etc/apt/apt.conf.d/99caracal-rootless` ensures that even direct invocations of `/usr/bin/apt-get` (such as `AppStoreManager.updatePackages`) inherit lock-wait behavior identically to `/usr/local/bin/apt`.
+### 3.2 Dynamic DNS Refresh (`HostDnsResolver`)
 
-### 3.2 Dynamic DNS Refresh from Android `ConnectivityManager`
-
-Static `/etc/resolv.conf` (`8.8.8.8` / `1.1.1.1`) fails on corporate split-DNS Wi-Fi, hotel/campus captive portals, enterprise VPNs, and IPv6-only/NAT64 cellular networks.
+Static `/etc/resolv.conf` breaks on split-DNS Wi-Fi, captive portals, VPNs, and IPv6/NAT64 networks.
 
 ```mermaid
 flowchart LR
@@ -423,144 +399,82 @@ flowchart LR
     class GuestResolv guest
 ```
 
-- **Permission:** Add `<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />` to `android/app/src/main/AndroidManifest.xml` (normal, install-time permission).
-- **Live Sync Mechanics:**
-  - `HostDnsResolver` registers a `ConnectivityManager.NetworkCallback` while `CaracalHostService` is active (and refreshes synchronously right before any standalone `TraceboxBackend` / `AppStoreManager` command).
-  - Reads `LinkProperties.dnsServers` (preserving order for both IPv4 and IPv6 addresses, stripping scope IDs if link-local is unusable) and `LinkProperties.domains` (emitting `search <domains>`).
-  - If `dnsServers` is empty (e.g., offline or restricted network), falls back to `8.8.8.8`, `1.1.1.1`, and `2001:4860:4860::8888`.
-  - Writes atomically (`resolv.conf.tmp` -> `rename`) to `files/run/resolv.conf`, which `caracal-tracebox` bind-mounts read-only (`:ro`) onto `/etc/resolv.conf` alongside live `:ro`-bound `/proc/{uptime,loadavg,stat}` files written inside `files/run/proc/` (with `/run/caracal-host/proc:ro` directory bind so atomic inode replacements by `ProcTelemetryUpdater` survive Landlock). Because bind mounts resolve path lookups dynamically on each `openat("/etc/resolv.conf")`, glibc's `res_init` picks up Wi-Fi <-> cellular <-> VPN transitions immediately without restarting Linux apps.
-  - **User Override Escape Hatch:** If `/etc/caracal/resolv.conf.manual` exists inside the rootfs, `TraceboxBackend` skips the `/etc/resolv.conf` bind mount so advanced users can manage custom DNS manually.
+- Uses install-time `ACCESS_NETWORK_STATE`.
+- Listens via `ConnectivityManager.NetworkCallback` while `CaracalHostService` runs and refreshes before standalone `TraceboxBackend` commands.
+- Falls back to `8.8.8.8`, `1.1.1.1`, and `2001:4860:4860::8888` when `LinkProperties.dnsServers` is empty.
+- Writes atomically to `files/run/resolv.conf`, bound `:ro` at `/etc/resolv.conf` (skipped if `/etc/caracal/resolv.conf.manual` exists).
+- Settings (**Mirrors**, `MirrorSettingsActivity` / `DebianMirrorConfig`) provides presets for Official Debian, TUNA, USTC, Aliyun, BFSU, Tencent Cloud, NJU, and Custom Deb822 URIs with latency probing.
 
-#### Configurable Debian APT & Rootfs Mirrors
+### 3.3 Protecting the Runtime Layer from Debian Upgrades
 
-Users can switch Debian package and rootfs download mirrors directly in Settings (**Mirrors**, `MirrorSettingsActivity` backed by `DebianMirrorConfig`) without editing config files manually. Built-in presets cover **Official Debian**, **Tsinghua TUNA**, **USTC**, **Aliyun**, **BFSU**, **Tencent Cloud**, **NJU**, and **Custom** Deb822 URIs / rootfs proxy prefixes, with live latency probing.
+1. **Isolation under `/usr/local/`:** Debian Policy keeps `.deb` packages out of `/usr/local/`, so `apt upgrade` does not overwrite Caracal files.
+2. **Non-destructive Mesa ICDs:** Caracal installs Mesa under `/usr/local/lib/caracal/mesa/` rather than `/usr`. It exports `VK_ICD_FILENAMES`, `LIBGL_DRIVERS_PATH`, `__EGL_VENDOR_LIBRARY_DIRS`, `VN_DEBUG=vtest`, `VN_PERF=no_fence_feedback,no_event_feedback,no_query_feedback`, `VTEST_SOCKET_NAME=/run/caracal-host/caps/venus.sock`, and prepends `LD_LIBRARY_PATH`.
+3. **APT pins (`99caracal-pins`):** Pins `systemd-sysv` and `initramfs-tools` to `-1`; `policy-rc.d` blocks daemon starts (`dbus`, `udev`, `cron`, `cups`).
+4. **Dynamic `PT_INTERP` & static `musl` helpers:** `caracal-loader` maps whatever `ld-linux` `libc6` provides. `caracal-compositor`, `caracal-audio-fwd`, `caracal-xdg-portal`, and `caracal-sudo` are static `musl` with zero `DT_NEEDED`. Guest apps run with zero `LD_PRELOAD`.
+5. **Post-dpkg cache hook (`99caracal-post-hooks`):** Runs `/usr/local/libexec/caracal-post-dpkg || true`, refreshing `glib-compile-schemas`, `gdk-pixbuf-query-loaders`, `update-mime-database`, `update-desktop-database`, and `fc-cache -s` only when mtimes change.
 
-### 3.3 Protecting Caracal's Runtime Layer from Debian Upgrades
+### 3.4 Optional Signed Caracal Guest APT Repo
 
-1. **Filesystem Isolation Under `/usr/local/`:**
-   - All Caracal binaries, scripts, shims, and Mesa overlays live strictly under `/usr/local/{bin,lib,libexec}` and `/etc/caracal/`. Debian Policy forbids `.deb` packages from installing files into `/usr/local/`, guaranteeing `apt upgrade` will never overwrite Caracal components.
-2. **Non-Destructive Mesa / Vulkan ICD Selection (No `/usr/lib` Clobbering):**
-   - Instead of installing Caracal's Mesa Zink/Venus build (`prebuilts/build-mesa.sh`) with `--prefix=/usr` (where `apt upgrade` of Debian's `libegl-mesa0`, `libglx-mesa0`, or `mesa-vulkan-drivers` would overwrite Caracal's `.so` files), package Caracal's Mesa into `/usr/local/lib/caracal/mesa/`.
-   - When the `:gpu` backend is active, `TraceboxBackend` / `/etc/profile.d/caracal-env.sh` sets:
-     - `VK_ICD_FILENAMES=/usr/local/lib/caracal/mesa/share/vulkan/icd.d/virtio_icd.json` (or `freedreno_icd.json` when Turnip KGSL is active),
-     - `LIBGL_DRIVERS_PATH=/usr/local/lib/caracal/mesa/lib/dri`,
-     - `__EGL_VENDOR_LIBRARY_DIRS=/usr/local/lib/caracal/mesa/share/glvnd/egl_vendor.d`,
-     - `VN_DEBUG=vtest`, `VN_PERF=no_fence_feedback,no_event_feedback,no_query_feedback`, and `VTEST_SOCKET_NAME=/run/caracal-host/caps/venus.sock` (on Venus `vtest` paths),
-     - `LD_LIBRARY_PATH` prepending `/usr/local/lib/caracal/mesa/lib` ahead of system paths.
-   - Debian Mesa packages can upgrade freely without disrupting Caracal's `:gpu` RPC pipeline.
-3. **APT Pinning & Conflict Guards (`/etc/apt/preferences.d/99caracal-pins`):**
-   - Prevent broken host-init or hardware-daemon packages from hijacking the container:
-     - `policy-rc.d` blocks service start attempts (`dbus`, `udev`, `cron`, `cups`).
-     - Pin `systemd-sysv` and `initramfs-tools` to priority `-1` so accidental recommends never pull in kernel boot tooling or init replacements inside the userspace rootfs.
-     - Keep `dbus-user-session` / `dbus-x11` usable via per-session `dbus-run-session` without requiring PID 1 `systemd`.
-4. **`glibc` & `ld-linux` Compatibility with `caracal-loader` and Static `musl` Helpers:**
-   - **`caracal-loader` (`libcaracal_loader.so`):** Compiled as `#![no_std]` static-PIE with zero `DT_NEEDED` dependencies. On every `execve`/`execveat`, `caracal-tracebox` parses `PT_INTERP` dynamically (`read_elf_interp`) from the target ELF and maps whatever `ld-linux-aarch64.so.1` / `ld-linux-x86-64.so.2` `libc6` currently provides. Point-release `libc6` upgrades work seamlessly.
-   - **Standalone guest helpers:** `caracal-compositor`, `caracal-audio-fwd`, `caracal-xdg-portal`, and `caracal-sudo` are statically linked against `musl` with zero `DT_NEEDED` dependencies and zero coupling to Debian `glibc`, `libwayland-*`, `libpixman-*`, `libffi`, or `libstdc++`.
-   - **Zero `LD_PRELOAD` injection:** Guest apps run without `LD_PRELOAD` (`caracal-tracebox` handles SysV IPC, `SCM_CREDENTIALS`, and virtual `/dev/video0` V4L2 directly). `libcaracal_shim.so` is retained only as an optional host-side `#![no_std]` library and stale copies under `/usr/local/lib/` are pruned on migration.
-5. **Post-Upgrade Desktop Cache Hooks (`/etc/apt/apt.conf.d/99caracal-post-hooks`):**
-   - Register a lightweight `DPkg::Post-Invoke { "/usr/local/libexec/caracal-post-dpkg || true"; };` hook that checks directory mtimes against stamps in `/var/lib/caracal/cache-stamps/` and runs only what changed:
-     - `glib-compile-schemas /usr/share/glib-2.0/schemas` (prevents GTK3/GTK4 GSettings schema crashes after package updates),
-     - `gdk-pixbuf-query-loaders --update-cache` (ensures SVG/PNG icons load after `librsvg`/`gdk-pixbuf` upgrades),
-     - `update-mime-database /usr/share/mime` & `update-desktop-database /usr/share/applications`,
-     - `fc-cache -s` (font cache refresh after font package updates).
-   - Never fails the `apt` transaction (`|| true`) if an optional tool is not yet installed in the slim rootfs.
+```deb822
+Types: deb
+URIs: https://apt.caracal.dev/debian
+Suites: trixie
+Components: main
+Architectures: arm64 amd64
+Signed-By: /usr/share/keyrings/caracal-archive-keyring.gpg
+```
 
-### 3.4 Optional Signed Caracal Guest APT Repository
+Packages declare `Depends: caracal-proto-abi (= <N>)`. `SubsystemMigrator` writes `/etc/apt/preferences.d/98caracal-proto-pin` so APT holds back packages built for a newer host `PROTO_VERSION`.
 
-To decouple guest-side updates (portal helper improvements, Mesa Zink/Venus bugfixes, `quirks.rs` compositor profiles, or `caracal-compositor` patches) from APK release cycles, Caracal supports an optional signed APT repository:
+### 3.5 Update Flow & Android Lifecycle Safety
 
-- **Deb822 Source (`/etc/apt/sources.list.d/caracal.sources`):**
-  ```deb822
-  Types: deb
-  URIs: https://apt.caracal.dev/debian
-  Suites: trixie
-  Components: main
-  Architectures: arm64 amd64
-  Signed-By: /usr/share/keyrings/caracal-archive-keyring.gpg
-  ```
-- **Protocol Compatibility Gating:**
-  - Every Caracal guest `.deb` declares `Depends: caracal-proto-abi (= <N>)` (or `X-Caracal-Proto-Version: <N>`).
-  - On each APK update, `SubsystemMigrator` writes a virtual equivs/pin file `/etc/apt/preferences.d/98caracal-proto-pin` matching the host APK's `PROTO_VERSION`.
-  - If the remote Caracal APT repo publishes a `PROTO_VERSION = 2` compositor before the user updates their Android APK (`PROTO_VERSION = 1`), APT holds back the incompatible package automatically instead of breaking the host-guest wire protocol.
-  - Packages from `apt.caracal.dev` install under `/usr/local/` or dedicated `/opt/caracal/` paths (or supersede APK-bundled binaries via `runtime-manifest.json` version comparison where `max(apkVersion, aptVersion)` wins while respecting `protoVersion`).
-
-### 3.5 Background / UI Update Flow & Android Lifecycle Safety
-
-- **Checking for Updates:**
-  - Settings (**Software Updates** card in `SettingsScreen`) displays the upgradable count (computed via `apt-get update` followed by `apt-get -s -o Debug::NoLocking=true upgrade`) with **Check for Updates** and **Install Updates** actions.
-  - Optional periodic background index check via Android `WorkManager` (`PeriodicWorkRequest`, Wi-Fi/unmetered + battery-not-low constraints) that runs `apt-get update` only (never auto-mutating packages silently) and surfaces a badge in Settings when security/package updates are available.
-- **Foreground Execution Against Doze & Phantom Process Killer:**
-  - Running `apt upgrade` runs inside a dedicated foreground service notification (`CaracalHostService` or `CaracalMaintenanceService` using `FOREGROUND_SERVICE_TYPE_SPECIAL_USE`, holding a bounded `PARTIAL_WAKE_LOCK` and `WifiLock` for the transaction duration) so Android Doze / App Standby never freezes `dpkg` mid-unpack.
-  - **Phantom Process Cap Mitigation:** `apt` / `dpkg` runs in a single isolated tracebox supervisor with `XZ_OPT="-T1"` / `ZSTD_NBTHREADS=1` and `policy-rc.d` exiting `101`, keeping concurrent child processes typically under 6–8 (well below Android's default 32-process Phantom Process Monitor cap even when the user has not disabled the limit in Developer Options).
-  - **Interrupted Transaction Self-Heal:** Before running `apt upgrade` or `installViaApt`, Caracal inspects `/var/lib/dpkg/updates/` for pending journals; if non-empty, it automatically runs `DEBIAN_FRONTEND=noninteractive dpkg --configure -a` before proceeding.
+- **Software Updates card:** Runs `apt-get update` + `apt-get -s -o Debug::NoLocking=true upgrade` to display available updates, with **Check** and **Install** actions.
+- **Foreground execution:** `apt upgrade` runs under a foreground service notification (`SPECIAL_USE`, bounded wake/Wi-Fi lock) to survive Doze.
+- **Phantom Process Cap:** `XZ_OPT="-T1"`, `ZSTD_NBTHREADS=1`, and `policy-rc.d` keep concurrent children around 6–8 (under the default 32-process cap).
+- **Interrupted transaction recovery:** Non-empty `/var/lib/dpkg/updates/` triggers `DEBIAN_FRONTEND=noninteractive dpkg --configure -a` automatically.
 
 ---
 
-## 4. Linux Subsystem User Design
+## 4. Linux User Design
 
-### 4.1 Why Running Desktop Apps as `uid=0` (`root`) Is Problematic
+### 4.1 Why Not Run Desktop Apps as `uid=0`
 
-Historically, launching every app and compositor with `-0` and `HOME=/root` created serious functional and security problems. While `-0` is necessary for `apt`/`dpkg`, running normal desktop sessions as virtual `uid=0` introduces the following issues (motivating Caracal's `caracal` `uid=1000` user session):
-
-| Issue | Impact on Desktop Applications |
+| Problem | Effect |
 | --- | --- |
-| **Root refusal & hard checks** | Chromium, Electron apps (VS Code, Obsidian), and VLC explicitly check `geteuid() == 0` and refuse to launch without unsafe flags (`--no-sandbox`) or binary patches. |
-| **Intrusive UI warnings** | Some desktop applications render persistent root-session warning banners or alter default behavior when started as `uid=0`. |
-| **Audio & session daemon quirks** | PulseAudio warns when started as UID 0 and alters socket ownership/mode expectations; D-Bus and XDG desktop portals assume a non-zero user (`XDG_RUNTIME_DIR=/run/user/1000`). |
-| **Accidental system corruption** | Any buggy script, IDE extension, or user command can freely overwrite `/etc/*`, `/usr/local/bin/*`, or `/var/lib/dpkg/*` without permission errors. |
-| **DocumentsProvider exposure** | Exposing `/root` in `CaracalDocumentsProvider` mixes hidden system/admin dotfiles with user documents in the Android Files app. |
+| **Root refusal** | Chromium, Electron (VS Code, Obsidian), and VLC refuse to run as `uid=0` without unsafe flags like `--no-sandbox`. |
+| **UI warnings** | Apps show root-session banners or disable features. |
+| **Daemon quirks** | PulseAudio, D-Bus, and XDG portals expect a non-zero UID and `XDG_RUNTIME_DIR=/run/user/1000`. |
+| **Accidental corruption** | Scripts or extensions can freely overwrite `/etc`, `/usr/local/bin`, or `/var/lib/dpkg`. |
+| **DocumentsProvider leak** | Exposing `/root` mixes hidden admin dotfiles into Android Files. |
 
-### 4.2 Dedicated Standard User (`caracal`, `uid=1000`, `gid=1000`)
+### 4.2 Standard User (`caracal`, `uid=1000`, `gid=1000`)
 
-Caracal provisions a single standard non-privileged desktop user during first-run setup (and via schema migration on existing installs):
+- **Account:** `caracal`, UID/GID `1000:1000`, home `/home/caracal`, shell `/bin/bash`, supplementary groups `sudo` (27), `audio` (29), `video` (44), `plugdev` (46), `render` (992).
+- **`/etc/passwd`:** `caracal:x:1000:1000:Caracal User:/home/caracal:/bin/bash`
+- **`/etc/group`:** `caracal:x:1000:` plus membership in `sudo`, `audio`, `video`, `plugdev`, `render`.
+- **`/etc/shadow`:** `caracal:!:19800:0:99999:7:::` (password locked; Android handles device auth).
 
-- **Username:** `caracal`
-- **UID / GID:** `1000` / `1000`
-- **Home Directory:** `/home/caracal`
-- **Shell:** `/bin/bash`
-- **Supplementary Groups:** `sudo` (27), `audio` (29), `video` (44), `plugdev` (46), `render` (992)
-
-#### Exact User & Group Database Entries
-
-- **`/etc/passwd` (appended if UID 1000 absent):**
-  ```text
-  caracal:x:1000:1000:Caracal User:/home/caracal:/bin/bash
-  ```
-- **`/etc/group` (ensured idempotently):**
-  ```text
-  caracal:x:1000:
-  sudo:x:27:caracal
-  audio:x:29:caracal
-  video:x:44:caracal
-  plugdev:x:46:caracal
-  render:x:992:caracal
-  ```
-- **`/etc/shadow` (locked password; no plaintext password auth needed because Android owns device lock):**
-  ```text
-  caracal:!:19800:0:99999:7:::
-  ```
-
-#### Standard Desktop Session Environment Variables
+#### Session Environment
 
 | Variable | Value | Notes |
 | --- | --- | --- |
-| `USER` / `LOGNAME` | `caracal` | Standard POSIX login identity |
-| `HOME` | `/home/caracal` | Replaces `/root` for all desktop & terminal apps |
-| `SHELL` | `/bin/bash` | Default interactive shell |
-| `XDG_RUNTIME_DIR` | `/run/user/1000` | Bind-mounted from `filesDir/run/xdg` (`0700`); `/run/xdg` kept as compat symlink to `/run/user/1000` |
-| `XDG_CONFIG_HOME` | `/home/caracal/.config` | Per-user app configs |
-| `XDG_DATA_HOME` | `/home/caracal/.local/share` | App data & local `.desktop` entries |
-| `XDG_CACHE_HOME` | `/home/caracal/.cache` | Thumbnails, shader caches, Mesa caches |
-| `XDG_STATE_HOME` | `/home/caracal/.local/state` | Logs and persistent UI state |
-| `WAYLAND_DISPLAY` | `wayland-0` | Socket at `/run/user/1000/wayland-0` |
-| `DBUS_SESSION_BUS_ADDRESS` | `unix:path=/run/user/1000/bus` | Shared session D-Bus started alongside `caracal-compositor` and `caracal-xdg-portal`, reused by `caracal-kde-session` and `/etc/profile.d/caracal-kde.sh` |
-| `PULSE_SERVER` | `unix:/run/user/1000/pulse/native` | Matches updated `guest-overlay/etc/pulse/caracal.pa` |
-| `CARACAL_CAPS_DIR` | `/run/caracal-host/caps` | Individual capability sockets bind-mounted per app (`gpu.sock` and `portal.sock` by default; `camera.sock`, `usb.sock`, and `elevate.sock` policy-controlled) |
-| `CARACAL_HOST_DIR` | `/run/caracal-host/session` | **Mounted ONLY for `caracal-compositor`, omitted from regular app slots** |
+| `USER` / `LOGNAME` | `caracal` | POSIX login identity |
+| `HOME` | `/home/caracal` | Used for all desktop and terminal apps |
+| `SHELL` | `/bin/bash` | Default shell |
+| `XDG_RUNTIME_DIR` | `/run/user/1000` | Bound from `filesDir/run/xdg` (`0700`); `/run/xdg` symlink kept |
+| `XDG_CONFIG_HOME` | `/home/caracal/.config` | App configs |
+| `XDG_DATA_HOME` | `/home/caracal/.local/share` | App data & `.desktop` files |
+| `XDG_CACHE_HOME` | `/home/caracal/.cache` | Thumbnails & shader/Mesa caches |
+| `XDG_STATE_HOME` | `/home/caracal/.local/state` | Logs & UI state |
+| `WAYLAND_DISPLAY` | `wayland-0` | `/run/user/1000/wayland-0` |
+| `DBUS_SESSION_BUS_ADDRESS` | `unix:path=/run/user/1000/bus` | Shared session D-Bus with `caracal-xdg-portal` |
+| `PULSE_SERVER` | `unix:/run/user/1000/pulse/native` | Matches `caracal.pa` |
+| `CARACAL_CAPS_DIR` | `/run/caracal-host/caps` | Per-app sockets (`gpu.sock`, `portal.sock`; optional `camera`, `usb`, `elevate`) |
+| `CARACAL_HOST_DIR` | `/run/caracal-host/session` | Mounted only for `caracal-compositor` |
 
-### 4.3 Dual-Persona UID/GID Emulation in `caracal-tracebox`
+### 4.3 Dual-Persona UID/GID Emulation (`caracal-tracebox`)
 
-On stock Android, all guest processes execute under the single real Android `untrusted_app` kernel UID (e.g., `10215`). `caracal-tracebox` generalizes its existing `-0` (`fake_root`) support into a full dual-persona virtual identity layer.
+All guest processes run under the single real Android `untrusted_app` UID. `caracal-tracebox` emulates `uid=1000` for apps and `uid=0` for APT/dpkg.
 
 ```mermaid
 flowchart TD
@@ -598,116 +512,68 @@ flowchart TD
     style AdminTask fill:#450A0A,stroke:#EF4444,stroke-width:2px,color:#FEE2E2
 ```
 
-#### CLI & Per-Process Credential State
+- **Flags:** `--uid <u32>`, `--gid <u32>`, `--groups <g1,g2,...>`, `--landlock-profile <user|compositor|admin|none>` (`-0` aliases `--uid 0 --gid 0 --groups 0`).
+- **State:** `VirtCred` in `crates/caracal-tracebox/src/sigsys.rs` holds `{ ruid, euid, suid, rgid, egid, sgid, groups }` and is inherited across fork/vfork/clone.
 
-- **New `caracal-tracebox` flags:**
-  - `--uid <u32>` (virtual `ruid`/`euid`/`suid`, default `1000` when identity emulation is active)
-  - `--gid <u32>` (virtual `rgid`/`egid`/`sgid`, default `1000`)
-  - `--groups <g1,g2,...>` (supplementary virtual GIDs)
-  - `--landlock-profile <user|compositor|admin|none>`
-  - `-0` remains an exact alias for `--uid 0 --gid 0 --groups 0` for backward compatibility.
-- **Per-process state in `ProcState` (`crates/caracal-tracebox/src/sigsys.rs`):**
-  ```rust
-  pub struct VirtCred {
-      pub ruid: u32,
-      pub euid: u32,
-      pub suid: u32,
-      pub rgid: u32,
-      pub egid: u32,
-      pub sgid: u32,
-      pub groups: Vec<u32>,
-  }
-  ```
-  Inherited automatically across `PTRACE_EVENT_FORK`, `PTRACE_EVENT_VFORK`, and `PTRACE_EVENT_CLONE`.
-
-#### Syscall Emulation Semantics (`seccomp.rs` & `main.rs`)
-
-| Syscall Group | Behavior in `--uid 1000` (User Persona) | Behavior in `-0` / `--uid 0` (Admin Persona) |
+| Syscall Group | `--uid 1000` (User) | `-0` / `--uid 0` (Admin) |
 | --- | --- | --- |
-| `getuid`, `geteuid`, `getgid`, `getegid` | Return `vcred.ruid` / `euid` / `rgid` / `egid` (`1000`) | Return `0` |
-| `getresuid`, `getresgid`, `getgroups` | Write `1000` / configured supplementary GIDs (`1000,27,29,44,46,992`) | Write `0` / `[0]` |
-| `setuid`, `setgid`, `setresuid`, `setresgid`, `setreuid`, `setgroups` | Allow no-op setting to own virtual UID/GID (`1000`); return `-EPERM` if attempting to change to `0` or another UID | Emulate success (`0`) so `apt`/`dpkg` privilege transitions succeed |
-| `capget` / `capset` | Return empty capability sets (`0`); `capset` returns `-EPERM` for non-empty sets | Return emulated success (`0`) |
-| `fchown`, `fchownat`, `chown`, `lchown` | Return `-EPERM` if target UID/GID differs from `1000:1000` | Emulate success (`0`) |
-| `newfstatat`, `statx`, `fstat` (exit rewrite) | Rewrite host `u0_aXXX` UID/GID in `struct stat`/`statx`: paths under `/home/caracal`, `/run/user/1000`, `/tmp`, `/dev/shm` report `1000:1000`; system paths (`/etc`, `/usr`, `/var`, `/bin`, `/lib`) report `0:0` | Report `0:0` for system paths and `1000:1000` for `/home/caracal` |
-| Mutating path syscalls (`openat` write, `unlinkat`, `renameat*`, `mkdirat`, `fchmodat`, `truncate`) | Enforce virtual DAC: return `-EACCES` when targeting system paths (`/etc`, `/usr`, `/bin`, `/sbin`, `/lib*`, `/var/lib/dpkg`, `/var/lib/apt`, `/root`) | Allowed (subject to read-only late-bind `-EROFS` rules) |
+| `getuid`, `geteuid`, `getgid`, `getegid` | Return `1000` | Return `0` |
+| `getresuid`, `getresgid`, `getgroups` | `1000` / configured supplementary GIDs | `0` / `[0]` |
+| `set*uid`, `set*gid`, `setgroups` | No-op for `1000`; `-EPERM` otherwise | Return `0` |
+| `capget` / `capset` | Empty caps; `-EPERM` for non-empty `capset` | Return `0` |
+| `*chown*` | `-EPERM` unless `1000:1000` | Return `0` |
+| `newfstatat`, `statx`, `fstat` | `/home/caracal`, `/run/user/1000`, `/tmp`, `/dev/shm` -> `1000:1000`; system paths -> `0:0` | System paths `0:0`; `/home/caracal` `1000:1000` |
+| Mutating path syscalls | Virtual `-EACCES` on `/etc`, `/usr`, `/bin`, `/sbin`, `/lib*`, `/var/lib/{dpkg,apt}`, `/root` | Allowed (except `:ro` late binds -> `-EROFS`) |
 
-> **Stat Ownership Virtualization Without Xattr Overhead:** Because Android `app_data_file` stores every file under the single real Android app UID, translating `st_uid`/`st_gid` on syscall exit by canonical guest path prefix (`/home/caracal/**`, `/run/user/1000/**`, `/tmp/**`, `/dev/shm/**` -> `1000:1000`; everything else -> `0:0`) avoids maintaining a fragile SQLite/xattr metadata database while satisfying strict ownership checks (`ssh` checking `~/.ssh`, `XDG_RUNTIME_DIR` ownership in Wayland/PulseAudio/D-Bus, and `/etc/sudoers` owned by `0:0`).
+Prefix-based `stat` ownership rewriting avoids maintaining an xattr/SQLite metadata DB while satisfying `ssh`, Wayland, PulseAudio, D-Bus, and `sudoers` checks.
 
-#### Elevating via `sudo` and `caracal-apt`
+#### Elevation via `sudo`
 
-Because `PR_SET_NO_NEW_PRIVS` and Landlock restrictions applied to an unprivileged desktop slot are kernel-enforced and irreversible within that process tree, elevation uses two clean paths:
+Because `PR_SET_NO_NEW_PRIVS` and Landlock are irreversible inside a slot:
 
-1. **Host-Initiated Administration (App Store, Settings Updates, `.deb` Installer):**
-   - `AppStoreManager` and `DebInstallerActivity` spawn a dedicated `caracal-tracebox -0 --landlock-profile=admin` process directly from Kotlin. No in-guest privilege transition occurs.
-2. **Interactive Terminal `sudo` (`/usr/local/bin/sudo`):**
-   - When the user runs `sudo apt upgrade` inside `foot` or another terminal running under `--uid 1000 --landlock-profile=user`, `/usr/local/bin/sudo` connects to a dedicated elevation socket (`/run/caracal-host/caps/elevate.sock`, guarded by `0600` + `SO_PEERCRED`) and sends:
-     - `argv`, sanitized environment (`CaracalElevationBroker` always strips `LD_PRELOAD` and dangerous loader variables while preserving safe session vars such as `CARACAL_*`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `TERM`, and `PATH`), `cwd`, and
-     - the caller's `stdin`/`stdout`/`stderr` file descriptors via `SCM_RIGHTS`.
-   - The host `CaracalElevationBroker` checks user policy (Settings toggle: "Allow terminal `sudo`" — default enabled with optional confirmation prompt for non-APT commands) and spawns a fresh `caracal-tracebox -0 --landlock-profile=admin` attached to the passed PTY descriptors, returning the child exit code cleanly.
-   - **Why this beats in-tracebox UID flipping:** Even if a malicious GUI app compromises its own process, it cannot bypass kernel Landlock to write `/etc` or `/usr` directly — it can only request elevation through the host-audited broker where policy and confirmation live outside the guest sandbox.
+1. **Host-initiated admin:** `AppStoreManager` and `DebInstallerActivity` spawn `caracal-tracebox -0 --landlock-profile=admin` directly.
+2. **Interactive `sudo`:** `/usr/local/bin/sudo` (`caracal-sudo`) connects to `caps/elevate.sock` (`0600`, `SO_PEERCRED`), sends `argv`, sanitized env (`LD_PRELOAD` stripped), `cwd`, and `[0, 1, 2]` PTY fds via `SCM_RIGHTS`. `CaracalElevationBroker` enforces Settings/MDM policy (and `ElevationPromptActivity` for non-APT commands) and spawns an isolated admin runner.
 
 ### 4.4 `CaracalDocumentsProvider` Scoping
 
-`CaracalDocumentsProvider` exposes a single user-scoped SAF root (**Caracal Files**):
+- Exposes only `ROOT_HOME` (**Caracal Files**), resolved via `RootfsSlotManager.resolveUserHomeDir(filesDir)`. Never exposes `/etc`, `/usr`, or `/root`.
+- Calls `verifyCanonicalBound(rootDir, candidate, docId)` on every file operation to reject symlink escapes.
+- Reports free space via `StorageManager.getAllocatableBytes(...)` with `StatFs.availableBytes` fallback.
 
-- **Single Exposed Root:** `ROOT_HOME` resolves through `RootfsSlotManager.resolveUserHomeDir(context.filesDir)` (pointing directly to persistent `filesDir/home/caracal` when externalized, or `filesDir/rootfs/home/caracal` otherwise). System roots (`/etc`, `/usr`, `/root`) are never published in Android Files.
-- **Canonical Symlink Enforcement:** Every `resolveFile` / `createDocument` / `renameDocument` / `deleteDocument` call invokes `CaracalDocumentsProvider.verifyCanonicalBound(rootDir, candidate, docId)` so symlinks targeting outside `/home/caracal` (e.g., `/etc/shadow` or `filesDir/secrets.enc`) are rejected with `FileNotFoundException`.
-- **Available Storage Reporting:** Root quota is queried via `StorageManager.getAllocatableBytes(...)` with a `StatFs.availableBytes` fallback.
+### 4.5 Landlock Confinement
 
-### 4.5 Permissions, Sockets & Kernel Landlock Confinement on Android
+`crates/caracal-tracebox/src/landlock.rs` probes `landlock_abi()` and applies ABI v1–v5 rules (v2 `REFER`, v3 `TRUNCATE`, v4 TCP deny for `--no-net`, v5 `IOCTL_DEV`) before `install_seccomp()`. Virtual UID emulation never changes real kernel credentials, so `SO_PEERCRED` always validates `u0_aXXX`, and `session/` vs `caps/` mount separation remains mandatory.
 
-- **Android `app_data_file` & `SO_PEERCRED` Invariant:**
-  - All guest processes share the real Android app UID (`u0_aXXX`), so `getsockopt(SOL_SOCKET, SO_PEERCRED)` (`caracal_proto::check_peercred`) always validates the real kernel UID — virtual `uid=1000` vs `uid=0` emulation in `caracal-tracebox` never alters kernel credentials and never breaks `SO_PEERCRED` authentication on `0700`/`0600` sockets.
-  - Because `SO_PEERCRED` cannot distinguish between a regular app slot and the compositor (both share `u0_aXXX`), **directory mount separation remains mandatory**:
-    - `run/session/` (`ctrl.sock`, `input.sock`, `present.sock`, `audio_*.sock`) is bind-mounted **only** into `caracal-compositor` and `caracal-audio-fwd`.
-    - `run/caps/` (`camera.sock`, `usb.sock`, `portal.sock`, `gpu.sock`, `elevate.sock`) sockets are bind-mounted individually per authorized app slot (`gpu.sock` and `portal.sock` by default; `camera.sock` and `usb.sock` opt-in).
-- **Kernel Landlock Confinement (`crates/caracal-tracebox/src/landlock.rs`):**
-  - `landlock.rs` probes `landlock_abi()` and enforces ABI-v1–v5 rulesets (gating v2 `REFER`, v3 `TRUNCATE`, v4 `LANDLOCK_ACCESS_NET_TCP_*` for `--no-net`, and v5 `LANDLOCK_ACCESS_FS_IOCTL_DEV` by kernel ABI) via `SYS_landlock_create_ruleset` (444), `SYS_landlock_add_rule` (445), and `SYS_landlock_restrict_self` (446) in the forked child right before `install_seccomp()` + `execve()`, with separate `:ro` and `:rw` bind rules:
-
-| Landlock Profile | Read + Execute Allowed | Read + Write Allowed | Denied (Kernel-Enforced) |
+| Profile | Read + Execute | Read + Write | Denied |
 | --- | --- | --- | --- |
-| **`user` (Desktop Apps, `--uid 1000`)** | `<rootfs>/usr`, `<rootfs>/bin`, `<rootfs>/sbin`, `<rootfs>/lib*`, `<rootfs>/etc`, `<rootfs>/var`, `<rootfs>/opt`, `<nativeLibraryDir>`, `/proc`, `/sys`, `/dev`, `<filesDir>/run/proc` (`/run/caracal-host/proc:ro`), `:ro` binds (`resolv.conf`, fonts, `/proc/*` telemetry, RO shared folders) | `<rootfs>/home/caracal`, `<rootfs>/tmp`, `<rootfs>/var/tmp`, `<rootfs>/dev/shm`, `<filesDir>/run/xdg`, individual authorized `<filesDir>/run/caps/<sock>` sockets, explicitly attached RW SAF bind dirs | Writes to `<rootfs>/etc`, `<rootfs>/usr`, `<rootfs>/var/lib/dpkg`, `<rootfs>/root`, and `:ro` binds; outbound TCP under `--no-net`; all access to `<filesDir>/secrets.enc` and `<filesDir>/run/session` |
-| **`compositor` (`caracal-compositor`, `--uid 1000`)** | Same read-only system paths + `<nativeLibraryDir>` + `<filesDir>/run/proc` (`/run/caracal-host/proc:ro`) | `<filesDir>/run/session`, `<filesDir>/run/xdg`, `<rootfs>/tmp`, `<rootfs>/dev/shm` | Writes to `<rootfs>/etc`, `<rootfs>/usr`, `<rootfs>/home/caracal`; all access to `<filesDir>/secrets.enc` |
-| **`admin` (`apt`/`dpkg`/migrations, `-0`)** | `<nativeLibraryDir>`, `/proc`, `/sys`, `/dev` | `<rootfs>/**`, `<filesDir>/tmp/store-install` | `<filesDir>/secrets.enc`, `<filesDir>/run/session` |
+| **`user` (`--uid 1000`)** | `/usr`, `/bin`, `/sbin`, `/lib*`, `/etc`, `/var`, `/opt`, `nativeLibraryDir`, `/proc`, `/sys`, `/dev`, `/run/caracal-host/proc:ro`, `:ro` binds | `/home/caracal`, `/tmp`, `/var/tmp`, `/dev/shm`, `run/xdg`, authorized `run/caps/<sock>`, RW SAF binds | Writes to `/etc`, `/usr`, `/var/lib/dpkg`, `/root`, `:ro` binds; TCP under `--no-net`; `secrets.enc`; `run/session` |
+| **`compositor` (`--uid 1000`)** | Same RO system paths + `nativeLibraryDir` + `/run/caracal-host/proc:ro` | `run/session`, `run/xdg`, `/tmp`, `/dev/shm` | Writes to `/etc`, `/usr`, `/home/caracal`; `secrets.enc` |
+| **`admin` (`-0`)** | `nativeLibraryDir`, `/proc`, `/sys`, `/dev` | `<rootfs>/**`, `filesDir/tmp/store-install` | `secrets.enc`, `run/session` |
 
-- **Graceful Degradation:** On OEM kernels returning `landlock_abi == 0`, `caracal-tracebox` logs the downgrade in `--probe` / Diagnostics and relies on its ptrace/seccomp virtual DAC enforcement (`-EACCES` on protected prefixes) plus `run/session/` mount omission.
+When `landlock_abi() == 0`, Caracal logs the downgrade and relies on virtual DAC (`-EACCES`) plus `run/session/` omission.
 
-### 4.6 Migration Path for Existing `/root` Installations
+### 4.6 Migration from Legacy `/root` Installs
 
-Existing devices initialized before standard-user support store user files and app configs under `/root` (`files/rootfs/root`) and lack `/etc/caracal/schema-version`. When `SubsystemMigrator` advances `schema-version` from `0`/`1` to `2`:
+When advancing `schema-version` from `0`/`1` to `2`:
 
-1. **Create User & Skeleton:** Idempotently append `caracal` (`1000:1000`) to `/etc/passwd`, `/etc/group`, and `/etc/shadow`; create `/home/caracal/{.config,.local/share,.cache,.local/state,Desktop,Documents,Downloads}` with `0755` (`0700` for `.config`/`.cache`).
-2. **Migrate User Data Safely (Copy-Verify-Move):**
-   - Enumerate `/root` entries, skipping untouched Debian skeleton files (`.bashrc`, `.profile` if matching stock hashes) and temporary caches (`.cache` can be moved or regenerated).
-   - For every non-skeleton file or directory in `/root`:
-     - If the corresponding path does not exist in `/home/caracal`, move it cleanly via `rename()` into `/home/caracal/<name>`.
-     - If a path already exists in `/home/caracal`, preserve both by moving the `/root` copy into `/home/caracal/Migrated-From-Root/<name>`.
-3. **Rewrite Hardcoded `/root/` References in Common User Configs:**
-   - Safely rewrite literal `/root/` path prefixes inside `/home/caracal/.config/gtk-3.0/bookmarks` and `/home/caracal/.config/user-dirs.dirs` (only those well-known plain-text config files; never blindly mutate arbitrary binary files).
-4. **Update XDG & PulseAudio Compatibility:**
-   - Create `/run/user/1000` inside rootfs and symlink `/run/xdg -> /run/user/1000` so any legacy scripts or cached configs referencing `/run/xdg` keep working.
-   - Update `/etc/pulse/caracal.pa` atomically to bind `/run/user/1000/pulse/native`.
-5. **Leave Marker & Stamp:**
-   - Write `/root/README_MOVED.txt` explaining that user files were moved to `/home/caracal`.
-   - Atomically write `2\n` to `/etc/caracal/schema-version`.
-   - Because each step checks target existence before moving, if the app is killed mid-migration, re-running `SubsystemMigrator` on next launch completes idempotently without data loss.
+1. Append `caracal` (`1000:1000`) to `/etc/passwd`, `/etc/group`, and `/etc/shadow`; create `/home/caracal` skeleton (`0755`, `0700` for `.config`/`.cache`).
+2. Move non-skeleton `/root` entries to `/home/caracal` (collisions go to `/home/caracal/Migrated-From-Root/`).
+3. Rewrite literal `/root/` prefixes in `.config/gtk-3.0/bookmarks` and `.config/user-dirs.dirs`.
+4. Create `/run/user/1000`, symlink `/run/xdg -> /run/user/1000`, and update `caracal.pa`.
+5. Write `/root/README_MOVED.txt` and `2\n` to `/etc/caracal/schema-version`. Each step is idempotent on retry.
 
 ---
 
 ## Implementation Status
 
-### Implemented
-
-- **`crates/caracal-tracebox`:** Generalized `VirtCred` (`-0`, `--uid`, `--gid`, `--groups`) with virtual DAC `-EACCES` checks, `-b host:guest:ro` / `--ro-bind` and `--no-net`, ABI-v1–v5 kernel Landlock profile enforcement (`--landlock-profile=none|user|compositor|admin`, incl. `IOCTL_DEV` and TCP deny), per-PID `cwd` caching (invalidated on `chdir`/`fchdir` and exit), zero-allocation `SYS_fstat` ownership classification, `mknodat`/`mknod` and `*xattr` translation, `clone3`/`close_range`/`openat2` -> `-ENOSYS`, `x86_64`/`aarch64` `SIGSYS` rewriting, `/dev/block*` + `/sys/dev/block*` + `/sys/firmware/acpi*` + `dm-*` Android SELinux short-circuiting, virtual `/dev/video0` V4L2 camera bridging via an unlinked FIFO and pump thread (only 6 `VIDIOC_*` seccomp traps, zero `read`/`close` traps), and in-tracer SysV IPC (`shm*`/`sem*`) + `SCM_CREDENTIALS` emulation (`sysv_ipc.rs`, eliminating `LD_PRELOAD` injection in guest apps).
-- **`crates/caracal-compositor`:** Added `--version-json` emitting `protoVersion`, `minProtoVersion`, `maxProtoVersion`, and `abi`, plus Wayland desktop extensions (`xdg_popup`, server-side decorations, `wp_viewporter`, fractional scaling, cursor shapes, non-blocking primary selection, relative pointer/constraints, `xdg_activation_v1`, `zwp_linux_dmabuf_v1`), non-zero `Maximized`/`Fullscreen` toplevel configure guards, `present.sock` auto-reconnect on disconnected mapped surfaces, full `zwp_text_input_v3` preedit/delete-surrounding forwarding, Qt6 LibreOffice quirk alignment, the pure-Rust `caracal-xdg-portal` D-Bus 1.0 portal daemon (with activation-queue preservation), and the static `musl` `caracal-sudo` guest elevation helper (symlinked at `/usr/local/bin/sudo`).
-- **`crates/caracal-proto` & `crates/caracal-host`:** Added the `CREV` elevation wire protocol (`MAGIC_ELEVATE`, `ElevateReqHdr`, `ElevateResp`, fuzzer mode 23 in the 25-mode fuzzer) and `elevate.sock` host listener (`0600` + `SO_PEERCRED` + `SCM_RIGHTS` `[0, 1, 2]` fd-passing, signal forwarding, and `SIGTERM`/`SIGKILL` disconnect cleanup).
-- **`android/core-protocol` & `prebuilts/`:** Shared JCA + pure-Kotlin RFC 8032 `Ed25519SignatureVerifier`, `Ed25519Keyring.fromJson` (`kid:` key rotation and `revokedKeyIds`), and `ManifestFreshnessPolicy` anti-rollback/expiry checks in `:core-protocol`, bundled multi-key `catalog/keyring.json` and `prebuilts/rootfs-keyring.json`, Ed25519-signed `prebuilts/rootfs-manifest.{json,sig,pubkey.ed25519}` with `prebuilts/verify-rootfs-manifest.sh` (gated in `test-local.sh`, CI, and release workflows), bundled under `assets/rootfs/`, plus optional `MESA_SIGN_KEY` signing in `prebuilts/build-mesa.sh`.
-- **`android/backend-tracebox`:** Added `RootfsManifest` (pure-Kotlin fail-closed `Ed25519Keyring` + `ManifestFreshnessPolicy` verifier and bounded HTTPS-only redirects), `RootfsStoragePreflight` (512 MiB free-space guard before rootfs downloads and OS slot activation), `ResumableChunkedDownloader` (HTTP `Range` `206`/`200`/`416`, leading-chunk SHA-256 rewind, per-chunk + full SHA-256 checks, bounded streaming, atomic rename), `RootfsSlotManager` (side-by-side `files/rootfs-slots/<slotId>`, atomic `files/rootfs` symlink swap, `rootfs-state.json`, externalized `files/home/caracal`, idempotent O(1) legacy migration, rollback, and inactive slot deletion), `SubsystemMigrator` (schema v18, exclusive `.migration.lock`, `runtimeDigest`, compositor ABI/proto verification via `--version-json`, `runtime-backup/` rollback, atomic overlay provisioning, stale `libcaracal_shim.so` cleanup), `HostDnsResolver` (`ConnectivityManager.getLinkProperties()` sync with `/etc/caracal/resolv.conf.manual` opt-out), and `DebianMirrorConfig` (preset & custom APT/rootfs mirrors with latency probing).
-- **`android/app`:** R8-shrunk single-build `dev.caracal.app` (`targetSdk 37`, Kotlin `2.4.21`, LiteRT `2.5.0` `CompiledModel` upscaler; per-ABI `arm64-v8a`/`x86_64` and `universal` splits) launching desktop apps inside isolated `:slot_0..15` processes (with fallback & clean teardown) as `uid 1000` (`HOME=/home/caracal`, `XDG_RUNTIME_DIR=/run/user/1000`, shared session D-Bus `/run/user/1000/bus` with `EXTERNAL`+`ANONYMOUS` auth via `session-local.conf` + `caracal-xdg-portal` with synced `caracal-theme`, `--landlock-profile user`, per-app single-socket capability binds incl. `elevate.sock` when enabled, `:ro` binds for `resolv.conf`/fonts/`files/run/proc`/RO shared folders, externalized `files/home/caracal` bind-mount including DnD/`OpenWithLinuxActivity`, zero `LD_PRELOAD`), while keeping APT/dpkg on `-0 --landlock-profile admin`; adds `CaracalElevationBroker` + `ElevationPromptActivity` (policy toggles, configuration-change guard, & non-APT confirmation dialog); adds `RemoteCatalogUpdater`, `AppUpdateChecker` (`FileProvider`), `StoragePreflight` free-space checks, `SubsystemRepairHelper` (repair & battery optimization guidance), `ProcessExitDiagnostics`, `EnterprisePolicyManager` (`app_restrictions.xml`), and locale-derived `CARACAL_XKB_LAYOUT`; enforces Ed25519 verification on `MesaPackDownloader` using `ResumableChunkedDownloader`; adds Settings OS slot status/rollback/delete controls; forwards CJK preedit and delete-surrounding IME events in `CaracalSurfaceView`; wires `Camera2`, `PrintManager`, `UsbBridgeHelper`, `PortalFileChooserActivity`, owner-only `0600` temp/clip files, and `ProcTelemetryUpdater` (`scheduleWithFixedDelay` + explicit `Os.chmod 0644`); scopes `CaracalDocumentsProvider` to resolved user home with `StorageManager.getAllocatableBytes`; and supports system/light/dark themes, `<plurals>`-aware 5-locale localization (`en`, `zh`, `zh-CN`, `zh-HK`, `zh-TW`), **Software Updates**, **Mirrors** (`MirrorSettingsActivity`), Permissions & Capabilities, Shared Android Folders, Runtime Backend selection, and `MigratingScreen`.
-- **`guest-overlay/` & `prebuilts/`:** Includes `DPkg::Lock::Timeout "120"`, `99caracal-post-hooks`, `/usr/local/libexec/caracal-post-dpkg`, `99caracal-pins`, `99-caracal` Chromium config (with `--password-store=basic`), `etc/dbus-1/session-local.conf`, `org.freedesktop.portal.Desktop.service`, CJK/symbol/emoji fontconfig fallbacks (`64-caracal-cjk.conf`), full BreezeDark `kdeglobals`, `caracal-open-file`/`caracal-save-file`, `caracal-kde-session` (starting `kactivitymanagerd` offscreen before `plasmashell`) + `caracal-kde.sh` shared D-Bus reuse, `caracal-setup-chinese` + `caracal-locale.sh`, `/run/user/1000/pulse/native` in `caracal.pa`, and `/usr/local/` install prefixes in `build-rootfs.sh` and `build-mesa.sh`.
-
-### Planned Enhancements
-
-- **Optional Caracal Guest APT repository:** Protocol-gated `apt.caracal.dev` packages pinned via `/etc/apt/preferences.d/98caracal-proto-pin`.
-- **Periodic background APT index check:** Optional `WorkManager` job running `apt-get update` on unmetered Wi-Fi.
+| Component | Status |
+| --- | --- |
+| `caracal-tracebox` | Done: `VirtCred`, `:ro` / `--no-net`, Landlock v1–v5, per-PID `cwd` cache, zero-alloc `SYS_fstat`, `mknodat`/`*xattr`, `MAX_EXEC_ARGS=4096` / `MAX_EXEC_SCRATCH=256 KiB`, `SIGSYS` rewriting, `/proc`+`/sys`+`/dev/block` SELinux blocks, V4L2 FIFO bridge, in-tracer SysV IPC (`sem_otime`/`sem_ctime`) + `SCM_CREDENTIALS` (zero `LD_PRELOAD`). |
+| `caracal-compositor` | Done: `--version-json`, desktop Wayland extensions, `present.sock` reconnect, IME preedit/delete-surrounding, Qt6 LibreOffice quirks, client-scoped `wl_pointer` transitions (`leave_pointer_surface()`), `caracal-xdg-portal`, and static `musl` `caracal-sudo`. |
+| `caracal-proto` & `caracal-host` | Done: `CREV` protocol (25-mode fuzzer) and `elevate.sock` listener (`0600`, `SO_PEERCRED`, `SCM_RIGHTS` `[0, 1, 2]`, signal forwarding, orphan cleanup). |
+| `core-protocol` & `prebuilts/` | Done: JCA + RFC 8032 `Ed25519SignatureVerifier`, `Ed25519Keyring`, `ManifestFreshnessPolicy`, bundled keyrings, signed `rootfs-manifest`, `verify-rootfs-manifest.sh`, and optional `MESA_SIGN_KEY`. |
+| `backend-tracebox` | Done: `RootfsManifest`, `RootfsStoragePreflight`, throttled `ResumableChunkedDownloader` (100 ms ticks), `RootfsSlotManager`, `SubsystemMigrator` (schema v18, `.migration.lock`, rollback), `HostDnsResolver`, and `DebianMirrorConfig`. |
+| `android/app` | Done: `:slot_0..15` `uid=1000` apps, `-0` APT/dpkg, `CaracalElevationBroker`, `RemoteCatalogUpdater`, `AppUpdateChecker`, `EnterprisePolicyManager`, `ProcessExitDiagnostics`, `StoragePreflight`, `SubsystemRepairHelper`, `UiProgressCoalescer`/`UiLogBatcher`, monotonic `deriveVersionCode`, `#apt:`/`#jb:`/`npmPackage` resolvers, `CARACAL_XKB_LAYOUT`, 5 locales, themes, Mirrors, Permissions, Shared Folders, and Software Updates. |
+| `guest-overlay/` & `prebuilts/` | Done: `DPkg::Lock::Timeout "120"`, post-dpkg hooks, `99caracal-pins`, Chromium `99-caracal`, `session-local.conf`, portal service, CJK fontconfig, BreezeDark `kdeglobals`, `caracal-kde-session`, `caracal.pa`, and `/usr/local/` prefixes. |
+| Guest APT repo (`apt.caracal.dev`) | Planned: protocol-gated packages pinned via `/etc/apt/preferences.d/98caracal-proto-pin`. |
+| Periodic APT index check | Planned: optional `WorkManager` job on unmetered Wi-Fi. |

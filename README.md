@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Full Linux desktop apps. Native Android windows. Zero root.</strong><br />
-  Run GPU-accelerated Debian 13 (<code>trixie</code>) &amp; KDE Plasma 6 desktop apps as native multi-window tasks from Android 14.
+  Run GPU-accelerated Debian 13 (<code>trixie</code>) &amp; KDE Plasma 6 apps as native multi-window tasks on Android 14+.
 </p>
 
 <p align="center">
@@ -20,7 +20,7 @@
 
 <p align="center">
   <a href="#live-demo">Live Demo</a> ·
-  <a href="#highlights">Highlights</a> ·
+  <a href="#overview">Overview</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#243-curated-linux-apps">App Catalog</a> ·
   <a href="#architecture">Architecture</a> ·
@@ -28,7 +28,7 @@
   <a href="#documentation">Documentation</a>
 </p>
 
-Caracal is a clean-room, open-source Linux desktop runtime for Android phones, tablets, foldables, Android Desktop Mode, Samsung DeX, and external USB-C/HDMI displays. It installs as an unprivileged `untrusted_app` APK—no root, unlocked bootloader, custom ROM, or OEM SELinux changes required.
+Caracal is a clean-room, open-source Linux desktop runtime for Android phones, tablets, foldables, Android Desktop Mode, Samsung DeX, and external USB-C/HDMI displays. It installs as a regular `untrusted_app` APK. No root, unlocked bootloader, custom ROM, or OEM SELinux changes are required.
 
 ---
 
@@ -39,18 +39,42 @@ Caracal is a clean-room, open-source Linux desktop runtime for Android phones, t
 </p>
 
 <p align="center">
-  <sub>App-only preview on Android 17 Desktop (<code>x86_64</code>): Material 3 adaptive UI, 243 signed Debian 13 apps, simultaneous 2×2 AI coding agents &amp; Node.js/npm demo (<strong>Claude Code</strong>, <strong>Gemini CLI</strong>, <strong>OpenAI Codex</strong>, and a live local <code>npm start</code> server), and multi-window desktop apps (<strong>LibreOffice</strong>, <strong>KCalc</strong>, and <strong>Claude Code</strong>) with live dynamic resizing.</sub>
+  <sub>App-only recording on Android 17 Desktop (<code>x86_64</code>): adaptive Material 3 UI, 243 signed apps, a 2×2 grid of <strong>Claude Code</strong>, <strong>Gemini CLI</strong>, <strong>OpenAI Codex</strong>, and a local <code>npm start</code> server, plus resizable <strong>LibreOffice</strong>, <strong>KCalc</strong>, and <strong>Claude Code</strong> windows.</sub>
 </p>
 
 ---
 
-## Highlights
+## Overview
 
-| | |
-| :--- | :--- |
-| **True Multi-Window Linux Desktop**<br />Launch multiple Wayland/XWayland apps side by side in isolated `:slot_0..15` processes with dynamic resize, freeform/fullscreen switching, `xdg_popup`, server-side decorations, `wp_viewporter`, fractional scaling, cursor shapes, primary selection, pointer constraints, `xdg_activation_v1`, shared session D-Bus with `caracal-xdg-portal`, hardware keyboard/mouse &amp; full CJK IME preedit/delete-surrounding input, and native Linux launcher icons. | **Zero Root, Pure `untrusted_app`**<br />Runs unprivileged on stock Android via a 100% pure-Rust `ptrace` + `seccomp-BPF` + Landlock ABI v4/v5 (`--ro-bind`/`:ro`, `--no-net`) + `x86_64`/`aarch64` `SIGSYS` rewriting + `--anon-exec` supervisor (`caracal-tracebox` with per-PID `cwd` caching and zero-alloc `fstat`), zero `LD_PRELOAD` injection (in-tracer SysV IPC, `SCM_CREDENTIALS`, and virtual `/dev/video0` V4L2 camera bridge), and a zero-`DT_NEEDED` `#![no_std]` static-PIE ELF loader (`caracal-loader`). |
-| **GPU Hardware Acceleration &amp; Zero-Copy Presentation**<br />Performance-first GPU stack (**Auto**: Turnip KGSL on verified Snapdragon Adreno 6xx/7xx → isolated `:gpu` MIT-only Mesa `25.0.0` Venus/Zink via `virglrenderer 1.1.1` + Android NDK `AHardwareBuffer` DMA-BUF shim → `softpipe`/`pixman` fallback), cached pure-Rust dynamic Vulkan 1.0/1.1 `CR3D` executor (`vk_exec.rs`: `execbuffer=vk_3d+ahb_sync`), crash-watchdog `venus.sock` supervisor, offline APK-bundled Mesa packs, zero-copy `AHardwareBuffer` swapchain (`ASurfaceControl`/`EGLImageKHR`, `zwp_linux_dmabuf_v1`, 16-opcode `CRGS`, partial damage rects, native sync fences), and optional LiteRT 2.5.0 (`QuickSRNetSmall`) upscaling. | **243 Signed Debian 13, AI &amp; JetBrains Apps**<br />Ed25519-verified (key-ID rotation, revocation &amp; anti-rollback), ABI-aware App Store (`242` apps on `arm64`, `242` on `x86_64`) with real `dpkg`/npm/archive status, HTTPS-only `.deb` &amp; `#apt:` vendor APT index resolution (with optional `debSha256`), first-class `npmPackage` global installs (`--foreground-scripts`) &amp; `archiveUrl`/`#jb:` JetBrains release resolution, remote signed catalog &amp; APK updater hooks, configurable HTTPS-upgraded Debian APT &amp; rootfs mirrors, side-by-side OS slots, disk preflight, subsystem repair &amp; battery guidance, and independent **Software Updates**. |
-| **Material 3 Adaptive &amp; Expressive UI**<br />Built with Jetpack Compose, Material 3 Expressive, and Material 3 Adaptive (`targetSdk 37`, Kotlin `2.4.21`, R8-shrunk `arm64-v8a`, `x86_64` &amp; `universal` APKs) with system/light/dark themes, `<plurals>`-aware 5-locale UI (`en`, `zh`, `zh-CN`, `zh-HK`, `zh-TW`), `NavigationBar`/`NavigationRail`/`PermanentDrawerSheet`, two-pane flows, compact touch quick-keys (`Esc`/`Tab`/`Ctrl`/`Alt`), locale-derived `CARACAL_XKB_LAYOUT` keyboard maps, Settings for Permissions, Shared Folders, Mirrors, Backend (labeling `AVF`/`Root` as experimental Diagnostics tiers) &amp; Licenses, and Enterprise MDM (`AppRestrictions`). | **Defense-in-Depth Security &amp; Host Bridges**<br />Standard `caracal` user (`uid 1000`), debug-gated automation intents, `network_security_config.xml` HTTPS-only transport, hardened `DebInstallerActivity` (`--landlock-profile admin`, MDM block, 512 MiB cap, `apt-get -y -f install`), 16 KB `PT_LOAD` overlap-safe `caracal-loader`, per-app single-socket capability binds (`gpu.sock`, `portal.sock`, opt-in `camera.sock`/`usb.sock`, `elevate.sock` PTY `sudo` broker), `:ro` binds &amp; `--no-net`, Camera2 V4L2, `PrintManager` PDF printing, USB transfers, SAF portals, scoped **Caracal Files**, AAudio, clipboard sync, `ProcessExitDiagnostics` recovery card, live `/proc` telemetry, and KeyStore AES-256-GCM secrets. |
+### Multi-Window Desktop
+- Run Wayland and XWayland apps side by side in isolated `:slot_0..15` processes.
+- Supports dynamic resize, freeform/fullscreen modes, `xdg_popup`, server-side decorations, fractional scaling, `wp_viewporter`, cursor shapes, primary selection, pointer constraints, and `xdg_activation_v1`.
+- Includes shared session D-Bus with `caracal-xdg-portal`, hardware keyboard/mouse input, CJK IME preedit/delete-surrounding, and native Linux launcher icons.
+
+### Unprivileged Runtime
+- Uses a pure-Rust `ptrace` + `seccomp-BPF` + Landlock ABI v1–v5 supervisor (`caracal-tracebox`) with `x86_64`/`aarch64` `SIGSYS` rewriting and `--anon-exec` mmap handling.
+- Runs guest apps with zero `LD_PRELOAD` injection. SysV IPC, `SCM_CREDENTIALS`, and the virtual `/dev/video0` V4L2 camera bridge live inside `caracal-tracebox`.
+- Redirects guest `execve`/`execveat` calls through a zero-`DT_NEEDED` `#![no_std]` static-PIE ELF loader (`caracal-loader`).
+
+### GPU Acceleration
+- **Auto** priority probes Turnip KGSL on verified Snapdragon Adreno 6xx/7xx devices, falls back to isolated `:gpu` MIT-only Mesa `25.0.0` Venus/Zink via `virglrenderer 1.1.1` + Android NDK `AHardwareBuffer` DMA-BUF shim, and drops to `softpipe`/`pixman` if hardware init fails.
+- Includes a pure-Rust Vulkan 1.0/1.1 `CR3D` executor (`vk_exec.rs`), a `venus.sock` crash watchdog, offline APK-bundled Mesa packs, and a 3-slot zero-copy `AHardwareBuffer` swapchain with partial damage rects and sync fences.
+- Supports optional LiteRT `2.5.0` (`QuickSRNetSmall`) upscaling.
+
+### 243 Signed Apps
+- Ships an Ed25519-signed catalog with key-ID rotation, revocation, and anti-rollback (`242` apps on `arm64`, `242` on `x86_64`).
+- Tracks real install state across Debian APT packages, HTTPS-only `.deb` / `#apt:` vendor APT indexes (with optional `debSha256`), global `npmPackage` installs (`--foreground-scripts`), and `archiveUrl` / `#jb:` JetBrains releases.
+- Adds remote signed catalog and APK updater hooks, configurable HTTPS Debian mirrors, side-by-side OS slots, disk preflight, subsystem repair, and battery guidance.
+
+### Android UI & Enterprise Policy
+- Built with Jetpack Compose, Material 3 Expressive, and Material 3 Adaptive (`targetSdk 37`, Kotlin `2.4.21`, R8-shrunk `arm64-v8a`, `x86_64`, and `universal` APKs).
+- Supports system/light/dark themes, 5 locales (`en`, `zh`, `zh-CN`, `zh-HK`, `zh-TW`), `NavigationBar`/`NavigationRail`/`PermanentDrawerSheet`, two-pane layouts, touch quick-keys (`Esc`/`Tab`/`Ctrl`/`Alt`), and locale-derived `CARACAL_XKB_LAYOUT`.
+- Settings expose Permissions, Shared Folders, Mirrors, Backend selection (`AVF`/`Root` labeled as experimental Diagnostics tiers), Licenses, and Enterprise MDM (`AppRestrictions`).
+
+### Security & Host Bridges
+- Runs desktop apps as standard user `caracal` (`uid 1000`), gates automation intents on `BuildConfig.DEBUG`, and enforces HTTPS-only transport via `network_security_config.xml`.
+- Hardens `DebInstallerActivity` with `--landlock-profile admin`, MDM block, a 512 MiB cap, and `apt-get -y -f install` recovery.
+- Partitions IPC sockets into `session/` and per-app `caps/` (`gpu.sock`, `portal.sock`, opt-in `camera.sock`/`usb.sock`, `elevate.sock` PTY `sudo` broker), backed by Camera2 V4L2, `PrintManager`, USB RPC, SAF portals, **Caracal Files**, AAudio, clipboard sync, `ProcessExitDiagnostics`, `/proc` telemetry, and `AndroidKeyStore` AES-256-GCM secrets.
 
 ---
 
@@ -59,12 +83,12 @@ Caracal is a clean-room, open-source Linux desktop runtime for Android phones, t
 | Foot Terminal (Native Wayland) | LibreOffice (Native Wayland) |
 | :---: | :---: |
 | <img src="docs/assets/media/linux-terminal.webp" alt="Foot Terminal screenshot" width="420" /> | <img src="docs/assets/media/linux-gui-app.webp" alt="LibreOffice Wayland screenshot" width="420" /> |
-| Native Wayland + `wl_subcompositor` | Qt6/Wayland desktop suite on Pixel 8 `arm64` |
+| Native Wayland + `wl_subcompositor` | Qt6/Wayland suite on Pixel 8 `arm64` |
 
 | Claude Code (Wayland Terminal) | Gemini CLI (Wayland Terminal) |
 | :---: | :---: |
 | <img src="docs/assets/media/ai-claude-code.webp" alt="Claude Code CLI screenshot" width="420" /> | <img src="docs/assets/media/ai-gemini-cli.webp" alt="Gemini CLI screenshot" width="420" /> |
-| Installed via `npmPackage` (`npm Registry`) | Official Google coding agent in Foot Terminal |
+| Installed via `npmPackage` (`npm Registry`) | Google coding agent in Foot Terminal |
 
 | OpenAI Codex CLI (Wayland Terminal) | Node.js &amp; npm Live App (`npm start`) |
 | :---: | :---: |
@@ -89,7 +113,7 @@ Caracal is a clean-room, open-source Linux desktop runtime for Android phones, t
 
 ## 243 Curated Linux Apps
 
-Caracal ships an Ed25519-signed v2 catalog ([catalog/catalog.json](catalog/catalog.json)) featuring **241 cross-architecture apps** (`arm64` and `x86_64`), plus `Box64` (`arm64`) and `Wine` (`x86_64`). The App Store automatically detects the host ABI, verifies signatures, resolves Debian APT packages, vendor `#apt:` `.deb` indexes, global `npmPackage` tools, and `#jb:` JetBrains `archiveUrl` releases, and hides incompatible entries.
+The Ed25519-signed catalog ([catalog/catalog.json](catalog/catalog.json)) includes **241 cross-architecture apps** (`arm64` and `x86_64`), plus `Box64` (`arm64`) and `Wine` (`x86_64`). The App Store detects the host ABI, verifies signatures, resolves Debian APT packages, vendor `#apt:` indexes, `npmPackage` tools, and `#jb:` JetBrains releases, and hides incompatible entries.
 
 | Category | Featured Apps |
 | :--- | :--- |
@@ -171,11 +195,21 @@ flowchart TD
 
 ## Verified Quality & Test Suite
 
-| Target | Environment | Checks & Results |
-| :--- | :--- | :--- |
-| **Linux Host (`x86_64`)** | Pure-Rust workspace + prebuilt scripts | `cargo fmt`, `clippy -D warnings` (all targets & `#![no_std]` release), Rust unit tests (incl. `caracal-avf-agent` & `CARACAL_XKB_LAYOUT`), 15s 25-mode proto fuzzer, zero-`LD_PRELOAD` tracebox SysV IPC &amp; `SCM_CREDENTIALS`, compositor/audio, GPU `CRGS`/`CR3D` Vulkan 3D &amp; Venus vtest, V4L2, `check-licenses.sh --rust --elf --android-elf` (permissive crates, `NOTICE` sync, ELF deps &amp; 16 KB `PT_LOAD` alignment), Ed25519 catalog &amp; signed rootfs manifest verification |
-| **Android Static & Unit** | Gradle, Android Gradle Plugin, Jetpack Compose, Material 3, Android NDK (`targetSdk 37`) | Spotless (`ktfmt` 110-col), zero-baseline Detekt, `checkNoFullyQualifiedNames`, `:app:checkReleaseLicenses` (permissive license gate), all 7 module unit test suites + Robolectric UI/MDM/security/storage tests, zero Kotlin compiler warnings, zero Android Lint warnings (`lintDebug`, `lintVitalRelease`), R8-shrunk `arm64-v8a`, `x86_64` &amp; `universal` APKs |
-| **Real Hardware & Desktop Emulator** | **Pixel 8** (`arm64-v8a`, Android 17, `Mali-G715 MC7`, SELinux `Enforcing`) &amp; `x86_64` Android Desktop emulator | **6/6** final-APK showcase stages, **`OK (22 tests)`** instrumentation suite, **R8 `v0.5.0` release APK** smoke test (`versionCode=50099`, `167 ms` cold launch, zero crashes/ANRs/reflection errors), live guest **Venus Vulkan 1.3** (`Virtio-GPU Venus (Mali-G715 MC7)`, `Mesa 25.0.0`) &amp; **Zink OpenGL 3.2 / GLES 2.0** over `venus.sock` (`test-gpu-venus-device.sh`: `venus_vtest=ready`, `execbuffer=vk_3d+ahb_sync`, `selinux_avc_caracal=clean`), **232/242 `x86_64` catalog apps** verified live on `Desktop_Preview` emulator shards via `scripts/test-catalog-render.sh` (204 prior + 28 newly added AI/DevOps/Toolbox apps: 20 DevOps CLIs, 5 AI coding CLIs, `Claude Desktop`, `Cursor`, `JetBrains Toolbox`; zero crashes, zero SELinux denials; `Claude Desktop` &amp; `Cursor` verified to initial Electron window/splash), **22/22** JetBrains release/checksum endpoints (`arm64` + `x86_64`) verified live via HTTP `HEAD` + `.sha256`, zero-copy `AHardwareBuffer` showcase, LiteRT upscaler, pressure &amp; performance suites |
+### Linux Host (`x86_64`)
+- `cargo fmt`, `clippy -D warnings` (all targets + `#![no_std]` release), and unit tests across all crates (including `caracal-avf-agent` and `CARACAL_XKB_LAYOUT`).
+- 15-second 25-mode proto fuzzer, zero-`LD_PRELOAD` tracebox SysV IPC & `SCM_CREDENTIALS`, compositor/audio, GPU `CRGS`/`CR3D` & Venus vtest, and V4L2 bridge tests.
+- `check-licenses.sh --rust --elf --android-elf`, Ed25519 catalog check, and signed rootfs manifest verification.
+
+### Android Static & Unit
+- Spotless (`ktfmt` 110-col), zero-baseline Detekt, `checkNoFullyQualifiedNames`, and `:app:checkReleaseLicenses`.
+- All 7 module unit test suites plus Robolectric UI/MDM/security/storage tests.
+- Zero Kotlin compiler warnings and zero Android Lint warnings (`lintDebug`, `lintVitalRelease`) with R8-shrunk `arm64-v8a`, `x86_64`, and `universal` APKs.
+
+### Real Hardware & Desktop Emulator
+- **Pixel 8 (`arm64-v8a`, Android 17, `Mali-G715 MC7`, SELinux `Enforcing`):** `6/6` final-APK showcase stages, `OK (22 tests)` instrumentation suite, zero-copy `AHardwareBuffer` showcase, LiteRT upscaler, pressure, and performance suites.
+- **R8 `v0.5.0` release APK on Pixel 8:** `versionCode=50099`, `167 ms` cold launch, zero crashes, ANRs, or reflection errors.
+- **Venus/Zink on Pixel 8 (`test-gpu-venus-device.sh`):** `venus_vtest=ready`, `execbuffer=vk_3d+ahb_sync`, `selinux_avc_caracal=clean`; guest `Virtio-GPU Venus (Mali-G715 MC7)` (`Mesa 25.0.0`, Vulkan 1.3) and Zink OpenGL 3.2 / GLES 2.0 over `venus.sock`.
+- **Desktop emulator catalog (`test-catalog-render.sh`):** `232/242` `x86_64` apps verified live across shards (204 prior + 28 new: 20 DevOps CLIs, 5 AI coding CLIs, `Claude Desktop`, `Cursor`, `JetBrains Toolbox`); zero crashes or SELinux denials. `22/22` JetBrains endpoints (`arm64` + `x86_64`) verified via HTTP `HEAD` + `.sha256`.
 
 ---
 
@@ -183,7 +217,7 @@ flowchart TD
 
 ### 1. Build Native Rust Libraries & Run Local Tests
 
-Works on both **Linux** and **macOS** (Apple Silicon & Intel). On macOS, Android native builds run directly after adding the Rust Android targets (`rustup target add aarch64-linux-android x86_64-linux-android`) with the Android NDK installed; Linux host builds and `ptrace` / host runtime tests automatically run via Docker when available.
+Works on **Linux** and **macOS** (Apple Silicon & Intel). On macOS, Android builds run natively once the Android targets (`rustup target add aarch64-linux-android x86_64-linux-android`) and NDK are installed; Linux host builds and `ptrace` tests run via Docker when available.
 
 ```bash
 ./scripts/build-native.sh --android   # Builds x86_64 + arm64-v8a jniLibs (Linux & macOS)
@@ -244,7 +278,7 @@ gradle spotlessCheck detekt \
 | [Architecture Design](docs/architecture.md) | Runtime architecture, compositor, GPU isolation, and backend tiers |
 | [Wire Protocol Specification (`v1`)](docs/protocol.md) | Shared binary protocol, `SCM_RIGHTS`, and late-bind (`CRLB`) framing |
 | [Security Architecture & Threat Model](docs/security.md) | Sandboxing, Landlock profiles, socket permissions, and threat boundaries |
-| [Commercial Readiness Guide](docs/commercial-readiness.md) | Implemented commercial hardening, MDM schema, legal templates, and external launch checklist |
+| [Commercial Readiness Guide](docs/commercial-readiness.md) | Implemented hardening, MDM schema, legal templates, and external launch checklist |
 | [Contributor & Agent Guide](AGENTS.md) | Code conventions, pre-commit CI gate, and commit message rules |
 
 ## Non-Goals
