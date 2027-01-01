@@ -1229,7 +1229,7 @@ try:
                     f"if [ ! -f {shlex.quote(dest + '/.caracal-installed')} ]; then "
                     f"  apt-get install -y --no-install-recommends {apt_proxy_args}-o Acquire::Retries=3 -o Acquire::http::Timeout=30 curl ca-certificates tar gzip {pkgs_q}; "
                     f"  rm -rf {shlex.quote(dest + '.tmp')}; mkdir -p {shlex.quote(dest + '.tmp')} /usr/local/bin; "
-                    f"  (curl -fsSL -L --retry 3 -A {shlex.quote(USER_AGENT)} {curl_proxy_args}{shlex.quote(resolved_archive_url)} | "
+                    f"  (curl -fsSL -L --retry 3 --connect-timeout 30 --speed-limit 1024 --speed-time 45 -A {shlex.quote(USER_AGENT)} {curl_proxy_args}{shlex.quote(resolved_archive_url)} | "
                     f"   tar -xz --strip-components=1 -C {shlex.quote(dest + '.tmp')}) || (rm -rf {shlex.quote(dest + '.tmp')}; exit 1); "
                     f"  rm -rf {shlex.quote(dest)}; mv {shlex.quote(dest + '.tmp')} {shlex.quote(dest)}; "
                     f"  ln -sfn {shlex.quote(dest + '/bin/' + bin_name)} {shlex.quote('/usr/local/bin/' + bin_name)}; "
@@ -1246,7 +1246,7 @@ try:
                 inst_step = (
                     f"if ! ({dpkg_checks}); then "
                     f"  apt-get install -y --no-install-recommends {apt_proxy_args}-o Acquire::Retries=3 -o Acquire::http::Timeout=30 curl ca-certificates; "
-                    f"  if ! curl -fsSL -L --retry 3 -A {shlex.quote(USER_AGENT)} {curl_proxy_args}-o {shlex.quote(deb_tmp)} {shlex.quote(resolved_deb_url)}; then "
+                    f"  if ! curl -fsSL -L --retry 3 --connect-timeout 30 --speed-limit 1024 --speed-time 45 -A {shlex.quote(USER_AGENT)} {curl_proxy_args}-o {shlex.quote(deb_tmp)} {shlex.quote(resolved_deb_url)}; then "
                     f"    rm -f {shlex.quote(deb_tmp)}; exit 1; "
                     f"  fi; "
                     f"  apt-get install -y --no-install-recommends {apt_proxy_args}-o Acquire::Retries=3 -o Acquire::http::Timeout=30 {shlex.quote(deb_tmp)} || (rm -f {shlex.quote(deb_tmp)}; exit 1); "
