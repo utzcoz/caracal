@@ -568,7 +568,14 @@ class RenderAndLaunchConfigTest {
             assertEquals("1", env["NO_AT_BRIDGE"])
             assertEquals("1", env["QT_X11_NO_MITSHM"])
             assertEquals("1", env["JETBRAINS_CLIENT_DISABLE_SANDBOX"])
-            assertEquals("-Dide.browser.jcef.sandbox.enable=false", env["_JAVA_OPTIONS"])
+            assertEquals(
+                "-Dide.browser.jcef.sandbox.enable=false " +
+                    "-Dawt.toolkit.name=XToolkit -Dsun.java2d.vulkan=false " +
+                    "-Dsun.java2d.xrender=false -Dsun.java2d.pmoffscreen=false",
+                env["_JAVA_OPTIONS"],
+            )
+            val tbEnv = resolveQuirkLaunchEnv("x11-xwayland", rootfs, exec = "jetbrains-toolbox")
+            assertEquals("-Dide.browser.jcef.sandbox.enable=false", tbEnv["_JAVA_OPTIONS"])
         } finally {
             rootfs.deleteRecursively()
         }

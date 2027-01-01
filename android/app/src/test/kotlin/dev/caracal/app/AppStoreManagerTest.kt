@@ -369,4 +369,28 @@ class AppStoreManagerTest {
             rootfs.deleteRecursively()
         }
     }
+
+    @Test
+    fun prunesStaleSysvIpcFilesAndKeepsUnrelatedFiles() {
+        val rootfs = Files.createTempDirectory("caracal-sysv-prune-").toFile()
+        try {
+            val shm = rootfs.resolve("dev/shm").apply { mkdirs() }
+            val staleFiles =
+                listOf(
+                    shm.resolve("caracal_semkey_cd3c1ee0"),
+                    shm.resolve("caracal_semid_026ab000"),
+                    shm.resolve("caracal_shmkey_12345678"),
+                    shm.resolve("caracal_shmid_00010000"),
+                )
+            staleFiles.forEach { it.writeText("x") }
+            val keepFile = shm.resolve("other_shared_file").apply { writeText("keep") }
+
+            CompositorLifecycle.pruneStaleSysvIpcFiles(rootfs)
+
+            staleFiles.forEach { assertFalse(it.exists()) }
+            assertTrue(keepFile.exists())
+        } finally {
+            rootfs.deleteRecursively()
+        }
+    }
 }

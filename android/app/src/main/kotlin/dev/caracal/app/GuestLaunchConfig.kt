@@ -281,12 +281,23 @@ internal fun resolveQuirkLaunchEnv(
 }
 
 private object JetBrainsLaunchHelper {
+    private const val JCEF_SANDBOX_FLAG = "-Dide.browser.jcef.sandbox.enable=false"
+    private const val SWING_SOFTWARE_X11_FLAGS =
+        "-Dawt.toolkit.name=XToolkit -Dsun.java2d.vulkan=false " +
+            "-Dsun.java2d.xrender=false -Dsun.java2d.pmoffscreen=false"
+
     fun applyEnv(exec: String, env: MutableMap<String, String>) {
-        if (execBasename(exec) in JETBRAINS_EXECUTABLES) {
+        val base = execBasename(exec)
+        if (base in JETBRAINS_EXECUTABLES) {
             env["NO_AT_BRIDGE"] = "1"
             env["QT_X11_NO_MITSHM"] = "1"
             env["JETBRAINS_CLIENT_DISABLE_SANDBOX"] = "1"
-            env["_JAVA_OPTIONS"] = "-Dide.browser.jcef.sandbox.enable=false"
+            env["_JAVA_OPTIONS"] =
+                if (base == "jetbrains-toolbox") {
+                    JCEF_SANDBOX_FLAG
+                } else {
+                    "$JCEF_SANDBOX_FLAG $SWING_SOFTWARE_X11_FLAGS"
+                }
         }
     }
 }

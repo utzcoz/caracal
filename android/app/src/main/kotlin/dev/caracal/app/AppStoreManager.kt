@@ -292,14 +292,25 @@ internal data class ShellLaunchSpec(
     val persona: TraceboxPersona = TraceboxPersona.ADMIN,
 )
 
-private object CompositorLifecycle {
+internal object CompositorLifecycle {
     const val PID_FILE = "compositor.pid"
     private const val TERM_WAIT_MS = 300L
     private const val POLL_MS = 50L
+    private val SYSV_IPC_PREFIXES =
+        listOf("caracal_semkey_", "caracal_semid_", "caracal_shmkey_", "caracal_shmid_")
     val lock = Any()
     @Volatile var process: Process? = null
     @Volatile var gpuBridge: CaracalGpuBridge? = null
     @Volatile var slotManager: SlotManager? = null
+
+    fun pruneStaleSysvIpcFiles(rootfsDir: File) {
+        val shmDir = File(rootfsDir, "dev/shm")
+        shmDir.listFiles()?.forEach { file ->
+            if (file.isFile && SYSV_IPC_PREFIXES.any { file.name.startsWith(it) }) {
+                file.delete()
+            }
+        }
+    }
 
     fun stop(sessionDir: File, xdgDir: File) {
         synchronized(lock) {
@@ -524,6 +535,7 @@ internal object StoreRuntime {
     ): Boolean {
         ensureGuestRuntimeDirs(env.rootfsDir)
         CompositorLifecycle.stop(sessionDir, xdgDir)
+        CompositorLifecycle.pruneStaleSysvIpcFiles(env.rootfsDir)
         ensureGpuBridge(env, onOutput)
         val xwaylandPresent = File(env.rootfsDir, "usr/bin/Xwayland").isFile
         val audioBridgeAvailable = isAudioBridgeAvailable(env.rootfsDir)
